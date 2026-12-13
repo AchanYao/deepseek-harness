@@ -423,12 +423,13 @@ describe('creating and entering retained worktrees', () => {
     expect(await contents(join(root, '.agents/worktrees/shared/tracked.txt'))).toBe('initial\n')
   })
 
-  it('leaves an existing pool without a gitignore unchanged', async () => {
+  it('writes the self-ignoring gitignore into an existing pool that lacks one', async () => {
     const root = await repo()
     await mkdir(join(root, '.agents/worktrees'), { recursive: true })
     ctx = await harness(root)
     await ctx.worktrees.create(await testAgent(ctx, root), { name: 'topic' })
-    expect(await readdir(join(root, '.agents/worktrees'))).toEqual(['topic'])
+    expect((await readdir(join(root, '.agents/worktrees'))).sort()).toEqual(['.gitignore', 'topic'])
+    expect(await contents(join(root, '.agents/worktrees/.gitignore'))).toBe('*\n')
   })
 
   it('refuses branch or destination reuse and invalid local revisions before changing cwd', async () => {

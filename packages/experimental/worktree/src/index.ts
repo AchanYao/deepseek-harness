@@ -466,7 +466,7 @@ export class WorktreeService extends Service {
     return [this.config.gitCommand, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', ...args]
   }
 
-  /** Allocate the checkout directory exclusively inside the pool, creating a self-ignoring pool when it is new. */
+  /** Allocate the checkout directory exclusively inside the pool, idempotently ensuring a self-ignoring .gitignore. */
   private async prepareDirectory(
     policy: SandboxExecutionPolicy,
     repositoryRoot: string,

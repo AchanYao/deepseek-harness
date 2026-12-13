@@ -130,7 +130,7 @@ export function ReviewTab({
               <IconChevronDownOutlineRegular size={12} />
             </button>}
             items={files.map((entry, at) => ({ id: String(at), label: <span className={css.item}>
-              <span className={css.itemPath}>{entry.display}</span>
+              <span className={css.itemPath} title={entry.display}>{entry.display}</span>
               <span className={css.itemCounts}><Counts file={entry} t={t} /></span>
             </span> }))}
             selectedId={String(index)}

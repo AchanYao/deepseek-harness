@@ -1051,7 +1051,11 @@ describe('presented files', () => {
   it('uses the viewed fork Session in every open action and expands all delivered files', () => {
     const value = assembler([
       at(1, 'turn/start', { turn: 1 }),
-      at(2, 'deliverables/presented', { turn: 1, callId: 'nested', files: Array.from({ length: 8 }, (_, i) => file(`report-${i}.docx`)) }),
+      at(2, 'deliverables/presented', { turn: 1, callId: 'nested', files: Array.from({ length: 8 }, (_, i) => {
+        if (i === 1) return file('archive/en/out/report.docx')
+        if (i === 7) return file('archive/zh/out/report.docx')
+        return file(`report-${i}.docx`)
+      }) }),
     ])
     const preview = vi.fn()
     const owner = tailOwner(deliverablesOf(value), 3, preview)
@@ -1062,10 +1066,12 @@ describe('presented files', () => {
     fireEvent.contextMenu(view.getByRole('button', { name: 'Preview report-0.docx in sidebar' }), { clientX: 18, clientY: 29 })
     expect(props.openMenu).toHaveBeenCalledWith({ kind: 'file', value: { sessionId: 'child-session', path: 'report-0.docx' } }, { x: 18, y: 29 })
     expect(view.container.querySelectorAll('[data-presented-file]')).toHaveLength(4)
+    expect(view.getByText('en/out/report.docx')).toBeTruthy()
     const expand = view.getByRole('button', { name: 'Show all 8 delivered files' })
     expect(expand.getAttribute('aria-expanded')).toBe('false')
     fireEvent.click(expand)
     expect(view.container.querySelectorAll('[data-presented-file]')).toHaveLength(8)
+    expect(view.getByText('zh/out/report.docx')).toBeTruthy()
     expect(view.getByRole('button', { name: 'Collapse delivered files' }).getAttribute('aria-expanded')).toBe('true')
     expect(view.queryByRole('link')).toBeNull()
     fireEvent.click(view.getByRole('button', { name: 'Preview report-0.docx in sidebar' }))

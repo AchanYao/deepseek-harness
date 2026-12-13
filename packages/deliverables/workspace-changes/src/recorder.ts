@@ -6,7 +6,8 @@ import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { captureFile, sameCapture, type Capture } from './capture.ts'
 import { compareText } from './compare.ts'
 import {
-  blobText, diffTrees, gitlinkPaths, ignoredPaths, locateGitWorkspace, snapshotTree, treeBlob, type GitRunner, type GitWorkspace,
+  blobText, diffTrees, gitlinkPaths, ignoredPaths, linkedWorktreePaths, locateGitWorkspace, snapshotTree, treeEntry,
+  type GitRunner, type GitWorkspace,
 } from './git.ts'
 import { canonicalPath, compareDisplay, displayPathOf, durablePathOf, isInside, isTemporaryPath, temporaryRoots, toPosix } from './paths.ts'
 import type { WorkspaceChangedFile, WorkspaceChangesSummary, WorkspaceFileDiff } from './types.ts'
@@ -311,10 +312,11 @@ export class TurnRecorder {
       case 'file': return readFile(source.file, { encoding: 'utf8', signal })
       case 'snapshot': {
         const { git, workspace } = source.repository
-        const blob = await treeBlob(git, workspace, source.tree, source.path, signal)
-        if (blob === null) return null
-        if (blob.size > this.env.maxFileBytes) return OVERSIZED
-        return blobText(git, workspace, blob.oid, this.env.maxFileBytes, signal)
+        const entry = await treeEntry(git, workspace, source.tree, source.path, signal)
+        if (entry === null) return null
+        if (entry.kind === 'commit') return `Subproject commit ${entry.oid}\n`
+        if (entry.size > this.env.maxFileBytes) return OVERSIZED
+        return blobText(git, workspace, entry.oid, this.env.maxFileBytes, signal)
       }
     }
   }
@@ -348,9 +350,13 @@ export class TurnRecorder {
     const workTreePath = (absolute: string): string => toPosix(relative(root, absolute))
     let inWorkspace = captured.filter(absolute => isInside(root, absolute))
     if (baseline !== null && inWorkspace.length > 0) {
-      // Nested repositories and submodules are gitlinks: their contents never enter the summary.
-      const gitlinks = await gitlinkPaths(baseline.git, baseline.workspace, signal)
-      inWorkspace = inWorkspace.filter(absolute => ![...gitlinks].some(link => isInside(resolve(root, link), absolute)))
+      // Nested repositories, submodules, and linked worktrees own their own working trees: their contents never enter the summary.
+      const [gitlinks, worktrees] = await Promise.all([
+        gitlinkPaths(baseline.git, baseline.workspace, signal),
+        linkedWorktreePaths(baseline.git, baseline.workspace, signal),
+      ])
+      const nested = [...gitlinks, ...worktrees]
+      inWorkspace = inWorkspace.filter(absolute => !nested.some(link => isInside(resolve(root, link), absolute)))
     }
     // A snapshot covers every workspace file except the ignored ones; without one, every file-tool edit counts.
     const uncoveredInWorkspace = baseline === null

@@ -141,11 +141,43 @@ export async function locateGitWorkspace(
 }
 
 /**
+ * Slash-separated paths of linked worktrees that lie strictly inside
+ * `workspace.root`. Queried on each snapshot so worktrees created during a
+ * turn stay out of that turn's diff even when no `.gitignore` covers them.
+ * @param git - command runner.
+ * @param workspace - addressed repository.
+ * @param signal - cancellation.
+ * @returns slash-separated worktree paths relative to the repository root.
+ */
+export async function linkedWorktreePaths(
+  git: GitRunner, workspace: GitWorkspace, signal: AbortSignal,
+): Promise<string[]> {
+  const result = await git.run(['worktree', 'list', '--porcelain', '-z'], {
+    cwd: workspace.root, env: workspace.env, signal,
+  })
+  // Preserve `snapshotTree`'s error surface when called on a non-repository fixture.
+  if (result.exitCode === 128 && /not a git repository/i.test(result.stderr)) return []
+  ok(result, 'git worktree list')
+  if (result.truncated) throw new Error('git worktree list output exceeded the configured cap')
+  const root = await canonicalPath(workspace.root)
+  const paths: string[] = []
+  for (const field of result.stdout.split('\0')) {
+    if (!field.startsWith('worktree ')) continue
+    const candidate = await canonicalPath(resolve(workspace.root, field.slice('worktree '.length)))
+    if (candidate !== root && isInside(root, candidate)) {
+      paths.push(toPosix(relative(root, candidate)))
+    }
+  }
+  return paths
+}
+
+/**
  * Write the complete work tree, including untracked and modified files but
- * not ignored ones, as a tree object through a private index seeded from the
- * repository's index. New blobs and the tree land in the private object store;
- * the repository's index, object store, work tree, and refs stay unchanged,
- * and an in-progress merge keeps its unmerged entries.
+ * not ignored ones or nested linked worktrees, as a tree object through a
+ * private index seeded from the repository's index. New blobs and the tree
+ * land in the private object store; the repository's index, object store,
+ * work tree, and refs stay unchanged, and an in-progress merge keeps its
+ * unmerged entries.
  * @param git - command runner.
  * @param workspace - addressed repository.
  * @param signal - cancellation.
@@ -160,8 +192,9 @@ export async function snapshotTree(git: GitRunner, workspace: GitWorkspace, sign
       if (!isMissing(error)) throw error
     })
     const env = { ...workspace.env, GIT_INDEX_FILE: index }
+    const excludes = [...new Set([...workspace.excludes, ...await linkedWorktreePaths(git, workspace, signal)])]
     // `--ignore-errors` skips unreadable files and reports them through exit code 1; the index is still complete.
-    const pathspec = workspace.excludes.length === 0 ? [] : ['--', '.', ...workspace.excludes.map(path => `:(exclude)${path}`)]
+    const pathspec = excludes.length === 0 ? [] : ['--', '.', ...excludes.map(path => `:(exclude,literal)${path}`)]
     const added = await git.run(['add', '--all', '--ignore-errors', ...pathspec], { cwd: workspace.root, env, signal })
     /* v8 ignore next -- git reports a skipped unreadable file only on hosts whose permissions the tests can revoke. */
     if (added.exitCode !== 1) ok(added, `git add in ${workspace.root}`)
@@ -178,6 +211,39 @@ export interface TreeBlob {
   size: number
 }
 
+/** A readable entry one snapshot tree holds at a path: a blob or a `160000` gitlink commit. */
+export type TreeEntry =
+  | { kind: 'blob'; oid: string; size: number }
+  | { kind: 'commit'; oid: string }
+
+/**
+ * The readable entry a snapshot tree holds at one path: a blob or a `160000` gitlink commit.
+ * @param git - command runner.
+ * @param workspace - addressed repository.
+ * @param tree - snapshot tree id.
+ * @param path - slash-separated path relative to the repository root.
+ * @param signal - cancellation.
+ * @returns the entry, or null when the tree holds nothing or a directory tree there.
+ */
+export async function treeEntry(
+  git: GitRunner, workspace: GitWorkspace, tree: string, path: string, signal: AbortSignal,
+): Promise<TreeEntry | null> {
+  // The path is a pathspec; literal matching keeps `*`, `?`, and `[` in a file name from selecting another entry.
+  const result = ok(await git.run(['ls-tree', '-z', '-l', tree, '--', path], {
+    cwd: workspace.root, env: { ...workspace.env, GIT_LITERAL_PATHSPECS: '1' }, signal,
+  }), 'git ls-tree')
+  const entry = result.stdout.split('\0')[0] as string
+  const match = /^(\d+) (\S+) ([0-9a-f]+) +(\d+|-)\t/.exec(entry)
+  if (match === null) return null
+  const mode = match[1] as string
+  const type = match[2] as string
+  const oid = match[3] as string
+  const size = match[4] as string
+  if (type === 'blob' && size !== '-') return { kind: 'blob', oid, size: Number(size) }
+  if (mode === '160000' && type === 'commit') return { kind: 'commit', oid }
+  return null
+}
+
 /**
  * The blob a snapshot tree holds at one path.
  * @param git - command runner.
@@ -190,14 +256,8 @@ export interface TreeBlob {
 export async function treeBlob(
   git: GitRunner, workspace: GitWorkspace, tree: string, path: string, signal: AbortSignal,
 ): Promise<TreeBlob | null> {
-  // The path is a pathspec; literal matching keeps `*`, `?`, and `[` in a file name from selecting another entry.
-  const result = ok(await git.run(['ls-tree', '-z', '-l', tree, '--', path], {
-    cwd: workspace.root, env: { ...workspace.env, GIT_LITERAL_PATHSPECS: '1' }, signal,
-  }), 'git ls-tree')
-  const entry = result.stdout.split('\0')[0] as string
-  const match = /^\d+ (\S+) ([0-9a-f]+) +(\d+)\t/.exec(entry)
-  if (match === null || match[1] !== 'blob') return null
-  return { oid: match[2] as string, size: Number(match[3]) }
+  const entry = await treeEntry(git, workspace, tree, path, signal)
+  return entry?.kind === 'blob' ? { oid: entry.oid, size: entry.size } : null
 }
 
 /**

@@ -125,7 +125,8 @@ export function renderedHunks(hunks: readonly WorkspaceDiffHunk[]): { hunks: Wor
 }
 
 /** The one-line fact about a text comparison worth stating above its hunks, if any. */
-function noteOf(diff: Extract<ChangesDiff, { kind: 'text' }>): 'diff.created' | 'diff.deleted' | 'diff.unchanged' | undefined {
+function noteOf(diff: Extract<ChangesDiff, { kind: 'text' }>): 'diff.created' | 'diff.deleted' | 'diff.unchanged' | 'diff.unavailable' | undefined {
+  if (!diff.before && !diff.after) return 'diff.unavailable'
   if (!diff.before) return 'diff.created'
   if (!diff.after) return 'diff.deleted'
   if (diff.hunks.length === 0) return 'diff.unchanged'
@@ -228,7 +229,7 @@ function TextDiff({ diff, split, wrap, t }: { diff: Extract<ChangesDiff, { kind:
       {note !== undefined && <p className={css.note} data-diff-note={hunks.length === 0 ? 'empty' : 'metadata'}>{t(note)}</p>}
       {diff.coarse && <p className={css.note} data-diff-coarse>{t('diff.coarse')}</p>}
       {truncated && <p className={css.note} data-diff-truncated>{t('diff.truncated', { count: String(MAX_RENDERED_LINES) })}</p>}
-      {split && !wrap ? <SplitColumns hunks={hunks} highlights={highlights} /> : hunks.map((hunk, position) => {
+      {hunks.length > 0 && (split && !wrap ? <SplitColumns hunks={hunks} highlights={highlights} /> : hunks.map((hunk, position) => {
         const highlighted = highlights[position]
         return <section key={position} className={css.hunk}>
           <div className={css.hunkHeader} data-diff-hunk-header>{hunkHeader(hunk)}</div>
@@ -252,7 +253,7 @@ function TextDiff({ diff, split, wrap, t }: { diff: Extract<ChangesDiff, { kind:
             </div>
           ))}
         </section>
-      })}
+      }))}
     </div>
   )
 }

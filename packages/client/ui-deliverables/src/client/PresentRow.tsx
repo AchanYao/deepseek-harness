@@ -47,12 +47,13 @@ function StartedPresentRow({ block, inspect, t }: Exclude<PresentRowProps, { pha
   const details = output || (settled && block.error ? `${block.error.name}: ${block.error.code}` : '')
   const [expanded, setExpanded] = useState(false)
   const toggleExpanded = useCallback((): void => { setExpanded(value => !value) }, [])
+  const paths = fileNames(args)
   return <div data-tool="present" data-state={state} data-inspect-scope>
     <DisclosureRow title={t('row.title')}
       icon={<IconDeliverDocRegular size={14} />}
       open={expanded && details !== ''} expandable={details !== ''} expandOnRowClick keepContentWhenOpen
       onToggle={toggleExpanded}
-      collapsedContent={<span className={css.summary}><span>{t(`row.${state}`)}</span><span className={css.paths}>{fileNames(args)}</span></span>}>
+      collapsedContent={<span className={css.summary}><span>{t(`row.${state}`)}</span><span className={css.paths} title={paths || undefined}>{paths}</span></span>}>
       <pre className={css.output}>{details}</pre>
       {inspect && <InspectButton label={t('row.inspect')} onClick={inspect} />}
     </DisclosureRow>

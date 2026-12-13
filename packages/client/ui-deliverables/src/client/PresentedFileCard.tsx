@@ -10,9 +10,12 @@ import { basename, type PresentedPath } from './turn-deliverables.ts'
 import type { NS } from './locales.ts'
 import css from './Deliverables.module.css'
 
-function cardDescription(description: string | undefined, fallback: string): string {
-  const trimmed = description?.replace(/\s*(?:\([^()]*\)|（[^（）]*）)\s*$/u, '').trim()
-  return trimmed === undefined || trimmed === '' ? fallback : trimmed
+function cardDescription(description: string | undefined, extension: string): string | undefined {
+  const text = description?.trim()
+  if (!text || !extension) return text
+  const suffix = /(?:\(([^()]*)\)|（([^（）]*)）)$/u.exec(text)
+  const label = (suffix?.[1] ?? suffix?.[2])?.trim().replace(/^\./u, '')
+  return label?.toLowerCase() === extension.toLowerCase() ? text.slice(0, suffix?.index).trimEnd() : text
 }
 
 /**
@@ -20,8 +23,9 @@ function cardDescription(description: string | undefined, fallback: string): str
  * @param props - durable file metadata, Sidebar preview, Host capabilities, gesture status, and localized copy.
  * @returns the file card and its anchored action menu.
  */
-export function PresentedFileCard({ file, cwd, phase, host, onPreview, contextMenuProps, actions, t }: {
+export function PresentedFileCard({ file, displayName, cwd, phase, host, onPreview, contextMenuProps, actions, t }: {
   file: PresentedPath
+  displayName?: string
   cwd: string | undefined
   phase: PresentedOpenPhase | undefined
   host: PresentedHost | null
@@ -31,9 +35,10 @@ export function PresentedFileCard({ file, cwd, phase, host, onPreview, contextMe
 } & PropsLocale<typeof NS>) {
   const reveal = host?.fileManager ?? 'directory'
   const name = basename(file.path)
-  const metadata = fileExtension(name).toUpperCase() || t('presented.file')
+  const extension = fileExtension(name)
+  const description = cardDescription(file.description, extension)
   const status = phase === undefined
-    ? cardDescription(file.description, metadata)
+    ? extension.toUpperCase() || t('presented.file')
     : t(reveal === 'directory' && phase === 'revealing' ? 'presented.directoryOpening'
       : reveal === 'directory' && phase === 'revealError' ? 'presented.directoryError' : `presented.${phase}`)
   return <div className={css.file} data-presented-file>
@@ -43,14 +48,14 @@ export function PresentedFileCard({ file, cwd, phase, host, onPreview, contextMe
     <span className={css.fileIcon}><FileTypeIcon path={file.path} size={20} /></span>
     <div className={css.fileBody}>
       <div className={css.details}>
-        <span className={css.fileName}>{name}</span>
-        <span className={css.description} data-presented-description role={phase === undefined ? undefined : 'status'}
+        <span className={css.fileName}>{displayName ?? name}</span>
+        {description && <details className={css.description} data-presented-description>
+          <summary><span>{description}</span></summary>
+        </details>}
+        {(!description || phase !== undefined) && <span className={css.status} role={phase === undefined ? undefined : 'status'}
           data-error={phase === 'error' || phase === 'revealError' || phase === 'nativeUnavailable' ? true : undefined}>
-          <span className={css.secondaryText}>
-            {status}
-          </span>
-          <span className={css.previewHint}>{t('presented.preview')}</span>
-        </span>
+          {status}
+        </span>}
       </div>
       <div className={css.actions}>{actions}</div>
     </div>

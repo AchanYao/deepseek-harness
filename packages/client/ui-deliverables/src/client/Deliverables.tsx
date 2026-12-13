@@ -9,7 +9,7 @@ import type { PresentedOpenController } from './present-open.ts'
 import type { ChangesDiffStore } from './changes-diff.ts'
 import type { ChangesSummaryStore } from './changes-summary.ts'
 import { ChangedFiles } from './ChangedFiles.tsx'
-import { changesForClosing, presentedForClosing, type ChangesTurnData, type PresentedPath } from './turn-deliverables.ts'
+import { basename, changesForClosing, presentedForClosing, type ChangesTurnData, type PresentedPath } from './turn-deliverables.ts'
 import type { NS } from './locales.ts'
 import { changesSummaryUrl, type ChangesReviewCoordinates, type ChangesSummary } from '../changes.ts'
 import { presentedFileUrl } from '../presented.ts'
@@ -51,9 +51,22 @@ function TurnChangedFiles({ changes, t, sessionId, useChangesDiff, loadChangesDi
     useChangesDiff={useChangesDiff} loadChangesDiff={loadChangesDiff} />
 }
 
+/** Compare complete path segments across all deliveries, including those hidden by the four-card limit. */
+function deliveryName(path: string, files: readonly PresentedPath[]): string {
+  const name = basename(path)
+  const peers = files.filter(file => file.path !== path && basename(file.path) === name)
+  if (peers.length === 0) return name
+  const parts = path.split(/([\\/])/u)
+  for (let start = parts.length - 3; start > 0; start -= 2) {
+    const suffix = parts.slice(start).join('')
+    if (!peers.some(file => file.path === suffix || file.path.endsWith('/' + suffix) || file.path.endsWith('\\' + suffix))) return suffix
+  }
+  return path
+}
+
 /** One declared file row, with its preview bound to that file's path. */
 function PresentedFileRow({ file, openFile, ...rest }:
-  Pick<Parameters<typeof PresentedFileCard>[0], 'cwd' | 'phase' | 'host' | 'contextMenuProps' | 'actions' | 't'> & {
+  Pick<Parameters<typeof PresentedFileCard>[0], 'displayName' | 'cwd' | 'phase' | 'host' | 'contextMenuProps' | 'actions' | 't'> & {
     readonly file: PresentedPath
     readonly openFile: TurnTailOwnerProps['openFile']
   }) {
@@ -131,6 +144,7 @@ export function Deliverables({
       {host !== null && host !== 'error' && !host.available && <span className={css.hostStatus}>{t('presented.unavailable')}</span>}
       <div className={css.presented} data-presented-files-row data-single={matched.presented.length === 1 ? true : undefined}>
         {presented.map(file => <PresentedFileRow key={`${file.seq}:${file.index}`} file={file} cwd={cwd}
+          displayName={deliveryName(file.path, matched.presented)}
           phase={states[presentedFileUrl(sessionId, file.seq, file.index)]}
           host={host === 'error' ? null : host} t={t} openFile={openFile}
           contextMenuProps={getTriggerProps({ kind: 'file', value: { sessionId, path: file.path } })}

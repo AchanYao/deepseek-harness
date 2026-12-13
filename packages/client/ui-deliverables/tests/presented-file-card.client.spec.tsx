@@ -68,6 +68,14 @@ it('renders the supplied action independently from the card preview', () => {
   const p = props()
   const native = vi.fn()
   const view = render(<PresentedFileCard {...p} actions={<button type="button" onClick={native}>Native file action</button>} />)
+  const description = 'Final report（修订版）'
+  view.rerender(<PresentedFileCard {...p} file={{ ...p.file, description }} actions={<button type="button" onClick={native}>Native file action</button>} />)
+  const summary = view.getByText(description).closest('summary')!
+  summary.focus()
+  expect(document.activeElement).toBe(summary)
+  fireEvent.click(summary)
+  expect(summary.closest('details')?.open).toBe(true)
+  expect(p.onPreview).not.toHaveBeenCalled()
   fireEvent.click(view.getByRole('button', { name: 'Native file action' }))
   expect(native).toHaveBeenCalledOnce()
   expect(p.onPreview).not.toHaveBeenCalled()
