@@ -45,13 +45,13 @@ const STATUS_KEYS = {
   failed: 'detail.status.failed', error: 'detail.status.failed',
   completed: 'detail.status.completed', complete: 'detail.status.completed', done: 'detail.status.completed',
   pending: 'detail.todo.pending', in_progress: 'detail.todo.in_progress',
-  deleted: 'detail.status.deleted', killed: 'detail.status.killed',
+  deleted: 'detail.status.deleted', killed: 'detail.status.killed', stopping: 'detail.receipt.cancel',
   blocked: 'detail.goal.blocked', accepted: 'detail.status.accepted', queued: 'detail.status.queued',
 } as const
 
 /**
  * Give a recorded status its localized name and a static semantic color.
- * @param status - Result status, retained verbatim when the vocabulary is unknown.
+ * @param status - Recorded status, localized as unknown outside the supported vocabulary.
  * @param t - Conversation translator.
  * @returns A badge that does not imply a live subscription.
  */
@@ -59,9 +59,9 @@ export function detailBadge(status: string, t: DetailTranslate): NonNullable<Det
   const key = Object.hasOwn(STATUS_KEYS, status) ? STATUS_KEYS[status as keyof typeof STATUS_KEYS] : undefined
   const tone = ['completed', 'complete', 'done', 'accepted'].includes(status) ? 'success'
     : ['failed', 'error'].includes(status) ? 'error'
-      : ['blocked', 'killed', 'pending', 'queued', 'inactive'].includes(status) ? 'warning'
+      : ['blocked', 'killed', 'stopping', 'pending', 'queued', 'inactive'].includes(status) ? 'warning'
         : ['running', 'in_progress', 'provisioning'].includes(status) ? 'info' : 'neutral'
-  return { label: key === undefined ? status : t(key), tone }
+  return { label: t(key ?? 'detail.status.unknown'), tone }
 }
 
 const FIELD_KEYS = {
@@ -82,14 +82,14 @@ const FIELD_KEYS = {
 } as const
 
 /**
- * Name a known tool field while preserving extension-owned field names.
+ * Name a known tool field or the disclosure for extension data.
  * @param key - Recorded JSON property name.
  * @param t - Conversation translator.
- * @returns Localized known label or the original property name.
+ * @returns Localized field label.
  */
 export function detailLabel(key: string, t: DetailTranslate): string {
   const label = Object.hasOwn(FIELD_KEYS, key) ? FIELD_KEYS[key as keyof typeof FIELD_KEYS] : undefined
-  return label === undefined ? key : t(label)
+  return t(label ?? 'detail.field.data')
 }
 
 function scalar(value: unknown, t: DetailTranslate): string {
@@ -98,7 +98,7 @@ function scalar(value: unknown, t: DetailTranslate): string {
   return typeof value === 'string' ? value : JSON.stringify(value)
 }
 
-const INSPECTION_KEY_ORDER = ['subject', 'title', 'name', 'pluginId', 'packageId', 'id', 'summary'] as const
+const INSPECTION_KEY_ORDER = ['title', 'subject', 'label', 'name', 'summary', 'description'] as const
 const INSPECTION_DETAIL_KEYS = ['description', 'purpose'] as const
 const MAX_INSPECTION_ITEMS = 40
 
@@ -119,13 +119,22 @@ export function inspectionItems(value: unknown, t: DetailTranslate, depth = 0): 
     return items.length === 0 ? [{ description: t('detail.empty'), fields: [] }] : items
   }
   if (!detailRecord(value)) return [{ description: scalar(value, t), fields: [] }]
-  const titleKey = INSPECTION_KEY_ORDER.find(key => typeof value[key] === 'string' && value[key] !== '')
-  const descriptionKey = INSPECTION_DETAIL_KEYS.find(key => typeof value[key] === 'string' && value[key] !== '')
+  const titleKey = INSPECTION_KEY_ORDER.find(key => nonempty(value[key]))
+  const descriptionKey = INSPECTION_DETAIL_KEYS.find(key => key !== titleKey && nonempty(value[key]))
   const title = titleKey === undefined ? undefined : String(value[titleKey])
   const fields: DetailItem['fields'][number][] = []
   const groups: NonNullable<DetailItem['groups']>[number][] = []
+  const extra: [string, unknown][] = []
   for (const [key, field] of Object.entries(value)) {
-    if (key === titleKey || key === descriptionKey || (key === 'status' && typeof field === 'string')) continue
+    if (key === titleKey || key === descriptionKey) continue
+    if (key === 'status' && typeof field === 'string') {
+      if (!Object.hasOwn(STATUS_KEYS, field)) extra.push([key, field])
+      continue
+    }
+    if (!Object.hasOwn(FIELD_KEYS, key)) {
+      extra.push([key, field])
+      continue
+    }
     if (key === 'inputSchema' || key === 'outputSchema') {
       groups.push({
         label: detailLabel(key, t),
@@ -140,6 +149,12 @@ export function inspectionItems(value: unknown, t: DetailTranslate, depth = 0): 
     }
     if (field !== null && typeof field === 'object') groups.push({ label: detailLabel(key, t), items: inspectionItems(field, t, depth + 1) })
     else fields.push({ label: detailLabel(key, t), value: scalar(field, t) })
+  }
+  if (extra.length > 0) {
+    groups.push({
+      label: t('detail.field.data'),
+      items: [{ fields: [], code: { text: JSON.stringify(Object.fromEntries(extra), null, 2), language: 'json' } }],
+    })
   }
   return [{
     ...(title === undefined && typeof value.status !== 'string' ? {} : { title: title ?? t('detail.field.result') }),

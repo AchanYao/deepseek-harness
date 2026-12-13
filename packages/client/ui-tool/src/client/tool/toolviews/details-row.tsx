@@ -6,7 +6,7 @@ import {
   IconClockOutlineRegular, IconCodeOutlineRegular, IconCordisPluginOutlineRegular, IconGoalOutlineRegular,
   IconSearchOutlineRegular, IconTerminalOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { PropsLocale, SessionIdOf } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ToolCallViewProps } from '../../contract/slots.ts'
 import { CONVERSATION_NS as NS } from '../../locale.ts'
 import { ToolRow } from '../components/ToolRow.tsx'
@@ -39,12 +39,16 @@ function detailIcon(toolName: string) {
   return <IconAgentPresetOutlineRegular size={14} />
 }
 
-/** Read the streamed description directly; old complete calls may use their prompt instead. */
-function subagentSummary(block: ToolCallViewProps['block']): string {
-  const description = block.args.text('description')?.trimStart()
-  if (description) return description.split(/\r?\n/u, 1)[0] ?? ''
-  if (!('kind' in block) && block.phase === 'preparing') return ''
-  return block.args.text('prompt')?.trimStart().split(/\r?\n/u, 1)[0] ?? ''
+/** Subscribe only the message row to its recipient, not the entire Session list. */
+function SessionMessageRow(props: DetailsRowProps) {
+  const id = parsedToolCall(props.block)?.args.session_id
+  const sessionTitle = props.useSessions((list) => {
+    if (typeof id !== 'string') return undefined
+    const session = list.byId[id as SessionIdOf]
+    const displayTitle = session?.displayTitle.trim()
+    return displayTitle && displayTitle !== id ? displayTitle : session?.title?.trim()
+  })
+  return <DetailsRow {...props} sessionTitle={sessionTitle} />
 }
 
 /**
@@ -52,22 +56,26 @@ function subagentSummary(block: ToolCallViewProps['block']): string {
  * @param props - Tool call, row actions, and locale supplied by the keyed slot.
  * @returns A Tool row with structured details or generic input/output.
  */
-export function DetailsRow({ toolName, block, cwd, home, openFile, inspect, useDisclosure, t }: DetailsRowProps) {
+export function DetailsRow({
+  toolName, block, cwd, home, openFile, inspect, useDisclosure, t, sessionTitle,
+}: DetailsRowProps & { sessionTitle?: string | undefined }) {
   const model = toolRowModel(toolName, block, cwd, home)
   const locale = document.documentElement.lang
-  const taskSummary = toolName === 'subagent' || toolName === 'subagent_fork' ? subagentSummary(block) : undefined
+  const taskSummary = toolName === 'subagent' || toolName === 'subagent_fork' ? model.summary : undefined
   const details = useMemo(() => {
-    const result = detailsCardModel(block, t, locale)
+    const result = detailsCardModel(block, t, locale, sessionTitle)
     return result !== null && taskSummary !== undefined
       ? { ...result, summary: taskSummary, expandedSummary: taskSummary }
       : result
-  }, [block, t, locale, taskSummary])
+  }, [block, t, locale, taskSummary, sessionTitle])
   const operation = toolName === 'lsp' ? parsedToolCall(block)?.args.operation : undefined
   const titleKey = typeof operation === 'string' && Object.hasOwn(LSP_TITLE_KEYS, operation)
     ? LSP_TITLE_KEYS[operation as keyof typeof LSP_TITLE_KEYS]
     : toolName === 'cordis_inspect'
       ? parsedToolCall(block)?.args.query === undefined ? 'tool.title.inspectProviders' : 'tool.title.queryRuntime'
-      : model.titleKey
+      : toolName === 'schedule_edit' && parsedToolCall(block)?.args.action === 'delete'
+        ? 'tool.title.deleteSchedule'
+        : model.titleKey
   const isWait = toolName === 'wait_agent'
   return (
     <ToolRow
@@ -77,7 +85,7 @@ export function DetailsRow({ toolName, block, cwd, home, openFile, inspect, useD
       toolName={toolName}
       icon={detailIcon(toolName)}
       title={isWait ? details?.summary ?? t(titleKey) : t(titleKey)}
-      summary={isWait ? '' : taskSummary ?? details?.summary ?? details?.items[0]?.title ?? details?.empty ?? model.summary}
+      summary={isWait ? '' : taskSummary ?? details?.summary ?? details?.items[0]?.title ?? details?.empty ?? sessionTitle ?? model.summary}
       details={details}
       bodyRaw={model.bodyRaw}
       output={model.output}
@@ -120,7 +128,7 @@ export const detailsToolview = {
       yield ctx.slots.register({ name: 'tool.call.toolview', key: 'subagent_fork', locale: NS }, DetailsRow)
       yield ctx.slots.register({ name: 'tool.call.toolview', key: 'list_agents', locale: NS }, DetailsRow)
       yield ctx.slots.register({ name: 'tool.call.toolview', key: 'send_message', locale: NS }, DetailsRow)
-      yield ctx.slots.register({ name: 'tool.call.toolview', key: 'session_send_message', locale: NS }, DetailsRow)
+      yield ctx.slots.register({ name: 'tool.call.toolview', key: 'session_send_message', locale: NS }, SessionMessageRow)
       yield ctx.slots.register({ name: 'tool.call.toolview', key: 'interrupt_agent', locale: NS }, DetailsRow)
       yield ctx.slots.register({ name: 'tool.call.toolview', key: 'job_list', locale: NS }, DetailsRow)
       yield ctx.slots.register({ name: 'tool.call.toolview', key: 'job_output', locale: NS }, DetailsRow)

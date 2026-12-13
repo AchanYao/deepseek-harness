@@ -88,26 +88,32 @@ it('hands a registered body the fallback, which offers only Not now for a card t
   await vi.waitFor(() => { expect(dismiss.hasAttribute('disabled')).toBe(false) })
 })
 
-it('offers only Not now for a card whose kind registered no body, and reports refusals and lost replies', async () => {
+it.each([
+  ['refused', { status: 'refused', reason: 'unknown' }, 'alert', zh.unavailable],
+  ['missing reply', undefined, 'alert', zh.transport],
+  ['disconnected', new Error('disconnected'), 'alert', zh.transport],
+  ['unconfirmed', { status: 'unconfirmed', reason: 'closing' }, 'alert', zh.unconfirmed],
+  ['accepted', { status: 'accepted' }, 'status', zh.processing],
+] as const)('offers only Not now for a card without a body, then directs the user to check the result (%s)', async (_case, reply, role, text) => {
   const value = props(new Map(), undefined, true)
   const pending = Promise.withResolvers<ActionCardResult | undefined>()
-  value.act = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(undefined)
-    .mockRejectedValueOnce(new Error('disconnected')).mockResolvedValueOnce({ status: 'unconfirmed', reason: 'closing' })
-    .mockResolvedValueOnce({ status: 'accepted' })
+  value.act = vi.fn(() => pending.promise)
   render(<ActionCard {...value} />)
   expect(screen.getByRole('region', { name: 'Counter' }).textContent).toContain('Keep my task count visible.')
   const dismiss = screen.getByRole('button', { name: zh.dismiss })
   fireEvent.click(dismiss)
   expect(dismiss.hasAttribute('disabled')).toBe(true)
   expect(value.act).toHaveBeenCalledWith(cardId, 'dismiss', undefined)
-  await act(async () => { pending.resolve({ status: 'refused', reason: 'unknown' }) })
-  expect(screen.getByRole('alert').textContent).toBe(zh.unavailable)
-  for (const text of [zh.transport, zh.transport, zh.unavailable]) {
-    fireEvent.click(screen.getByRole('button', { name: zh.dismiss }))
-    await vi.waitFor(() => { expect(screen.getByRole('alert').textContent).toBe(text) })
-  }
-  fireEvent.click(screen.getByRole('button', { name: zh.dismiss }))
-  await vi.waitFor(() => { expect(screen.queryByRole('alert')).toBeNull() })
+  await act(async () => {
+    if (reply instanceof Error) pending.reject(reply)
+    else pending.resolve(reply)
+  })
+  expect(screen.getByRole(role).textContent).toBe(text)
+  if (role === 'status') expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.queryByRole('button', { name: zh.dismiss })).toBeNull()
+  fireEvent.click(screen.getByText(zh.review))
+  expect(screen.getByText(zh.reviewHint).closest('details')?.open).toBe(true)
+  expect(value.act).toHaveBeenCalledTimes(1)
 })
 
 it('dismisses a card through the fallback Not now when the Host records the dismissal without the card kind', async () => {

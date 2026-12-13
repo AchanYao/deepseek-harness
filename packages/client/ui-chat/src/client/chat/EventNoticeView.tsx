@@ -60,7 +60,7 @@ import type {
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import type { ContextMessageNode } from '../contract/snapshot.ts'
 import { markdownLabels } from '../markdown-labels.ts'
-import { contextBody, ModelFacingContent, SourceFields, type RelaySessionLink } from './ContextBody.tsx'
+import { CardNoticeBody, contextBody, ModelFacingContent, SourceFields, type RelaySessionLink } from './ContextBody.tsx'
 import {
   buildEventNoticeModel,
   extractPreviewExcerpt,
@@ -100,7 +100,7 @@ export function EventNoticeIconGlyph({ icon, size = 14 }: { icon: EventNoticeIco
   if (icon === 'recall') {
     return <span data-context-recall-icon><ReferenceIconRegular kind="session" /></span>
   }
-  const Icon = NOTICE_ICONS[icon] ?? IconInfoOutlineRegular
+  const Icon = Object.hasOwn(NOTICE_ICONS, icon) ? NOTICE_ICONS[icon] : IconInfoOutlineRegular
   return <Icon size={size} />
 }
 
@@ -279,11 +279,11 @@ export const EventNoticeView = memo(function EventNoticeView({
             ? <StateDot state={model.stateDot} size={8} />
             : <EventNoticeIconGlyph icon={model.icon} size={14} />}
         </span>
-        <span className={css.entity}>{model.entity}</span>
+        <span className={css.entity} title={model.entity}>{model.entity}</span>
         {model.summary !== undefined && model.summary !== '' && (
           <>
             <span className={css.sep} aria-hidden />
-            <span className={css.summary}>{model.summary}</span>
+            <span className={css.summary} title={model.summary}>{model.summary}</span>
           </>
         )}
       </div>
@@ -307,6 +307,7 @@ export const EventNoticeView = memo(function EventNoticeView({
     || (model.sourceKind === 'tool-jobs' && (model.hasReadableView === true || model.renderedForm === 'notice'))
     || (model.sourceKind === 'team-message' && model.hasReadableView === true)
   const useStructuredContextBody = customBody === undefined
+    && model.cardUpdates === undefined
     && toolBlocks === undefined
     && role === 'context'
     && !hasParsedFirstClass
@@ -338,6 +339,9 @@ export const EventNoticeView = memo(function EventNoticeView({
 
   const renderReadingBody = (): ReactNode => {
     if (customBody !== undefined) return customBody
+    if (model.cardUpdates !== undefined) {
+      return <CardNoticeBody cards={model.cardUpdates} t={t} onNavigate={handleCloseModal} />
+    }
     if (toolBlocks !== undefined) {
       return (
         <div className={css.toolChanges}>
@@ -423,7 +427,7 @@ export const EventNoticeView = memo(function EventNoticeView({
             <span>{t('eventNotice.action.fullscreen')}</span>
           </button>
         )}
-        {canNavigateAside && modelTarget !== undefined && (
+        {canNavigateAside && (
           <button
             type="button"
             className={css.toolbarBtn}
@@ -434,7 +438,7 @@ export const EventNoticeView = memo(function EventNoticeView({
             <span>{t('eventNotice.action.openAside')}</span>
           </button>
         )}
-        {canNavigateSession && modelTarget !== undefined && (
+        {canNavigateSession && (
           <button
             type="button"
             className={css.toolbarBtn}
@@ -475,14 +479,14 @@ export const EventNoticeView = memo(function EventNoticeView({
           ? <StateDot state={model.stateDot} size={8} />
           : <EventNoticeIconGlyph icon={model.icon} size={14} />}
       </span>
-      <span className={css.entity} data-context-source={role === 'context' ? '' : undefined}>{model.entity}</span>
+      <span className={css.entity} title={!hasPreview || expanded ? model.entity : undefined} data-context-source={role === 'context' ? '' : undefined}>{model.entity}</span>
       {model.statusLabel !== undefined && model.statusLabel !== '' && (
         <Tag tone={model.statusTone ?? 'neutral'} className={css.tag}>{model.statusLabel}</Tag>
       )}
       {model.summary !== undefined && model.summary !== '' && (
         <>
           <span className={css.sep} aria-hidden />
-          <span className={css.summary} data-context-summary={role === 'context' ? '' : undefined}>{model.summary}</span>
+          <span className={css.summary} title={!hasPreview || expanded ? model.summary : undefined} data-context-summary={role === 'context' ? '' : undefined}>{model.summary}</span>
         </>
       )}
     </button>
@@ -502,7 +506,9 @@ export const EventNoticeView = memo(function EventNoticeView({
         )}
       </div>
       <div className={css.hoverCardPreview}>
-        {customHoverPreview ?? <MarkdownText text={previewText} labels={mdLabels} variant="compact" />}
+        {customHoverPreview ?? (model.cardUpdates !== undefined
+          ? previewText
+          : <MarkdownText text={previewText} labels={mdLabels} variant="compact" />)}
       </div>
       <span className={css.hoverCardHint}>{t('eventNotice.hover.hint')}</span>
     </div>
@@ -538,7 +544,7 @@ export const EventNoticeView = memo(function EventNoticeView({
           {date !== null && timeText !== null && (
             <time className={css.time} dateTime={date.toISOString()}>{timeText}</time>
           )}
-          {canNavigateHeader && modelTarget !== undefined && (
+          {canNavigateHeader && (
             <Tooltip
               label={modelTarget.preferAside ? t('eventNotice.action.openAside') : t('eventNotice.action.openSession')}
               side="top"
@@ -754,14 +760,19 @@ export const TurnTriggerBatchView = memo(function TurnTriggerBatchView({
           ? <StateDot state={batch.stateDot} size={8} />
           : <IconLayersOutlineRegular size={14} />}
       </span>
-      <span className={css.entity}>{batch.title}</span>
+      <span className={css.entity} title={expanded || batch.previewItems.length === 0 ? batch.title : undefined}>{batch.title}</span>
       {batch.statusTags.map((tag, index) => (
         <Tag key={`${tag.label}:${index}`} tone={tag.tone} className={css.tag}>{tag.label}</Tag>
       ))}
       {batch.summary !== '' && (
         <>
           <span className={css.sep} aria-hidden />
-          <span className={css.summary}>{batch.summary}</span>
+          <span
+            className={css.summary}
+            title={expanded || batch.previewItems.length === 0 ? batch.summary : undefined}
+          >
+            {batch.summary}
+          </span>
         </>
       )}
     </button>

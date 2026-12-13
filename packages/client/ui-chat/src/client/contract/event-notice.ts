@@ -92,6 +92,13 @@ export interface EventNoticeModel {
   readonly time?: number | undefined
   /** Cleaned reading-view Markdown text with protocol frames stripped and JSON prompts unescaped. */
   readonly markdown?: string | undefined
+  /** Localized card receipts and their original answer anchors, when recorded. */
+  readonly cardUpdates?: readonly {
+    readonly heading: string
+    readonly lines: readonly string[]
+    readonly cardId: string | null
+    readonly turn: number | null
+  }[]
   /** Verbatim raw model-facing text preserved for copy-raw and raw-view inspection. */
   readonly rawText: string
   /** Whether the cleaned reading view differs from the verbatim raw text. */

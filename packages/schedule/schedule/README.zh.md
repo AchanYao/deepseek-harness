@@ -271,6 +271,8 @@ source、手动与定时投递共用单任务准入：复用目标共用执行�
 
 ### 目标 Session 中的到期提醒
 
+消息来源用 `scheduleTitle` 记录投递时的任务标题；批量投递时用 `scheduleTitles` 按任务 ID 记录各自的标题。这些可选字段不改变模型所见的正文。
+
 #### 模型看到什么
 
 到期提醒以生产者 kind 为 `schedule` 的 user-role 消息进入目标 Session。单次提醒在下方固定文本之后追加 `schedule_id_json`、`occurrence_at` 和 `reminder_prompt_json`；id 和指令使用 JSON 编码。批次追加 `reminders_json` 数组，每个最新到期的发生时点包含 `schedule_id`、`occurrence_at` 和 `reminder_prompt`。带 `session` 目标的到期任务按目标 Session 使用一条批次消息，即使只有一个任务到期也是如此，Session 绑定的 After 与 At 任务除外；这些任务、`new_once` 目标的首次投递、`new` 目标的每次投递以及 `run` 使用单次消息，`run` 把当前时间作为 `occurrence_at`。固定文本说明消息来源；`schedule_create` 把 `prompt` 描述为每个发生时点投递的指令，`schedule_edit` 描述为新的指令。

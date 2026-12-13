@@ -1,4 +1,4 @@
-/** The card frame below a completed answer, the streaming fence draft preview, and the dismiss-only fallback. */
+/** The card frame below a completed answer, the streaming fence draft preview, and the fallback for unavailable card bodies. */
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { Button, StateDot, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime, Translate } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -414,7 +414,7 @@ export function ActionCard({ proposal, decision, sessionId, act, bind, useBodies
     <strong className={css.title}>{proposal.title}</strong>
     <FoldedText text={proposal.brief} expandLabel={t('expandBrief')} collapseLabel={t('collapseBrief')} />
   </>
-  const fallback = <FallbackBody summary={summary} decision={decision} act={send} t={t} />
+  const fallback = <FallbackBody key={proposal.cardId} summary={summary} decision={decision} act={send} t={t} />
   // The frame re-renders on a locale change and hands the body a new summary, so the body re-renders with it.
   const content = body === undefined
     ? fallback
@@ -424,32 +424,66 @@ export function ActionCard({ proposal, decision, sessionId, act, bind, useBodies
   </section>
 }
 
-/** Title, brief and Not now for a card whose kind registered no body in this browser or whose body rejects its `details`. */
+/** Only dismissal is shared. Interpret other phases only for actions that define them. */
+function recordedStatus({ action, phase }: ActionCardDecision): ActionCardKey {
+  if (phase === 'dismissed') return 'dismissed'
+  if (action === 'cos_action') {
+    if (phase === 'running') return 'processing'
+    if (phase === 'failed') return 'failed'
+  }
+  if (action === 'create_personalized_page' || action === 'enable_official_plugin') {
+    if (action === 'create_personalized_page') {
+      if (phase === 'creating' || phase === 'installing') return 'processing'
+      if (phase === 'interrupted') return 'unconfirmed'
+    }
+    if (phase === 'failed' || phase === 'unconfirmed') return phase
+  }
+  return 'recorded'
+}
+
+/** A missing or incompatible body can dismiss an unstarted card, but cannot safely repeat an action. */
 function FallbackBody({ summary, decision, act, t }: {
   summary: ReactNode
   decision: ActionCardDecision | undefined
   act: (verb: string) => Promise<ActionCardResult | undefined>
 } & PropsLocale<'actionCards'>) {
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<ActionCardKey>()
+  const [reply, setReply] = useState<ActionCardDecision | 'pending' | 'processing' | 'refused' | 'unconfirmed' | 'transport'>()
   const dismiss = useCallback(async (): Promise<void> => {
-    setPending(true)
-    setError(undefined)
+    setReply('pending')
     try {
       const result = await act('dismiss')
-      if (result === undefined) setError('transport')
-      else if (result.status === 'refused' || result.status === 'unconfirmed') setError('unavailable')
+      if (result === undefined) setReply('transport')
+      else if (result.status === 'settled') {
+        // Dismissal is projected by the Host. A coalesced action may instead
+        // return an existing decision that rules out another dismissal.
+        setReply(result.decision.phase === 'dismissed' ? undefined : result.decision)
+      }
+      else if (result.status === 'accepted') setReply('processing')
+      else setReply(result.status)
     } catch {
       // A lost reply does not prove failure; replay supplies the durable decision.
-      setError('transport')
-    } finally { setPending(false) }
+      setReply('transport')
+    }
   }, [act])
   const dismissCard = useCallback((): void => { void dismiss() }, [dismiss])
+  const current = decision ?? reply
+  const status = typeof current === 'object' ? recordedStatus(current) : current
+  const pending = status === 'pending'
+  const alert = status === 'refused' || status === 'transport' || status === 'unconfirmed'
+  const role = status === 'recorded' ? undefined : 'status'
   return <div className={css.body}>
     {summary}
-    {decision?.phase === 'dismissed' && <p role="status" className={css.status}>{t('dismissed')}</p>}
-    {error !== undefined && <p role="alert" className={css.status}>{t(error)}</p>}
-    {decision === undefined && <footer className={css.footer}>
+    {status !== undefined && !pending && <>
+      <p role={alert ? 'alert' : role} className={css.status}>
+        {t(status === 'refused' ? 'unavailable' : status)}
+      </p>
+      {status !== 'dismissed' && <details className={css.status}>
+        <summary>{t('review')}</summary>
+        {typeof current === 'object' && <p className={css.text}>{t('record', { action: current.action, phase: current.phase })}</p>}
+        <p className={css.text}>{t('reviewHint')}</p>
+      </details>}
+    </>}
+    {(status === undefined || pending) && <footer className={css.footer}>
       <Button variant="ghost" size="sm" disabled={pending} onClick={dismissCard}>
         {pending && <StateDot state="ongoing" size={12} />}
         {t('dismiss')}

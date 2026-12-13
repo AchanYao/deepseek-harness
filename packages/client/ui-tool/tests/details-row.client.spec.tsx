@@ -62,11 +62,12 @@ describe('detailsCardModel', () => {
     expect(model?.items[2]?.fields).toContainEqual({ label: 'Repeat', value: 'Cron */15 9-17 * * 1-5 (Asia/Shanghai)' })
     // A result recorded before the Host owned delivery stays readable.
     expect(model?.items[3]?.fields).toContainEqual({ label: 'Repeat', value: 'Every 1 h' })
-    // A Host view states its stored title; the instruction is only the recorded fallback.
     const titled = detailsCardModel(result('schedule_list', [{ ...host, title: 'Weekly report' }]), t, 'en')
     expect(titled?.items[0]?.title).toBe('Weekly report')
     const untitled = detailsCardModel(result('schedule_list', [{ ...host, title: undefined }]), t, 'en')
-    expect(untitled?.items[0]?.title).toBe('Ship the weekly report')
+    expect(untitled?.items[0]?.title).toBe('Reminder')
+    const named = detailsCardModel(result('schedule_create', { ...host, scheduleTitle: 'Weekly report' }), t, 'en')
+    expect(named?.summary).toBe(`Weekly report · ${named?.items[0]?.fields[0]?.value}`)
   })
 
   it('presents the Host task entries that the current tools return', () => {
@@ -92,7 +93,8 @@ describe('detailsCardModel', () => {
     const model = detailsCardModel(result('schedule_update', {
       ...schedule, deliveryMode: 'host', kind: 'daily', time: '10:30:00.000', timeZone: 'Asia/Shanghai', everySeconds: undefined,
     }), t, 'en')
-    expect(model?.items[0]?.title).toBe('Review the build')
+    expect(model?.items[0]?.title).toBe('Reminder')
+    expect(model?.summary).toBe(`Reminder · ${model?.items[0]?.fields[0]?.value}`)
     expect(model?.items[0]?.fields).toContainEqual({ label: 'Repeat', value: 'Every day at 10:30 (Asia/Shanghai)' })
   })
 

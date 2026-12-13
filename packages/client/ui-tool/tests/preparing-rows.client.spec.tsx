@@ -191,9 +191,9 @@ describe('tool preparation', () => {
   })
 
   it.each([
-    ['custom_tool', GenericToolCard, 'Tool call', 'custom_tool · Inspect this file'],
-    ['subagent', DetailsRow, 'Create subagent', 'Inspect this file'],
-    ['subagent_fork', DetailsRow, 'Fork subagent', 'Inspect this file'],
+    ['custom_tool', GenericToolCard, 'Tool call', 'custom_tool'],
+    ['subagent', DetailsRow, 'Create subagent', ''],
+    ['subagent_fork', DetailsRow, 'Fork subagent', ''],
   ] as const)('%s retains its title and tool-name rule when arguments arrive', (name, Component, title, summary) => {
     const props = preparation(name)
     const view = render(<Component {...props} />)
@@ -207,8 +207,8 @@ describe('tool preparation', () => {
     }
     view.rerender(<Component {...props} phase="start" block={started} />)
     expect(view.getByText(title, { exact: true })).toBeTruthy()
-    expect(view.getByText(summary, { exact: true })).toBeTruthy()
-    expect(view.getByRole('button', { expanded: false })).toBeTruthy()
+    expect(toolRowModel(name, started).summary).toBe(summary)
+    expect(view.getByRole('button', { expanded: false }).textContent).not.toContain('Inspect this file')
     const result: ToolResultNode = {
       kind: 'tool-result', seq: 3, time: 3, callId: 'call', callTime: 2,
       name, args: PartialArguments.fromText(started.argsRaw),
@@ -216,7 +216,11 @@ describe('tool preparation', () => {
     }
     view.rerender(<Component {...props} phase="result" block={result} />)
     expect(view.getByText(title, { exact: true })).toBeTruthy()
-    expect(view.getByText(summary, { exact: true })).toBeTruthy()
+    expect(toolRowModel(name, result).summary).toBe(summary)
+    const button = view.getByRole('button', { expanded: false })
+    expect(button.textContent).not.toContain('Inspect this file')
+    fireEvent.click(button)
+    expect(view.container.textContent).toContain('Inspect this file')
   })
 
   it('updates edit progress when the combined strings cross a kilobyte', () => {

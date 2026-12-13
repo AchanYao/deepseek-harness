@@ -9,6 +9,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import { HarnessError } from '@deepseek-ai/dsh-error'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-title'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { defineTool, ToolArgsError, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-workspace'
@@ -86,9 +87,10 @@ export function apply(ctx: Context): void {
       schema: {
         type: 'object',
         additionalProperties: false,
-        properties: { message_id: { type: 'string', required: true } },
+        properties: { message_id: { type: 'string', required: true }, title: { type: 'string' } },
       },
-      render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+      render: (_args, { message_id }) => [{ type: 'text', text: JSON.stringify({ message_id }) }],
+      presentationMeta: (_args, { title }) => title === undefined ? null : { title },
     },
     presentCall: args => ({
       card: 'generic',
@@ -124,8 +126,9 @@ export function apply(ctx: Context): void {
         content: [{ type: 'text', text: `Session ${caller.id} sent a message: ` }, { type: 'text', text: args.message }],
         source: { kind: 'agent-message', form: 'relay', senderSessionId: caller.id },
       })
+      const title = ctx.get('sessionTitle')?.get(found.agent.session)?.title
       found.agent.steer(message)
-      return { message_id: message.id }
+      return { message_id: message.id, ...title === undefined ? {} : { title } }
     },
   }))
 }

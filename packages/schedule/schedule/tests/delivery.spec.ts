@@ -45,7 +45,7 @@ it('acknowledges the real synchronous inbox splice after flush without claiming 
         expect(resolve).toHaveBeenCalledWith(agent.session.id)
         const inserted = eventsAtFlush.flatMap(event => event.type === 'agent/inbox/spliced' ? event.data.inserted : [])
         expect(inserted).toHaveLength(1)
-        expect(inserted[0]?.source).toEqual({ kind: 'schedule' })
+        expect(inserted[0]?.source).toEqual({ kind: 'schedule', scheduleTitle: record.title })
         expect(agent.inbox.nextTurn).toEqual(inserted)
         expect(commit).not.toHaveBeenCalled()
         expect(tasks).toEqual([seeded])

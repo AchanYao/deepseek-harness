@@ -86,6 +86,14 @@ function rowProps(block: TodoRowProps['block']): TodoRowProps {
 describe('TodoRow', () => {
   const ARGS = JSON.stringify({ todos: LIST })
 
+  function expectTodoInputInDetails(input: string) {
+    expect(screen.getByText('更新任务清单')).toBeTruthy()
+    const row = screen.getByRole('button', { expanded: false })
+    expect(row.textContent).not.toContain(input)
+    fireEvent.click(row)
+    expect(document.body.textContent).toContain(input)
+  }
+
   it('summarizes counts and the active item from the call args', () => {
     render(<TodoRow {...rowProps(resultNode(ARGS))} />)
     expect(screen.getByText('更新任务清单')).toBeTruthy()
@@ -123,16 +131,16 @@ describe('TodoRow', () => {
     expect(stopped.container.querySelector('[data-state="stopped"]')).not.toBeNull()
   })
 
-  it('falls back to the generic summary on malformed args and marks the error state', () => {
+  it('keeps malformed input in the expanded body and marks the error state', () => {
     const view = render(<TodoRow {...rowProps(resultNode('not json', { isError: true }))} />)
     expect(view.container.querySelector('[data-state="error"]')).not.toBeNull()
     expect(view.container.querySelector('[data-state="error"] svg')).not.toBeNull()
-    expect(screen.getByText('not json')).toBeTruthy()
+    expectTodoInputInDetails('not json')
   })
 
   it('falls back when parsed args carry no todos array', () => {
     render(<TodoRow {...rowProps(resultNode('{"other":1}'))} />)
-    expect(screen.getByText('{"other":1}')).toBeTruthy()
+    expectTodoInputInDetails(JSON.stringify({ other: 1 }, null, 2))
   })
 
   it('leading toggle expands a read-only checklist', () => {
@@ -149,14 +157,15 @@ describe('TodoRow', () => {
     { label: 'null root', argsRaw: 'null' },
     { label: 'non-object root', argsRaw: '42' },
     { label: 'null items', argsRaw: '{"todos":[null]}' },
-  ])('falls back to the generic summary on valid JSON with an invalid shape ($label)', ({ argsRaw }) => {
+  ])('keeps valid JSON with an invalid shape in the expanded body ($label)', ({ argsRaw }) => {
     render(<TodoRow {...rowProps(resultNode(argsRaw))} />)
-    expect(screen.getByText(argsRaw)).toBeTruthy()
+    expectTodoInputInDetails(JSON.stringify(JSON.parse(argsRaw), null, 2))
   })
 
-  it('window-truncated result falls back to the callId summary', () => {
+  it('window-truncated result retains the action instead of a call ID', () => {
     render(<TodoRow {...rowProps(resultNode('', { call: null }))} />)
-    expect(screen.getByText('c1')).toBeTruthy()
+    expect(screen.getByText('更新任务清单')).toBeTruthy()
+    expect(screen.queryByText('c1')).toBeNull()
   })
 
   it('injects the keyed toolview declaration directly', () => {

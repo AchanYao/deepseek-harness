@@ -419,13 +419,14 @@ describe('FileMutationRow diff card', () => {
     expect(view.container.querySelector('[class*="_stoppedSummary_"]')?.textContent).toBe('notes/demo.txt')
   })
 
-  it('renders a plain summary span when the call carries no file path', () => {
+  it('retains the edit title without a link or call ID when the path is missing', () => {
     // Empty args leave deriveFilePath undefined, so the summary is not a link.
     const view = render(<FileMutationRow {...rowProps(settled({
       call: { name: 'edit', argsRaw: '' },
     }))} />)
     expect(view.container.querySelector('[class*="_fileLink_"]')).toBeNull()
-    expect(view.container.querySelector('[class*="_summary_"]')).not.toBeNull()
+    expect(view.getByText(t('tool.title.edit'))).toBeTruthy()
+    expect(view.container.querySelector('[class*="_summary_"]')).toBeNull()
   })
 })
 

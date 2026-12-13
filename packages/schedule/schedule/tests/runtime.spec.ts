@@ -189,7 +189,7 @@ describe('Host Schedule timer', () => {
     expect(test.resolve).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(test.resolve).toHaveBeenCalledWith(ORIGINAL)
-    expect(test.followup).toHaveBeenCalledWith(expect.objectContaining({ source: { kind: 'schedule' } }))
+    expect(test.followup).toHaveBeenCalledWith(expect.objectContaining({ source: { kind: 'schedule', scheduleTitle: 'Remember' } }))
     expect(test.flush).toHaveBeenCalled()
     expect(test.commit).toHaveBeenCalledTimes(1)
     expect(test.changed).toHaveBeenCalledTimes(1)
@@ -443,7 +443,7 @@ describe('Schedule dispatch failures and concurrent changes', () => {
   it('batches daily and fixed-rate occurrences in one Session after downtime', async () => {
     const daily = createDailyScheduleRecord(brandString<ScheduleId>('daily-batch'), 'Daily check', {
       time: '07:59:00', time_zone: 'Asia/Shanghai',
-    }, Date.parse('2026-09-13T00:00:00.000Z'), 'Daily check')
+    }, Date.parse('2026-09-13T00:00:00.000Z'), 'Morning report')
     const every = createEveryScheduleRecord(
       brandString<ScheduleId>('every-batch'), 'Interval check', 300, Date.now() - 900_000, 'Interval check',
     )
@@ -455,7 +455,10 @@ describe('Schedule dispatch failures and concurrent changes', () => {
     expect(test.followup).toHaveBeenCalledTimes(1)
     expect(test.flush).toHaveBeenCalledTimes(1)
     const message = test.followup.mock.calls[0]![0]
-    expect(message.source).toEqual({ kind: 'schedule' })
+    expect(message.source).toEqual({
+      kind: 'schedule', scheduleTitles: { 'daily-batch': 'Morning report', 'every-batch': 'Interval check' },
+    })
+    expect(JSON.stringify(message.content)).not.toContain('Morning report')
     expect(JSON.stringify(message.content)).toContain('Daily check')
     expect(JSON.stringify(message.content)).toContain('Interval check')
     expect(records).toEqual([

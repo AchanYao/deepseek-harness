@@ -4,7 +4,8 @@
 // an absent, unknown, or malformed form — a resumed or foreign log must render
 // even when this UI version has never seen its producer.
 
-import { useCallback } from 'react'
+import { createContext, useCallback, useContext } from 'react'
+import type { EventNoticeModel } from '../contract/event-notice.ts'
 import type { ReactNode } from 'react'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { IconRightUpOutlineRegular, JsonBlock } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -351,8 +352,8 @@ export function CatalogBody({ content, source, t }: {
           // Index key: a hand-edited or foreign log may repeat a name, and a
           // duplicate React key would drop a row the model did see.
           <li key={index} className={css.entry}>
-            <code className={css.entryName}>{entry.name}</code>
-            <span className={css.entryDescription}>{entry.description}</span>
+            <code className={css.entryName} title={entry.name}>{entry.name}</code>
+            <span className={css.entryDescription} title={entry.description}>{entry.description}</span>
           </li>
         ))}
       </ul>
@@ -460,6 +461,37 @@ export function SystemSectionsBody({ message, t }: { message: SystemMessageSecti
       </dl>
     </>
   )
+}
+
+/** Navigation is scoped to the transcript that owns the notice, including in a modal. */
+export const CardNavigation = createContext<((turn: number, cardId: string) => (() => void) | undefined) | null>(null)
+
+/**
+ * @param props - Localized results, without the model instructions or raw JSON.
+ * @returns One block per updated card, with a link when its answer is addressable.
+ */
+export function CardNoticeBody({ cards, t, onNavigate }: {
+  cards: NonNullable<EventNoticeModel['cardUpdates']>
+  t: Translate
+  onNavigate: () => void
+}): ReactNode {
+  const resolve = useContext(CardNavigation)
+  if (!cards.length) return <p className={css.relaySender}>{t('eventNotice.card.updated')}</p>
+  return cards.map(({ heading, lines, turn, cardId }, index) => {
+    const open = turn !== null && cardId ? resolve?.(turn, cardId) : undefined
+    return (
+      <div key={index} className={css.relaySender}>
+        <strong>{heading}</strong>
+        {lines.map((line, i) => <div key={i}>{line}</div>)}
+        {open && (
+          <button className={css.relaySenderLink} type="button" onClick={() => { onNavigate(); open() }}>
+            {t('eventNotice.card.open')}
+            <IconRightUpOutlineRegular size={11} />
+          </button>
+        )}
+      </div>
+    )
+  })
 }
 
 /**

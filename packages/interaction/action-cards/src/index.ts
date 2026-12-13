@@ -38,6 +38,29 @@ const STATUS_PREAMBLE = 'Latest status of action cards from user actions and bac
   + 'These are status facts, not a request to start or retry work. Use these receipts instead of the earlier proposal when describing progress.'
 const STATUS_CLOSING = 'Continue with the user’s current request.'
 
+function jsonField(value: JsonValue | undefined, key: string): JsonValue | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? ownEntry(value, key) : undefined
+}
+
+/** Keep only item names and order, never the proposal's execution arguments. */
+function noticeItems(proposal: ActionCardProposal, receipt: ActionCardDecision) {
+  const actions = proposal.details['actions']
+  const displays = receipt.data?.['displays']
+  if (!Array.isArray(actions)) return undefined
+  return actions.flatMap((item: JsonValue) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return []
+    const id = item['id']
+    if (typeof id !== 'string' || !id) return []
+    const snapshot = jsonField(displays, id)
+    const after = jsonField(jsonField(snapshot, 'after'), 'title')
+    const before = jsonField(jsonField(snapshot, 'before'), 'title')
+    const label = [after, before, item['label'], item['title'], item['identifier']].find(
+      (value): value is string => typeof value === 'string' && value.trim() !== '',
+    )
+    return [{ id, ...label === undefined ? {} : { label: label.trim() } }]
+  })
+}
+
 /** The fiber fields the stopping check reads. */
 export interface PluginFiber {
   readonly uid: number | null
@@ -187,7 +210,16 @@ export class ActionCards extends TypertRemoteService {
           phase: receipt.phase, ...data === undefined ? {} : { data } }
       })
       return { ...decision, messages: [...decision.messages, createUserMessage({
-        source: { kind: 'action-cards', through: SessionSeq(Math.max(...pending)), form: 'notice', summary: 'Action card status updated' },
+        source: {
+          kind: 'action-cards', through: SessionSeq(Math.max(...pending)), form: 'notice', summary: 'Action card status updated',
+          cards: receipts.map((receipt) => {
+            const { cardId } = receipt
+            const proposal = ownEntry(state.view.proposals, cardId)
+            if (!proposal) return { cardId }
+            const items = noticeItems(proposal, receipt)
+            return { cardId, turn: proposal.turn, ...items === undefined ? {} : { items } }
+          }),
+        },
         content: [{ type: 'text', text: [STATUS_PREAMBLE, ...guidance, STATUS_CLOSING].join(' ') + '\n' + JSON.stringify(updates) }],
       })] }
     }, { prepend: true })

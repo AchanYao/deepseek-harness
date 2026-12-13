@@ -61,7 +61,16 @@ declare module '@deepseek-ai/dsh-llm' {
      * The producer uses through only to acknowledge delivered decisions.
      * @persistenceAttribution
      */
-    'action-cards': { kind: 'action-cards'; through: SessionSeq } & ContextFormed
+    'action-cards': {
+      kind: 'action-cards'
+      through: SessionSeq
+      /** Display anchors in receipt order. Earlier notices only carry model text. */
+      cards?: readonly {
+        readonly cardId: ActionCardId
+        readonly turn?: number
+        readonly items?: readonly { readonly id: string; readonly label?: string }[]
+      }[]
+    } & ContextFormed
   }
 }
 

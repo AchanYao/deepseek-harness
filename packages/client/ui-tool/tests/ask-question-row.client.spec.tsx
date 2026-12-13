@@ -133,6 +133,14 @@ function injectedFace(get: (name: string) => PanelProvider | undefined): PanelFa
 }
 
 describe('AskQuestionRow', () => {
+  function expectQuestionInputInDetails() {
+    expect(screen.getByText('提问')).toBeTruthy()
+    const row = screen.getByRole('button', { expanded: false })
+    expect(row.textContent).not.toContain('questions')
+    fireEvent.click(row)
+    expect(document.body.textContent).toContain(JSON.stringify(JSON.parse(ARGS), null, 2))
+  }
+
   it('running call reads waiting (args-independent: the composer takeover shows the questions)', () => {
     const view = render(<AskQuestionRow {...rowProps(runningCall(ARGS))} />)
     expect(screen.getByText('提问')).toBeTruthy()
@@ -503,8 +511,10 @@ describe('AskQuestionRow', () => {
       ],
     }))} />)
 
-    expect(screen.getByText(READABLE_ARGS)).toBeTruthy()
+    expect(screen.getByText('提问')).toBeTruthy()
+    expect(view.container.textContent).not.toContain('What do you want to accomplish?')
     fireEvent.click(screen.getByRole('button', { expanded: false }))
+    expect(view.container.textContent).toContain('What do you want to accomplish?')
     expect(view.container.querySelector('[class*="ioCard"]')).not.toBeNull()
     expect(view.container.textContent).toContain('"type": "reasoning"')
     expect(view.container.textContent).toContain('"text": "unexpected diagnostic"')
@@ -527,9 +537,9 @@ describe('AskQuestionRow', () => {
     { label: 'missing answers array', text: '{"other":1}' },
     { label: 'null answer entries', text: '{"answers":[null]}' },
     { label: 'empty result content', text: null },
-  ])('settled result falls back to the generic summary on $label', ({ text }) => {
+  ])('settled result keeps question input in the expanded row on $label', ({ text }) => {
     render(<AskQuestionRow {...rowProps(resultNode(ARGS, text))} />)
-    expect(screen.getByText(ARGS)).toBeTruthy()
+    expectQuestionInputInDetails()
   })
 
   it.each([
@@ -619,19 +629,20 @@ describe('AskQuestionRow', () => {
     expect(view.container.querySelector('[data-state="stopped"]')).not.toBeNull()
     expect(view.container.querySelector('[data-state="stopped"] svg')).not.toBeNull()
     expect(screen.queryByText('已取消')).toBeNull()
-    expect(screen.getByText(ARGS)).toBeTruthy()
+    expectQuestionInputInDetails()
   })
 
-  it('other tool errors keep the generic summary with the error state', () => {
+  it('other tool errors keep the action title with the error state', () => {
     const view = render(<AskQuestionRow {...rowProps(resultNode(ARGS, null, { isError: true }))} />)
     expect(view.container.querySelector('[data-state="error"]')).not.toBeNull()
     expect(view.container.querySelector('[data-state="error"] svg')).not.toBeNull()
-    expect(screen.getByText(ARGS)).toBeTruthy()
+    expectQuestionInputInDetails()
   })
 
-  it('window-truncated result (call head lost) falls back to the callId summary', () => {
+  it('window-truncated results retain the question title instead of a call ID', () => {
     render(<AskQuestionRow {...rowProps(resultNode('', null, { call: null }))} />)
-    expect(screen.getByText('c1')).toBeTruthy()
+    expect(screen.getByText('提问')).toBeTruthy()
+    expect(screen.queryByText('c1')).toBeNull()
   })
 
   it('leading toggle expands the raw args body', () => {

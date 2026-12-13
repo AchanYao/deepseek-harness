@@ -13,6 +13,7 @@ import type {
 } from '../contract/event-notice.ts'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import type { ContextMessageNode } from '../contract/snapshot.ts'
+import { formatMessageClock } from './message-chrome.ts'
 import { turnTriggerDetails } from './turn-trigger.ts'
 
 type Translate = ChatViewSlotProps['t']
@@ -48,7 +49,7 @@ const SUBAGENT_SETTLED_HEADER_RE = new RegExp(
 const AGENT_MESSAGE_PREFIX_RE = /^(?:Agent\s+(.+?)\s+sent a message:|Session\s+([^\s:]+)\s+sent a message:|Team message from\s+(.+?):)\s*/u
 
 /** Completion notice emitted by `tool-jobs` (`inlineCompletionNotice` / `fitCompletionNotice`). */
-const TOOL_JOB_HEADER_RE = /^background job\s+(\S+)\s+\(([^:]+):\s*([^)]+)\)\s+finished\s+\[([^\]]+)\]\.?\s*/iu
+const TOOL_JOB_HEADER_RE = /^background job\s+(\S+)\s+\(([^:]+):\s*(.+?)\)\s+finished\s+\[([^\]]+)\]\.?\s*/iu
 
 /** Standard UUID or `session-<uuid>` detector to avoid exposing bare UUIDs as display titles. */
 const UUID_LIKE_RE = /^(?:session-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
@@ -154,7 +155,7 @@ export function stripSystemReminder(text: string): { readonly text: string; read
   let remainder = ''
   let lastIndex = 0
   for (const match of trimmed.matchAll(blockRe)) {
-    const start = match.index ?? 0
+    const start = match.index
     remainder += trimmed.slice(lastIndex, start)
     matches.push((match[1] ?? '').trim())
     lastIndex = start + match[0].length
@@ -263,7 +264,7 @@ export function resolveSessionInfo(
   const catalogLabel = catalogEntry !== undefined && 'label' in catalogEntry && typeof catalogEntry.label === 'string' && catalogEntry.label.trim() !== ''
     ? catalogEntry.label.trim()
     : undefined
-  const summaryTitle = summary?.displayTitle?.trim() || summary?.title?.trim() || undefined
+  const summaryTitle = summary?.displayTitle.trim() || summary?.title?.trim() || undefined
   const subagentMode = catalogEntry === undefined ? undefined : asAddressableSubagentMode(catalogEntry.mode)
   if (catalogLabel !== undefined) {
     return { sessionId, label: catalogLabel, subagentMode, isDirectChild: true, resolvedFromStore: true }
@@ -390,6 +391,12 @@ function parseSubagentSettledContent(content: ContextMessageNode['content'], t: 
   return { extractedName, markdown, summaryFallback, stripped }
 }
 
+function scheduleClock(item: ParsedScheduleItem, t: Translate): string | undefined {
+  if (item.occurrenceAt === null) return undefined
+  const instant = Date.parse(item.occurrenceAt)
+  return Number.isFinite(instant) ? formatMessageClock(instant, t) : undefined
+}
+
 /** Parse `[SCHEDULE REMINDER]` and `[SCHEDULE REMINDER BATCH]` wire text safely. */
 export function parseScheduleContent(rawText: string): readonly ParsedScheduleItem[] | null {
   const trimmed = rawText.trim()
@@ -508,6 +515,16 @@ function parseToolJobStatus(text: string, t: Translate): {
   return {}
 }
 
+function jobSummary(kind: string, label: string, t: Translate): string {
+  switch (kind) {
+    case 'bash': return `${t('eventNotice.job.bash')}: ${label}`
+    case 'pwsh': return `${t('eventNotice.job.pwsh')}: ${label}`
+    case 'workflow': return `${t('eventNotice.job.workflow')}: ${label}`
+    case 'pty-send': return `${t('eventNotice.job.terminal')}: ${label}`
+    default: return label
+  }
+}
+
 function parseToolJobNotice(
   node: ContextMessageNode,
   role: EventNoticeRole,
@@ -526,7 +543,7 @@ function parseToolJobNotice(
     stripped = true
     const jobKind = (headerMatch[2] ?? '').trim()
     const jobLabel = (headerMatch[3] ?? '').trim()
-    summary = jobKind !== '' ? `${jobKind}: ${jobLabel}` : jobLabel
+    summary = jobSummary(jobKind, jobLabel, t)
     const tail = rawText.trim().slice(headerMatch[0].length).trim()
     if (/^Output:\s*/iu.test(tail)) {
       markdown = tail.replace(/^Output:\s*/iu, '')
@@ -536,7 +553,9 @@ function parseToolJobNotice(
       markdown = tail || rawText
     }
   } else if (sourceSummary !== null) {
-    summary = sourceSummary.replace(/\s*\[status:[^\]]+\]\s*$/iu, '').trim() || sourceSummary
+    const detail = sourceSummary.replace(/\s*\[status:[^\]]+\]\s*$/iu, '').trim()
+    const parts = /^(\S+)\s+(.+)$/su.exec(detail)
+    summary = parts === null ? detail : jobSummary(parts[1] ?? '', parts[2] ?? detail, t)
     const unwrapped = stripSystemReminder(rawText)
     markdown = unwrapped.text
     stripped = unwrapped.stripped
@@ -756,6 +775,103 @@ function structuredContextSummary(
   }
 }
 
+function cardPhase(action: string | null, phase: string | null, t: Translate): string {
+  if (phase === 'dismissed') return t('eventNotice.card.dismissed')
+  if (action !== 'cos_action' && action !== 'create_personalized_page' && action !== 'enable_official_plugin') {
+    return t('eventNotice.card.updated')
+  }
+  switch (phase) {
+    case 'running':
+    case 'creating':
+    case 'installing': return t('row.running')
+    case 'failed': return t('eventNotice.status.failed')
+    case 'unconfirmed':
+    case 'interrupted': return t('eventNotice.card.check')
+    case 'done':
+    case 'enabled':
+    case 'installed': return t('eventNotice.status.completed')
+    default: return t('eventNotice.card.updated')
+  }
+}
+
+// The last line is the producer's filtered JSON array. Never present the guidance
+// above it, free-form error payloads, or the proposal's execution arguments.
+function actionCardNotice(source: Record<string, unknown> | null, rawText: string, t: Translate): EventNoticeModel {
+  const text = stripSystemReminder(rawText).text.trim()
+  const updates = safeJsonParse(text.slice(text.lastIndexOf('\n') + 1))
+  const anchors = source?.['cards']
+  const fallback = t('eventNotice.card.updated')
+  const cards = (Array.isArray(updates) ? updates : []).map((value: unknown, index) => {
+    const update = asRecord(value)
+    const anchor = Array.isArray(anchors) ? asRecord(anchors[index]) : null
+    const turn = anchor?.['turn']
+    const phase = readString(update, 'phase')
+    const title = readString(update, 'title')?.trim()
+    const data = phase === 'dismissed' ? null : asRecord(update?.['data'])
+    const results = asRecord(data?.['results'])
+    const skipped = data?.['supersededIds']
+    const skippedIds = new Set(Array.isArray(skipped) ? skipped.filter((id): id is string => typeof id === 'string') : [])
+    const names = new Map<string, string | null>()
+    const items = anchor?.['items']
+    if (Array.isArray(items)) {
+      for (const item of items) {
+        const entry = asRecord(item)
+        const id = readString(entry, 'id')
+        if (id) names.set(id, readString(entry, 'label'))
+      }
+    }
+    const ids = new Set([...names.keys(), ...Object.keys(results ?? {}), ...skippedIds])
+    const lines: string[] = []
+    let completed = 0
+    let failed = 0
+    let omitted = 0
+    let number = 0
+    for (const id of ids) {
+      number++
+      const result = results && Object.hasOwn(results, id) ? asRecord(results[id]) : null
+      let status: string
+      if (result?.['ok'] === true) {
+        completed++
+        status = t('eventNotice.card.executed')
+      } else if (skippedIds.has(id)) {
+        omitted++
+        status = t('eventNotice.card.skipped')
+      } else if (result?.['ok'] === false) {
+        failed++
+        status = t('row.failed')
+      } else continue
+      const name = readString(result, 'title') ?? names.get(id) ?? readString(result, 'identifier')
+        ?? t('eventNotice.card.item', { number })
+      lines.push(`${status} · ${name}`)
+    }
+    let status = cardPhase(readString(update, 'action'), phase, t)
+    const reportedDone = data?.['completedCount']
+    const reportedFailed = data?.['failedCount']
+    if (!results && typeof reportedDone === 'number' && Number.isSafeInteger(reportedDone) && reportedDone >= 0
+      && typeof reportedFailed === 'number' && Number.isSafeInteger(reportedFailed) && reportedFailed >= 0) {
+      completed = reportedDone
+      failed = reportedFailed
+    }
+    if (completed + failed + omitted > 0) {
+      const counts = t('eventNotice.card.counts', { completed, failed, skipped: omitted })
+      status = phase === 'running' || phase === 'unconfirmed' ? `${status} · ${counts}` : counts
+    }
+    return {
+      heading: title ? t('eventNotice.card.heading', { title, status }) : status,
+      lines,
+      cardId: readString(anchor, 'cardId'),
+      turn: typeof turn === 'number' && Number.isSafeInteger(turn) && turn >= 0 ? turn : null,
+    }
+  })
+  const first = cards[0]?.heading ?? fallback
+  const summary = cards.length > 1 ? t('eventNotice.summary.andMore', { first, count: cards.length }) : first
+  return {
+    sourceKind: 'action-cards', icon: 'notice', entity: t('eventNotice.card.source'), summary,
+    cardUpdates: cards, renderedForm: 'notice', rawText, hasReadableView: true,
+    markdown: cards.flatMap(card => [card.heading, ...card.lines]).join('\n') || fallback,
+  }
+}
+
 /**
  * Normalize any durable `turn-trigger` or `context` node into the unified
  * `EventNoticeModel` using first-class built-in parsers and live Session lookup.
@@ -778,6 +894,8 @@ export function buildEventNoticeModel({
   const source = asRecord(node.source)
   const kind = readString(source, 'kind')
   const rawText = joinContentText(node.content)
+
+  if (kind === 'action-cards') return actionCardNotice(source, rawText, t)
 
   // 1. Compact continuation receipt (`retry` with empty content).
   if (role === 'turn-trigger') {
@@ -866,7 +984,8 @@ export function buildEventNoticeModel({
     }
     const metadata: EventNoticeMetadataItem[] = []
     if (resolved?.subagentMode !== undefined && resolved.subagentMode !== 'unknown') {
-      metadata.push({ label: t('eventNotice.meta.mode'), value: resolved.subagentMode })
+      const mode = resolved.subagentMode === 'one-shot' ? 'eventNotice.mode.oneShot' : 'eventNotice.mode.continuable'
+      metadata.push({ label: t('eventNotice.meta.mode'), value: t(mode) })
     }
 
     return {
@@ -949,69 +1068,68 @@ export function buildEventNoticeModel({
   // 5. First-class parser: `schedule`.
   if (kind === 'schedule') {
     const items = parseScheduleContent(rawText)
-    if (items !== null && items.length > 0) {
-      const firstItem = items[0]
-      if (items.length === 1 && firstItem !== undefined) {
-        const item = firstItem
-        const metadata: EventNoticeMetadataItem[] = []
-        if (item.scheduleId !== null) {
-          metadata.push({ label: t('eventNotice.meta.scheduleId'), value: item.scheduleId })
-        }
-        if (item.occurrenceAt !== null) {
-          metadata.push({ label: t('eventNotice.meta.occurrenceAt'), value: item.occurrenceAt })
-        }
-        return {
-          sourceKind: 'schedule',
-          icon: 'schedule',
-          entity: t('message.trigger.schedule'),
-          statusLabel: t('eventNotice.status.scheduled'),
-          statusTone: 'info',
-          summary: extractSingleLineSummary(item.prompt),
-          time: role === 'turn-trigger' ? node.time : undefined,
-          markdown: item.prompt,
-          rawText,
-          hasReadableView: true,
-          metadata: metadata.length > 0 ? metadata : undefined,
-          expandable: true,
-        }
-      }
-      const firstSummary = extractSingleLineSummary(items[0]?.prompt ?? '') ?? items[0]?.scheduleId ?? ''
-      const batchSummary = firstSummary !== ''
-        ? t('eventNotice.summary.andMore', { first: firstSummary, count: items.length })
-        : t('eventNotice.schedule.batchCount', { count: items.length })
-      const markdown = items.map((item, idx) => {
-        const headerParts = [
-          `### ${idx + 1}.`,
-          ...item.scheduleId !== null ? [`\`${item.scheduleId}\``] : [],
-          ...item.occurrenceAt !== null ? [`(${item.occurrenceAt})`] : [],
-        ]
-        return `${headerParts.join(' ')}\n\n${item.prompt}`
-      }).join('\n\n---\n\n')
+    const first = items?.[0]
+    const fallback = t('message.trigger.schedule')
+    const time = role === 'turn-trigger' ? node.time : undefined
+    if (items === null || first === undefined) {
+      const unwrapped = stripSystemReminder(rawText)
+      const title = unwrapped.text.startsWith('[SCHEDULE CHANGE]')
+        ? /^schedule_title_json:\s*(.+)$/mu.exec(unwrapped.text)
+        : null
+      const parsedTitle = title === null ? null : safeJsonParse(title[1] ?? '')
       return {
         sourceKind: 'schedule',
         icon: 'schedule',
-        entity: t('message.trigger.schedule'),
-        statusLabel: t('eventNotice.schedule.batchCount', { count: items.length }),
-        statusTone: 'info',
-        summary: batchSummary,
-        time: role === 'turn-trigger' ? node.time : undefined,
-        markdown,
+        entity: fallback,
+        summary: readString(source, 'scheduleTitle')?.trim() || (typeof parsedTitle === 'string' ? parsedTitle.trim() : undefined),
+        time,
+        markdown: unwrapped.text,
         rawText,
-        hasReadableView: true,
+        hasReadableView: unwrapped.stripped,
         expandable: true,
       }
     }
-    const unwrapped = stripSystemReminder(rawText)
+
+    const titles = asRecord(source?.['scheduleTitles'])
+    const singleTitle = items.length === 1 ? readString(source, 'scheduleTitle') : null
+    const titleOf = (item: ParsedScheduleItem): string => {
+      const title = item.scheduleId === null ? null : readString(titles, item.scheduleId)
+      return (title ?? singleTitle)?.trim().replace(/\s+/gu, ' ') || fallback
+    }
+    const entity = titleOf(first)
+    const occurrence = scheduleClock(first, t)
+    const summary = occurrence === undefined || (time !== undefined && occurrence === formatMessageClock(time, t))
+      ? undefined
+      : `${t('eventNotice.meta.occurrenceAt')} ${occurrence}`
+    const notice = {
+      sourceKind: 'schedule', icon: 'schedule', entity, summary, time, rawText,
+      statusTone: 'info', hasReadableView: true, expandable: true,
+    } as const
+    if (items.length === 1) {
+      const metadata: EventNoticeMetadataItem[] = []
+      if (first.scheduleId !== null) {
+        metadata.push({ label: t('eventNotice.meta.scheduleId'), value: first.scheduleId })
+      }
+      if (occurrence !== undefined) {
+        metadata.push({ label: t('eventNotice.meta.occurrenceAt'), value: occurrence })
+      }
+      return {
+        ...notice,
+        statusLabel: t('eventNotice.status.scheduled'),
+        markdown: first.prompt,
+        metadata,
+      }
+    }
+    const markdown = items.map((item, idx) => {
+      const title = titleOf(item).replace(/[\\`*_\[\]<>~]/gu, '\\$&')
+      const clock = scheduleClock(item, t)
+      const heading = clock === undefined ? title : `${title} · ${clock}`
+      return `### ${idx + 1}. ${heading}\n\n${item.prompt}`
+    }).join('\n\n---\n\n')
     return {
-      sourceKind: 'schedule',
-      icon: 'schedule',
-      entity: t('message.trigger.schedule'),
-      summary: extractSingleLineSummary(unwrapped.text),
-      time: role === 'turn-trigger' ? node.time : undefined,
-      markdown: unwrapped.text,
-      rawText,
-      hasReadableView: unwrapped.stripped,
-      expandable: true,
+      ...notice,
+      statusLabel: t('eventNotice.schedule.batchCount', { count: items.length }),
+      markdown,
     }
   }
 
@@ -1119,8 +1237,8 @@ export function buildEventNoticeModel({
 export function summarizeEventNoticeBatch(
   nodes: readonly ContextMessageNode[],
   t: Translate,
-  currentSessionId?: SessionId | undefined,
-  sessions?: SessionListState | undefined,
+  currentSessionId?: SessionId,
+  sessions?: SessionListState,
 ): EventNoticeBatchSummary {
   const models = nodes.map(node => buildEventNoticeModel({
     role: 'turn-trigger', node, t, currentSessionId, sessions,

@@ -83,6 +83,17 @@ async function call(test: Setup, name: string, args: unknown) {
   return result.value
 }
 
+/** Deletion keeps the title for the tool row but not in the model receipt. */
+async function expectDeleted(test: Setup, id: ScheduleId, title: string, expectedUpdatedAt?: string) {
+  const result = await execute(test, 'schedule_edit', {
+    id, action: 'delete', ...(expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt }),
+  })
+  expect(result.isError).toBe(false)
+  expect(result.value).toEqual({ id, deleted: true, title })
+  expect(result.meta).toEqual({ title })
+  expect(result.content).toEqual([{ type: 'text', text: JSON.stringify({ id, deleted: true }) }])
+}
+
 async function executeBody(test: Setup, name: string, args: unknown, signal: AbortSignal) {
   const definition = test.ctx.tools.get(name, test.agent)
   if (definition === undefined) throw new Error('missing Schedule tool')
@@ -509,15 +520,13 @@ describe('Schedule model tools', () => {
     expect(await call(test, 'schedule_edit', { id: task.id, action: 'delete', expectedUpdatedAt: task.updatedAt }))
       .toEqual({ id: task.id, code: 'schedule_conflict' })
     expect(await stored(test, task.id)).toEqual(renamed)
-    expect(await call(test, 'schedule_edit', {
-      id: task.id, action: 'delete', expectedUpdatedAt: '2026-09-16T00:00:00.001Z',
-    })).toEqual({ id: task.id, deleted: true })
+    await expectDeleted(test, task.id, 'Renamed', '2026-09-16T00:00:00.001Z')
   })
 
   it('deletes a task, after which its id is missing', async () => {
     const test = await setup()
     const task = await createTask(test)
-    expect(await call(test, 'schedule_edit', { id: task.id, action: 'delete' })).toEqual({ id: task.id, deleted: true })
+    await expectDeleted(test, task.id, TASK.title)
     const missing = { id: task.id, code: 'schedule_not_found' }
     expect(await call(test, 'schedule_edit', { id: task.id, action: 'delete' })).toEqual(missing)
     expect(await call(test, 'schedule_edit', { id: task.id, action: 'update', title: 'Gone' })).toEqual(missing)

@@ -144,6 +144,7 @@ const DELETED_SCHEMA = {
   properties: {
     id: { type: 'string', required: true },
     deleted: { type: 'boolean', required: true, const: true },
+    title: { type: 'string' },
   },
 } as const
 
@@ -463,7 +464,12 @@ function registerScheduleTools(ctx: Context): void {
           + 'if the task changed after that result, the result is schedule_conflict and nothing changes.',
       },
     },
-    output: { schema: EDIT_OUTPUT_SCHEMA, render: renderValue },
+    output: {
+      schema: EDIT_OUTPUT_SCHEMA,
+      // The recorded row gets the deleted name; the model keeps the two-field receipt.
+      render: (args, value) => renderValue(args, 'deleted' in value ? { id: value.id, deleted: true } : value),
+      presentationMeta: (_args, value) => 'deleted' in value && value.title !== undefined ? { title: value.title } : null,
+    },
     execute(args, exec) {
       return runForCaller(exec, EDIT_ERRORS, (agent) => {
         const id = brandString<ScheduleId>(args.id)
@@ -473,7 +479,7 @@ function registerScheduleTools(ctx: Context): void {
           if (PATCH_FIELDS.some(field => args[field] !== undefined)) {
             throw new ScheduleInputError('invalid_selector', 'delete accepts only id, action, and expectedUpdatedAt.')
           }
-          request = { id, action: 'delete', ...expected }
+          request = { id, action: 'delete', includeTitle: true, ...expected }
         } else {
           const patch = {
             ...(args.title === undefined ? {} : { title: args.title }),

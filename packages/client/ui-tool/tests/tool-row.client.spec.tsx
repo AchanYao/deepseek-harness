@@ -118,9 +118,9 @@ describe('tool-call-model', () => {
   })
 
   it.each([
-    { name: 'web_search', variant: 'search', prefix: '' },
-    { name: 'custom-tool', variant: 'others', prefix: 'custom-tool · ' },
-  ])('prefers description for $variant summaries and retains the raw-argument fallback', ({ name, variant, prefix }) => {
+    { name: 'web_search', variant: 'search', prefix: '', fallback: 'First argument' },
+    { name: 'custom-tool', variant: 'others', prefix: 'custom-tool · ', fallback: 'custom-tool' },
+  ])('prefers description and only summarizes recognized $variant arguments', ({ name, variant, prefix, fallback }) => {
     for (const withDescription of [true, false]) {
       const argsRaw = JSON.stringify({
         query: 'First argument',
@@ -128,7 +128,7 @@ describe('tool-call-model', () => {
       })
       for (const block of [running({ name, argsRaw }), result({ call: { name, argsRaw } })]) {
         expect(toolRowModel(name, block)).toMatchObject({
-          variant, summary: prefix + (withDescription ? 'Preferred description' : 'First argument'),
+          variant, summary: withDescription ? prefix + 'Preferred description' : fallback, bodyRaw: argsRaw,
         })
       }
     }
@@ -141,10 +141,11 @@ describe('tool-call-model', () => {
     expect(toolRowModel('edit', running({ name: 'edit', argsRaw: '{"file_path":"src/x.ts"}' })).summary).toBe('src/x.ts')
     // Other rows prefix the real tool name into the summary slot (figma
     // flows: static "Tool call" title, the name rides the mutable summary).
-    expect(toolRowModel('x', running({ argsRaw: '{"n":1}' })).summary).toBe('x · {"n":1}')
-    expect(toolRowModel('x', running({ argsRaw: 'not json' })).summary).toBe('x · not json')
-    expect(toolRowModel('x', running({ argsRaw: '' })).summary).toBe('x · c1')
-    expect(toolRowModel('', running({ argsRaw: '' })).summary).toBe('c1')
+    for (const argsRaw of ['{"n":1}', 'not json', '{"prompt":"private"}', '']) {
+      expect(toolRowModel('x', running({ argsRaw }))).toMatchObject({ summary: 'x', bodyRaw: argsRaw || null })
+    }
+    expect(toolRowModel('', running({ argsRaw: '' })).summary).toBe('')
+    expect(toolRowModel('x', running({ argsRaw: '{"prompt":"private","subject":"Review","title":"Report"}' })).summary).toBe('x · Report')
   })
 
   it('joins multi-query web search arguments in the summary', () => {
@@ -287,6 +288,10 @@ describe('tool-call-model', () => {
   it('derives errorSummary as the first output line on error rows only', () => {
     const failed = result({ content: [{ type: 'text', text: 'boom\ndetail' }], isError: true })
     expect(toolRowModel('bash', failed).errorSummary).toBe('boom')
+    const custom = result({ isError: true, content: failed.content, call: { name: 'custom', argsRaw: '{"prompt":"details"}' } })
+    expect(toolRowModel('custom', custom)).toMatchObject({
+      state: 'error', summary: 'custom', errorSummary: null, output: 'boom\ndetail',
+    })
     expect(toolRowModel('bash', result({ content: [{ type: 'text', text: 'boom' }] })).errorSummary).toBeNull()
     expect(toolRowModel('bash', result({ content: [], isError: true })).errorSummary).toBeNull()
     expect(toolRowModel('bash', running()).errorSummary).toBeNull()

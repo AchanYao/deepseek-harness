@@ -271,6 +271,8 @@ Tool results append to conversation history. Creating, listing, viewing, editing
 
 ### Due reminders in the target Session
 
+The message source records the task title at delivery in `scheduleTitle`, or in `scheduleTitles` keyed by task ID for a batch. These optional fields do not change the model-facing text.
+
 #### What the model sees
 
 Due reminders enter the target Session as user-role messages with producer kind `schedule`. One-shot messages append `schedule_id_json`, `occurrence_at`, and `reminder_prompt_json` after the fixed text below; the id and prompt are JSON-encoded. Batches append `reminders_json`, an array containing `schedule_id`, `occurrence_at`, and `reminder_prompt` for each latest due occurrence. Due tasks with a `session` target use one batch per target Session, even when only one task is due, except After and At tasks; those tasks, the first delivery of a `new_once` target, each delivery of a `new` target, and `run` use one-shot messages, and `run` reports the current time as `occurrence_at`. The fixed text names the origin of the message; `schedule_create` describes `prompt` to the model as the instruction delivered at each occurrence, and `schedule_edit` as the new instruction.

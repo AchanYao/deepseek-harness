@@ -12,20 +12,25 @@ function arg(args: Record<string, unknown>, key: string): string {
   return typeof value === 'string' ? value : ''
 }
 
-function receipt(title: string, badge: NonNullable<DetailItem['badge']>, t: DetailTranslate, fields: DetailItem['fields'] = [], description?: string): ToolDetailsModel {
+function receipt(
+  title: string, badge: NonNullable<DetailItem['badge']>, t: DetailTranslate,
+  fields: DetailItem['fields'] = [], description?: string, summary = `${title} · ${badge.label}`,
+): ToolDetailsModel {
   return {
-    ...detailList([{ title, badge, fields, ...(description === undefined ? {} : { description }) }], `${title} · ${badge.label}`, t),
+    ...detailList([{ title, badge, fields, ...(description === undefined ? {} : { description }) }], summary, t),
     expandedSummary: title,
   }
 }
 
-/** Localize task ownership without interpreting inspection providers' own `owner` fields. */
+/** Team tasks use both owner and ownerId. Other providers define their own owner fields. */
 function teamTaskItems(value: unknown, t: DetailTranslate): DetailItem[] {
-  return inspectionItems(value, t).map(item => ({
-    ...item,
-    fields: item.fields.map(field => field.label === 'owner'
-      ? { ...field, label: t('detail.field.owner') } : field),
-  }))
+  function withOwner(record: unknown): unknown {
+    if (!detailRecord(record) || !nonempty(record.owner)) return record
+    const { owner, ...task } = record
+    return { ...task, ownerId: task.ownerId ?? owner }
+  }
+  const tasks = Array.isArray(value) ? value.map(withOwner) : withOwner(value)
+  return inspectionItems(tasks, t)
 }
 
 function agentList(text: string, json: unknown, t: DetailTranslate): ToolDetailsModel | null {
@@ -50,7 +55,7 @@ function agentList(text: string, json: unknown, t: DetailTranslate): ToolDetails
     if (agent === undefined || state === undefined) return null
     items.push({
       title: title || agent, ...(title ? { subtitle: agent } : {}),
-      badge: detailBadge(state, t),
+      badge: detailBadge(state === 'diagnostic: corrupt' ? 'corrupt' : state, t),
       fields: [],
     })
   }
@@ -149,7 +154,7 @@ export function subagentDetails(
   return detailList([{
     title: t('detail.receipt.started'), fields,
     groups: [{ label: t('detail.field.task'), items: [{ description: arg(args, 'prompt'), fields: [] }] }],
-  }], description || arg(args, 'prompt'), t)
+  }], description || t('detail.receipt.started'), t)
 }
 
 /**
@@ -159,18 +164,23 @@ export function subagentDetails(
  * @param text - Successful recorded result text.
  * @param json - Parsed whole-result JSON, or undefined for non-JSON text.
  * @param t - Conversation translator.
+ * @param title - Recorded entity name, or the indexed recipient for legacy Session receipts.
  * @returns Compact details, or null when the output format is not recognized.
  */
 export function controlDetails(
-  name: string, args: Record<string, unknown>, text: string, json: unknown, t: DetailTranslate,
+  name: string, args: Record<string, unknown>, text: string, json: unknown, t: DetailTranslate, title?: string,
 ): ToolDetailsModel | null {
   // Historical `send_message` and `interrupt_agent` records name their target with `agent_id`.
   const target = arg(args, 'target') || arg(args, 'agent') || arg(args, 'agent_id') || arg(args, 'sessionId') || arg(args, 'job_id')
   switch (name) {
-    case 'session_send_message':
+    case 'session_send_message': {
       if (!detailRecord(json) || !nonempty(json.message_id)) return null
-      return receipt(arg(args, 'session_id'), detailBadge('accepted', t), t,
-        [{ label: t('detail.field.messageId'), value: json.message_id }], arg(args, 'message'))
+      const id = arg(args, 'session_id')
+      const fields = [{ label: t('detail.field.messageId'), value: json.message_id }]
+      if (title && title !== id) fields.unshift({ label: t('detail.field.id'), value: id })
+      return receipt(title || id, detailBadge('accepted', t), t, fields, arg(args, 'message'),
+        title && title !== id ? t('detail.receipt.sentTo', { title }) : undefined)
+    }
     case 'list_agents': return agentList(text, json, t)
     case 'job_list': return jobList(text, t)
     case 'terminal_list': return terminalList(text, t)
@@ -227,15 +237,32 @@ export function controlDetails(
       const code = truncated ? output.slice(0, -OUTPUT_TRUNCATED.length) : output
       const description = [match[2], truncated ? t('detail.output.truncated') : undefined]
         .filter((value): value is string => value !== undefined).join(' · ')
+      const badge = detailBadge(match[1], t)
+      const label = title || target
       return {
-        ...detailList([{ title: target, badge: detailBadge(match[1], t), fields: [], ...(description === '' ? {} : { description }), code: { text: code } }], `${target} · ${detailBadge(match[1], t).label}`, t),
-        expandedSummary: target,
+        ...detailList([{
+          title: label, badge, fields: [], code: { text: code },
+          ...(label === target ? {} : { subtitle: target }),
+          ...(description === '' ? {} : { description }),
+        }], `${label} · ${badge.label}`, t),
+        expandedSummary: label,
       }
     }
-    case 'job_kill':
-      if (text === `requested cancellation of job ${target}`) return receipt(target, { label: t('detail.receipt.cancel'), tone: 'warning' }, t, [], arg(args, 'reason'))
-      if (text.startsWith(`job ${target} had already finished `)) return receipt(target, { label: t('detail.receipt.alreadyFinished'), tone: 'neutral' }, t)
-      return null
+    case 'job_kill': {
+      const requested = text === `requested cancellation of job ${target}`
+      const finished = `job ${target} had already finished `
+      if (!requested && !text.startsWith(finished)) return null
+      const named = title && title !== target
+      const fields = named ? [{ label: t('detail.field.id'), value: target }] : []
+      if (!requested && /^\[status: killed[,\]]/u.test(text.slice(finished.length))) {
+        return receipt(title || target, detailBadge('killed', t), t, fields)
+      }
+      const summaryKey = requested ? 'detail.receipt.cancelJob' : 'detail.receipt.finishedJob'
+      return receipt(title || target, {
+        label: t(requested ? 'detail.receipt.cancel' : 'detail.receipt.alreadyFinished'),
+        tone: requested ? 'warning' : 'neutral',
+      }, t, fields, requested ? arg(args, 'reason') : undefined, named ? t(summaryKey, { title }) : undefined)
+    }
     case 'terminal_open': {
       const match = /^started terminal session (\S+)(?: \((.*?)\))? \[type: ([^\]]+)\]\n([\s\S]*)$/u.exec(text)
       if (match === null || match[1] === undefined || match[3] === undefined || match[4] === undefined) return null

@@ -39,7 +39,11 @@ describe('shared detail values', () => {
     expect(nonempty(' text ')).toBe(true)
     expect(nonempty('  ')).toBe(false)
     expect(detailBadge('completed', t)).toEqual({ label: 'Completed', tone: 'success' })
-    expect(detailBadge('unknown', t)).toEqual({ label: 'unknown', tone: 'neutral' })
+    expect(detailBadge('internal_state', t)).toEqual({ label: 'Unknown status', tone: 'neutral' })
+    expect(inspectionItems({ id: 'task-id', summary: 'Build', status: 'internal_state' }, t)[0]).toMatchObject({
+      title: 'Build', badge: { label: 'Unknown status' }, fields: [{ label: 'ID', value: 'task-id' }],
+      groups: [{ label: 'Data', items: [{ code: { text: JSON.stringify({ status: 'internal_state' }, null, 2) } }] }],
+    })
     expect(inspectionItems([null, true, 'x', []], t)).toHaveLength(4)
     expect(inspectionItems({ title: 'Record', description: 'Description', status: 'running', inputSchema: { type: 'object' }, arguments: '{"x":1}', empty: [], count: 2 }, t)[0]).toMatchObject({
       title: 'Record', description: 'Description', badge: { label: 'Running' },
@@ -96,8 +100,8 @@ describe('control detail adapters', () => {
       expect(detailsCardModel(output(tool, JSON.stringify(value)), translate, 'zh-CN')?.items[0]?.fields)
         .toContainEqual({ label: '负责人', value: 'reviewer/checker' })
     }
-    expect(inspectionItems({ owner: 'client-ui-tool' }, translate)[0]?.fields)
-      .toEqual([{ label: 'owner', value: 'client-ui-tool' }])
+    expect(inspectionItems({ owner: 'client-ui-tool' }, translate)[0]?.groups)
+      .toMatchObject([{ label: '数据', items: [{ code: { text: JSON.stringify({ owner: 'client-ui-tool' }, null, 2) } }] }])
   })
 
   it.each([
@@ -123,7 +127,7 @@ describe('control detail adapters', () => {
     expect(historical?.items).toEqual([
       { title: 'Build', subtitle: 'a1', badge: { label: 'Running', tone: 'info' }, fields: [] },
       { title: 'Review', subtitle: 'a2', badge: { label: 'Ready', tone: 'neutral' }, fields: [] },
-      { title: 'a3', badge: { label: 'diagnostic: corrupt', tone: 'neutral' }, fields: [] },
+      { title: 'a3', badge: { label: 'Corrupt', tone: 'neutral' }, fields: [] },
     ])
     const structured = details('list_agents', JSON.stringify([{ name: 'lead', status: 'running', description: 'root agent' }, { name: 'reviewer', status: 'inactive' }]))
     expect(structured?.items).toEqual([
@@ -206,7 +210,7 @@ describe('control detail adapters', () => {
   )
 
   it('renders receipts, reports malformed formats, and handles truncation', () => {
-    expect(details('spawn_teammate', '{"member":{"id":"a1","status":"running"}}', { name: 'A' })?.items[0]).toMatchObject({ title: 'a1', badge: { label: 'Running' } })
+    expect(details('spawn_teammate', '{"member":{"id":"a1","status":"running"}}', { name: 'A' })?.items[0]).toMatchObject({ title: 'Result', fields: [{ label: 'ID', value: 'a1' }], badge: { label: 'Running' } })
     expect(details('team_task_create', '{"id":"task-1","subject":"Review","status":"pending"}')?.summary).toBe('Review')
     expect(details('team_task_list', '{"tasks":[{"id":"task-1","subject":"Review"}],"nextCursor":3}')?.caption).toBe('More tasks available; next cursor is 3')
     expect(details('team_task_get', '{"id":"task-1","subject":"Review","owner":"reviewer/checker"}')?.items[0]?.fields).toContainEqual({ label: 'Owner', value: 'reviewer/checker' })

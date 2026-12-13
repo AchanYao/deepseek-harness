@@ -791,7 +791,7 @@ describe('MessageItem arms', () => {
       />,
     )
     expect(view.container.querySelector('[data-context-summary]')?.textContent)
-      .toBe('bash pnpm test')
+      .toBe('Bash 命令: pnpm test')
     expect(view.container.querySelector('[data-context-injection-body]')).toBeNull()
   })
 

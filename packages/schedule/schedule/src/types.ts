@@ -300,9 +300,9 @@ export type ScheduleToolError =
 /** Input failure codes; every member except `internal_error` of the management error union. */
 export type ScheduleInputErrorCode = Exclude<ScheduleToolError['code'], 'internal_error'>
 
-/** Deletion outcome, including the non-mutating not-found result. */
+/** A requested title comes from the deleted revision, never a separate read. */
 export type ScheduleDeleteResult =
-  | { readonly id: ScheduleId; readonly deleted: true }
+  | { readonly id: ScheduleId; readonly deleted: true; readonly title?: string }
   | { readonly id: ScheduleId; readonly deleted: false; readonly code: 'schedule_not_found' }
 
 /** Configured limits applied when appending one task's delivery receipt. */
@@ -564,6 +564,8 @@ export type ScheduleEditRequest =
     readonly id: ScheduleId
     /** Remove the task and its saved deliveries. */
     readonly action: 'delete'
+    /** Include the task name in the successful deletion receipt. */
+    readonly includeTitle?: boolean
     /** `updatedAt` value that the editor read; a different stored value returns `schedule_conflict`. */
     readonly expectedUpdatedAt?: string | null
   }

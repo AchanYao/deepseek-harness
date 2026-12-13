@@ -452,6 +452,7 @@ export function apply(ctx: Context, config: Config): void {
           job: { ...PUBLIC_JOB_SCHEMA, required: true },
         },
       },
+      presentationMeta: (_args, { job }) => ({ label: job.label }),
       render: (_args, value) => {
         const body = value.text.length > 0 ? value.text : '(no new output)'
         const separator = body.endsWith('\n') ? '' : '\n'
@@ -592,6 +593,7 @@ export function apply(ctx: Context, config: Config): void {
           job: { ...PUBLIC_JOB_SCHEMA, required: true },
         },
       },
+      presentationMeta: (_args, { job }) => ({ label: job.label }),
       render: (_args, value) => [{
         type: 'text',
         text: value.outcome === 'already-finished'
@@ -602,12 +604,13 @@ export function apply(ctx: Context, config: Config): void {
     execute(args, exec) {
       const id = validateJobId(args.job_id)
       const jobs = ctx.jobs
+      const { label } = jobs.get(id, exec.agent?.id)
       const result = jobs.kill(id, exec.agent?.id, args.reason)
       // The model's own kill is its delivery: the settlement notice would only
       // repeat what this tool result already said.
       if (result === 'requested') killedByModel.add(id)
-      // A projection describes current state without consuming pending output.
-      const job = publicJob(jobs.get(id, exec.agent?.id))
+      // Pair the original label with the post-request state without consuming output.
+      const job = { ...publicJob(jobs.get(id, exec.agent?.id)), label }
       return Promise.resolve({
         outcome: result === 'already-finished' ? 'already-finished' as const : 'cancellation-requested' as const,
         job,

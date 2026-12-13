@@ -172,7 +172,7 @@ it('delivers source input beside the stored prompt and commits a receipt without
     expect(settled).toBe(false)
     expect(taskTable(test.ctx).get(ID)?.lastDelivery).toBeUndefined()
     expect(test.agent.followup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      source: { kind: 'schedule' },
+      source: { kind: 'schedule', scheduleTitle: 'Build check' },
       content: [{ type: 'text', text: [
         '[SCHEDULE REMINDER]',
         'This is a scheduled message from the user',

@@ -137,6 +137,7 @@ const TOOL_TITLE_KEYS: Record<string, ToolTitleKey> = {
  * @returns matching variant, others when unknown.
  */
 export function classifyTool(toolName: string): ToolRowVariant {
+  if (!Object.hasOwn(TOOL_VARIANTS, toolName)) return 'others'
   return TOOL_VARIANTS[toolName] ?? 'others'
 }
 
@@ -146,7 +147,9 @@ export function classifyTool(toolName: string): ToolRowVariant {
  * @returns the localized title key.
  */
 export function toolTitleKey(toolName: string): ToolTitleKey {
-  return TOOL_TITLE_KEYS[toolName] ?? VARIANT_TITLE_KEYS[classifyTool(toolName)]
+  const title = TOOL_TITLE_KEYS[toolName]
+  if (Object.hasOwn(TOOL_TITLE_KEYS, toolName) && title !== undefined) return title
+  return VARIANT_TITLE_KEYS[classifyTool(toolName)]
 }
 
 /** Text between two files a patch row names. */
@@ -171,7 +174,7 @@ export interface ToolRowFileTarget {
 export interface ToolRowModel {
   variant: ToolRowVariant
   titleKey: ToolTitleKey
-  /** Generic rows retain the wire tool name; available arguments append their summary. */
+  /** Generic rows show an action identifier and explicitly named display text only. */
   summary: string
   /**
    * Operation-time absolute result path for file rows. Old results without
@@ -188,7 +191,7 @@ export interface ToolRowModel {
   bodyRaw: string | null
   /** Flattened result text ({@link resultText}); null while running or when the result carries no text. */
   output: string | null
-  /** First line of the result text on an error row; null for every other state. */
+  /** First error line for recognized tools. Unrecognized output stays in the expanded body. */
   errorSummary: string | null
   /** Structured Auto-review denial identity; null for every ordinary result. */
   autoReviewDenial: AutoReviewDenial | null
@@ -247,7 +250,7 @@ function parseArgs(argsRaw: string): unknown {
   try {
     return JSON.parse(argsRaw)
   } catch {
-    // Non-JSON args (mid-stream truncation or a rejected call kept verbatim): summary/body fall back to the raw string.
+    // Non-JSON args (mid-stream truncation or a rejected call kept verbatim): only the expanded body displays the raw string.
     return undefined
   }
 }
@@ -273,24 +276,20 @@ const SUMMARY_KEYS: Record<ToolRowVariant, readonly string[]> = {
   write: ['path', 'file_path'],
   edit: ['path', 'file_path'],
   code: ['description'],
-  others: [],
+  others: ['title', 'description', 'subject', 'label'],
 }
 
 
 function deriveSummary(variant: ToolRowVariant, argsRaw: string): string {
   const parsed = parseArgs(argsRaw)
-  if (typeof parsed !== 'object' || parsed === null) return firstLine(argsRaw)
+  if (typeof parsed !== 'object' || parsed === null) return ''
   const args = parsed as Record<string, unknown>
   if (variant === 'search' && Array.isArray(args.queries)) {
     const queries = args.queries.filter((query: unknown): query is string => typeof query === 'string' && query !== '')
     if (queries.length > 0) return queries.map(firstLine).join(', ')
   }
   const picked = pickString(args, SUMMARY_KEYS[variant])
-  if (picked !== undefined) return firstLine(picked)
-  for (const v of Object.values(args)) {
-    if (typeof v === 'string' && v !== '') return firstLine(v)
-  }
-  return firstLine(argsRaw)
+  return picked === undefined ? '' : firstLine(picked)
 }
 
 /** Path keys only — never `url` (web_fetch lands on the read variant). */
@@ -302,7 +301,7 @@ const FILE_PATH_VARIANTS: ReadonlySet<ToolRowVariant> = new Set(['read', 'write'
 /**
  * Summary material read the same way at every stage from the argument view: a
  * complete `file_path` for file tools, otherwise the `description` text so far.
- * Empty when the view carries neither, so the caller falls back to the raw text.
+ * Other tools may also declare a short title, subject, or label.
  */
 function argumentSummary(
   variant: ToolRowVariant, args: ToolArgs, cwd?: string, home?: string,
@@ -313,8 +312,12 @@ function argumentSummary(
     const filePath = path !== undefined && path !== '' && args.complete('file_path') ? firstLine(path) : undefined
     return { summary: filePath === undefined ? '' : abbreviateHomePath(relativizeToCwd(filePath, cwd), home), filePath }
   }
-  const description = args.text('description')
-  return { summary: description === undefined ? '' : firstLine(description), filePath: undefined }
+  const keys = variant === 'others' ? SUMMARY_KEYS.others : ['description']
+  for (const key of keys) {
+    const text = args.text(key)?.trimStart()
+    if (text) return { summary: firstLine(text), filePath: undefined }
+  }
+  return { summary: '', filePath: undefined }
 }
 
 /** Summary material read from patch file headers; `targets` keep each file's raw openable path. */
@@ -422,17 +425,22 @@ export function toolRowModel(
   const state: ToolRowState = !done ? block.phase === 'preparing' ? 'preparing' : 'running'
     : block.error?.code === 'interrupted' ? 'stopped'
       : block.isError || stopped ? 'error' : 'ok'
-  // The argument view serves every stage; the raw text is the fallback when it carries nothing useful.
-  // An incomplete patch keeps an empty summary instead of falling back to the raw patch text.
-  const base = toolName === 'apply_patch' || primary.summary !== '' || argsRaw === null ? primary.summary
-    : argsRaw === '' ? block.callId
-      : abbreviateHomePath(relativizeToCwd(deriveSummary(variant, argsRaw), cwd), home)
-  const summary = [titleKey === 'tool.title.generic' ? toolName : '', base].filter(Boolean).join(' · ')
+  // Only variant-specific arguments can supplement the streamed summary. Raw input belongs in the body.
+  let base = primary.summary
+  if (!base && (toolName === 'cordis_run' || toolName === 'cordis_stop' || toolName === 'cordis_undefine')) {
+    base = firstLine(block.args.text('id') ?? '')
+  }
+  if (!base && toolName === 'cordis_runtime_inspect') base = firstLine(block.args.text('what') ?? '')
+  if (!base && toolName !== 'apply_patch' && variant !== 'others' && argsRaw) {
+    base = abbreviateHomePath(relativizeToCwd(deriveSummary(variant, argsRaw), cwd), home)
+  }
+  const action = titleKey === 'tool.title.generic' && /^[\w.:-]+$/u.test(toolName) ? toolName : ''
+  const summary = [action, base].filter(Boolean).join(' · ')
   // The empty string is "no text" for both derived result fields: a settled
   // call with blank content has nothing to expand, and a blank first line
   // would erase the collapsed error row's summary slot.
   const output = done ? (resultText(block, formatImage) || null) : null
-  const errorSummary = state === 'error' && output !== null ? firstLine(output) : null
+  const errorSummary = state === 'error' && output !== null && titleKey !== 'tool.title.generic' ? firstLine(output) : null
   const bodyRaw = argsRaw === '' ? null : argsRaw
   return {
     variant,

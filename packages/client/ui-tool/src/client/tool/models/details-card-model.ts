@@ -98,15 +98,14 @@ function weekdayText(days: unknown, t: Translate): string | undefined {
   return labels.join(t('detail.weekday.join'))
 }
 
-function scheduleItem(value: unknown, t: Translate, locale: string): DetailItem | null {
+function scheduleItem(value: unknown, t: Translate, locale: string) {
   if (!detailRecord(value) || !nonempty(value.id) || typeof value.scheduledAt !== 'string') return null
-  const title = nonempty(value.title) ? value.title : value.prompt
-  if (!nonempty(title)) return null
+  const title = nonempty(value.title) ? value.title : value.scheduleTitle
   const state = value.status ?? value.state
   if (value.status === undefined) {
     if (!nonempty(value.prompt) || (value.deliveryMode !== 'host' && value.deliveryMode !== 'session-local')
       || (state !== 'scheduled' && state !== 'overdue')) return null
-  } else if (!nonempty(value.title) || (state !== 'active' && state !== 'paused' && state !== 'ended')) return null
+  } else if (!nonempty(title) || (state !== 'active' && state !== 'paused' && state !== 'ended')) return null
   const date = new Date(value.scheduledAt)
   if (!Number.isFinite(date.getTime()) || date.toISOString() !== value.scheduledAt) return null
   let frequency: string
@@ -144,23 +143,34 @@ function scheduleItem(value: unknown, t: Translate, locale: string): DetailItem 
     default: return null
   }
   const dateText = formatDate(date, locale, value.scheduledAt)
-  return {
-    title,
+  const name = nonempty(title) ? title : t('detail.schedule.reminder')
+  const item: DetailItem = {
+    title: name,
     fields: [
       { label: t('detail.schedule.when'), value: dateText },
       { label: t('detail.schedule.frequency'), value: frequency },
       { label: t('detail.state'), value: t(`detail.schedule.${state}`) },
     ],
   }
+  return { item, summary: `${name} · ${dateText}`, expandedSummary: name }
 }
 
-function single(item: DetailItem | null): ToolDetailsModel | null {
-  return item === null ? null : { items: [item] }
+function recordedName(value: unknown): string | undefined {
+  if (!detailRecord(value)) return undefined
+  if (nonempty(value.title)) return value.title
+  if (nonempty(value.label)) return value.label
+  return detailRecord(value.job) && nonempty(value.job.label) ? value.job.label : undefined
 }
 
-function deletedTask(value: unknown, t: Translate): ToolDetailsModel | null {
+function deletedTask(value: unknown, t: Translate, title: string | undefined): ToolDetailsModel | null {
   if (!detailRecord(value) || !nonempty(value.id) || value.deleted !== true) return null
-  return { items: [{ title: value.id, fields: [{ label: t('detail.state'), value: t('detail.schedule.deleted') }] }] }
+  const fields = [{ label: t('detail.state'), value: t('detail.schedule.deleted') }]
+  if (!title || title === value.id) return { items: [{ title: value.id, fields }] }
+  return {
+    items: [{ title, subtitle: value.id, fields }],
+    summary: t('detail.receipt.deletedSchedule', { title }),
+    expandedSummary: title,
+  }
 }
 
 /**
@@ -168,9 +178,10 @@ function deletedTask(value: unknown, t: Translate): ToolDetailsModel | null {
  * @param block - Logged root or nested Tool call and its optional result.
  * @param t - Conversation dictionary translator.
  * @param locale - Display locale for absolute dates in the viewer's time zone.
+ * @param sessionTitle - Current recipient name for older receipts without a snapshot.
  * @returns Localized detail data, or null for raw input/output.
  */
-export function detailsCardModel(block: ToolCallBlock, t: Translate, locale: string): ToolDetailsModel | null {
+export function detailsCardModel(block: ToolCallBlock, t: Translate, locale: string, sessionTitle?: string): ToolDetailsModel | null {
   if (!('kind' in block) || block.isError) return null
   const call = parsedToolCall(block)
   if (call === null) return null
@@ -180,7 +191,9 @@ export function detailsCardModel(block: ToolCallBlock, t: Translate, locale: str
   }
   if (text === undefined) return null
   const value = detailJson(text)
-  const details = controlDetails(call.name, call.args, text, value, t) ?? inspectionDetails(call.name, call.args, text, value, t, locale)
+  const title = recordedName(block.meta) ?? recordedName(value)
+  const details = controlDetails(call.name, call.args, text, value, t, title ?? sessionTitle)
+    ?? inspectionDetails(call.name, call.args, text, value, t, locale)
   if (details !== null) return details
   if (value === undefined) return null
   switch (call.name) {
@@ -190,8 +203,13 @@ export function detailsCardModel(block: ToolCallBlock, t: Translate, locale: str
     // Retain readers for results in stored Sessions.
     case 'schedule_create':
     case 'schedule_update':
-    case 'schedule_view': return single(scheduleItem(value, t, locale))
-    case 'schedule_edit': return deletedTask(value, t) ?? single(scheduleItem(value, t, locale))
+    case 'schedule_view':
+    case 'schedule_edit': {
+      if (call.name === 'schedule_edit' && detailRecord(value) && value.deleted === true) return deletedTask(value, t, title)
+      const schedule = scheduleItem(value, t, locale)
+      if (schedule === null) return null
+      return { items: [schedule.item], summary: schedule.summary, expandedSummary: schedule.expandedSummary }
+    }
     case 'schedule_list': {
       const entries = Array.isArray(value) ? value : detailRecord(value) ? value.items : undefined
       if (!Array.isArray(entries)) return null
@@ -199,11 +217,11 @@ export function detailsCardModel(block: ToolCallBlock, t: Translate, locale: str
       for (const entry of entries) {
         const item = scheduleItem(entry, t, locale)
         if (item === null) return null
-        items.push(item)
+        items.push(item.item)
       }
       return { items, summary: t('detail.schedule.count', { count: items.length }), empty: t('detail.schedule.empty') }
     }
-    case 'schedule_delete': return deletedTask(value, t)
+    case 'schedule_delete': return deletedTask(value, t, title)
     default: return null
   }
 }

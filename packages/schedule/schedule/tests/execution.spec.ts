@@ -224,7 +224,7 @@ it('consolidates manual executions while a real Goal round is in flight', async 
       expect(afterRestart).toMatchObject({ admitted: false })
       expect(runtime.isExecutionActive(record.id)).toBe(true)
       expect(agent.inbox.nextTurn).toHaveLength(1)
-      expect(agent.inbox.nextTurn[0]?.source).toEqual({ kind: 'schedule' })
+      expect(agent.inbox.nextTurn[0]?.source).toEqual({ kind: 'schedule', scheduleTitle: record.title })
     } finally {
       await runtime.dispose()
       vi.useRealTimers()

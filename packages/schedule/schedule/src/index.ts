@@ -615,11 +615,12 @@ export class ScheduleService extends TypertRemoteService {
         return { id: request.id, code: 'schedule_conflict' }
       }
       if (request.action === 'delete') {
+        const receipt = request.includeTitle ? { title: current.record.title } : {}
         await tasks.delete(request.id)
         this.emitChanged()
         this.runtime?.requestDrive()
         this.queueNotification(current, actorSessionId, 'deleted')
-        return { id: request.id, deleted: true }
+        return { id: request.id, deleted: true, ...receipt }
       }
       const effectiveTarget = target ?? current.target
       if (target !== undefined || request.patch.timing !== undefined || request.patch.active === true) {

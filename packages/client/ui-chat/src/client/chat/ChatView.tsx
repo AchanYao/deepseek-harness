@@ -15,6 +15,7 @@ import { isAtOrOutside } from '../contract/group-tree.ts'
 import type { ChatFlowHookContext, ChatViewSlotProps, OpenFileOptions } from '../contract/slots.ts'
 import type { ChatSnapshot } from '../contract/snapshot.ts'
 import { markdownLabels } from '../markdown-labels.ts'
+import { CardNavigation } from './ContextBody.tsx'
 import { TurnNavigator } from './TurnNavigator.tsx'
 import { ChatAside } from './ChatAside.tsx'
 import { mergeTurnRailItems } from './turn-rail-items.ts'
@@ -270,7 +271,16 @@ export function ChatView({
     loadedTurns: turnNavigationItems,
     transcriptView,
   })
-  const { listRef } = scroll
+  const { listRef, navigateToTurn } = scroll
+  const resolveCard = useCallback((turn: number, cardId: string) => {
+    const item = railItems.find(entry => entry.turn === turn)
+    if (!item) return undefined
+    return () => {
+      const card = listRef.current?.querySelector(`[data-action-card="${CSS.escape(cardId)}"]`)
+      if (card) card.scrollIntoView({ block: 'center' })
+      else navigateToTurn(item)
+    }
+  }, [listRef, navigateToTurn, railItems])
   const focusTranscript = useCallback(() => { listRef.current?.focus({ preventScroll: true }) }, [listRef])
   const interactionSurfaceRef = useRef<HTMLDivElement>(null)
   const interactionIds = useInteractionIds(ids => ids)
@@ -338,7 +348,7 @@ export function ChatView({
               renderCode={renderCode}
               renderInline={renderInline}
             >
-              {chatFlow}
+              <CardNavigation.Provider value={resolveCard}>{chatFlow}</CardNavigation.Provider>
             </MarkdownDelegateProvider>
             <div ref={interactionSurfaceRef} className={css.textInteraction} data-text-interaction-surface=""
               aria-hidden={textInteraction.active === null}>
