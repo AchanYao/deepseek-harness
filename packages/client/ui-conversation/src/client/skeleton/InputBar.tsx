@@ -41,6 +41,7 @@ import { attachmentErrorText, imageSizeText } from '../image-labels.ts'
 import { IMAGE_MEDIA_TYPES, isImageMediaType } from '../service.ts'
 import { ContextMeter } from './ContextMeter.tsx'
 import { observeControlRow } from './control-row-layout.ts'
+import { useComposerExtras } from './use-composer-extras.ts'
 import css from './InputBar.module.css'
 
 export type InputBarProps = ComposerBarProps<keyof typeof inputBarChildren>
@@ -52,7 +53,7 @@ export const InputBar = memo(function InputBar({
   renderSlot, renderSlotChain, useBusyEnter, useFileUploads, useNotices, useLexicon, useMenuLauncher, useStopShortcut,
   useAccess, useMobile, useDocumentPortal,
   useProjection, sessionId, variant, occurrence, disabled: inert = false, blocked,
-  workspacePickerOpen = false, onRequestWorkspace,
+  workspacePickerOpen = false, onRequestWorkspace, compact = false, onCompactChange,
   placeholder, accessory,
 }: InputBarProps) {
   const input = useInput(s => s)
@@ -150,9 +151,20 @@ export const InputBar = memo(function InputBar({
   useLayoutEffect(() => {
     const row = rowRef.current
     if (row === null) return
-    return observeControlRow(row)
-  }, [])
+    return observeControlRow(row, onCompactChange)
+  }, [onCompactChange])
+  const dockRef = useRef<HTMLDivElement | null>(null)
+  const extras = useComposerExtras(rowRef, dockRef, compact, sessionId)
   const cardRef = useRef<HTMLDivElement | null>(null)
+  const moreRef = useCallback((button: HTMLButtonElement | null) => {
+    if (button === null) return
+    return () => {
+      // A wider layout or a disappearing reading removes More. Do not focus the mobile editor.
+      if (document.activeElement === button && cardRef.current !== null) {
+        focusWithoutRing(cardRef.current, { preventScroll: true })
+      }
+    }
+  }, [])
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
   const continuable = subagent?.address.mode === 'continuable'
@@ -438,7 +450,7 @@ export const InputBar = memo(function InputBar({
       : planActive ? t('placeholder.plan') : t('placeholder.default'))
 
   return (
-    <div className={clsx(css.root, variant === 'hero' && css.hero)}>
+    <div className={clsx(css.root, variant === 'hero' && css.hero, extras.folded && css.folded)}>
       {toast !== null && (
         <Toast
           key={toast.seq}
@@ -468,7 +480,7 @@ export const InputBar = memo(function InputBar({
         onMouseDown={onCardMouseDown}
       >
         {sessionId !== undefined && (
-          <div className={css.overlayAnchor} data-composer-overlay>{renderSlot('conversation.input.overlay', {})}</div>
+          <div className={css.overlayAnchor} data-composer-overlay>{renderSlot('conversation.input.overlay', { compact })}</div>
         )}
         {accessory !== undefined && <div className={css.accessory}>{accessory}</div>}
         {renderSlot('conversation.input.attachments', {
@@ -507,7 +519,7 @@ export const InputBar = memo(function InputBar({
           showPlaceholder={draft === '' && attachments.length === 0 && !claimActive}
         />
         <div ref={rowRef} className={css.row}>
-          <div className={css.tools} hidden={activity}>
+          <div className={css.tools} data-composer-tools hidden={activity}>
             <Tooltip label={t('input.commands')} side="top" delayMs={500} portal>
               <button
                 type="button"
@@ -537,17 +549,17 @@ export const InputBar = memo(function InputBar({
             </div>
             {input === undefined || sessionId === undefined
               ? null
-              : renderSlot('conversation.input.left', {})}
+              : renderSlot('conversation.input.left', { compact })}
           </div>
           <div className={clsx(css.trailing, activity && css.trailingActive)}>
-            <div className={css.standardControls} hidden={activity}>
+            <div className={css.standardControls} data-composer-tools hidden={activity}>
               {input === undefined || sessionId === undefined
                 ? null
-                : renderSlot('conversation.input.right', {})}
+                : renderSlot('conversation.input.right', { compact })}
               {sessionId === undefined ? null : renderSlot('conversation.input.model', { locked: modelSeatLocked })}
             </div>
             {input === undefined || sessionId === undefined ? null : <div className={activity ? css.activityExpanded : css.activity}>
-              {renderSlot('conversation.input.activity', { locked, onActiveChange: setActivity })}
+              {renderSlot('conversation.input.activity', { locked, compact, onActiveChange: setActivity })}
             </div>}
             {interruptible && !cancelDenied && (
               <Tooltip label={t('input.stop')} shortcutKeys={stopKeys} side="top" delayMs={500} disabled={stopAction === undefined} portal>
@@ -599,9 +611,20 @@ export const InputBar = memo(function InputBar({
           </div>
         </div>
       </div>
-      <div className={css.dock} data-composer-dock>
+      <div ref={dockRef} className={css.dock} data-composer-dock>
+        {extras.count > 1 && (
+          <button
+            type="button"
+            ref={moreRef}
+            className={css.more}
+            aria-expanded={!extras.folded}
+            onClick={extras.toggle}
+          >
+            {extras.folded ? t('input.more', { count: extras.count }) : t('input.less')}
+          </button>
+        )}
         {variant === 'composer' && input !== undefined && sessionId !== undefined
-          ? renderSlot('conversation.composer.dock', {})
+          ? renderSlot('conversation.composer.dock', { compact })
           : null}
         {activity ? null : <ContextMeter useProjection={useProjection} t={t} Portal={Portal} />}
       </div>

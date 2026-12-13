@@ -126,6 +126,8 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     useShortcuts: select => select([]),
     useWorkspaceShortcuts: bindSnapshotSelector(controls.state),
     requestSearch: controls.search,
+    setSearchQuery: controls.setSearchQuery,
+    dismissSearch: controls.dismissSearch,
     requestAddWorkspace: controls.add,
     closeAddWorkspace: controls.closeAdd,
     setDirectoryBusy: controls.directoryBusy,
@@ -1595,6 +1597,9 @@ describe('WorkspaceBrowser', () => {
         ])),
         open,
         searchSessions,
+        renderSlot: (name: string, owner: object) => name === 'sidebar.session.search.meta' && 'sessionId' in owner
+          ? <span>{String(owner.sessionId)}</span>
+          : null,
       })
       const input = screen.getByPlaceholderText<HTMLInputElement>('搜索会话名称')
       fireEvent.change(input, { target: { value: 'waterfall token' } })
@@ -1606,6 +1611,7 @@ describe('WorkspaceBrowser', () => {
       expect(searchSessions).toHaveBeenCalledWith('waterfall token', expect.any(AbortSignal))
       expect(screen.getByText('Research notes')).toBeTruthy()
       expect(screen.getByText('Research Workspace')).toBeTruthy()
+      expect(screen.getByRole('treeitem').contains(screen.getByText('body-hit'))).toBe(true)
       expect(screen.getByText('…the waterfall token appears here…')).toBeTruthy()
       expect(screen.getByText('仅显示前 20 条结果，请缩小搜索范围。')).toBeTruthy()
       fireEvent.click(screen.getByRole('treeitem'))
@@ -1619,6 +1625,13 @@ describe('WorkspaceBrowser', () => {
       expect(screen.getByRole('button', { name: '收起' })).toBeTruthy()
       expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
       expect(scrollIntoView.mock.instances.at(-1)).toBe(targetRow)
+
+      act(() => { b.controls.search() })
+      expect(document.activeElement).toBe(input)
+      expect(input.value).toBe('waterfall token')
+      await act(async () => { await vi.advanceTimersByTimeAsync(250) })
+      expect(screen.getByText('…the waterfall token appears here…')).toBeTruthy()
+      expect(open).toHaveBeenCalledOnce()
     } finally {
       vi.useRealTimers()
     }
@@ -1955,7 +1968,9 @@ describe('WorkspaceBrowser', () => {
       } else fireEvent.click(document.body)
       expect(motionEnabled()).toBe(true)
       expect(input.value).toBe('')
-      expect(screen.getByRole('button', { name: '搜索会话' }).getAttribute('aria-expanded')).toBe('false')
+      const trigger = screen.getByRole('button', { name: '搜索会话' })
+      expect(trigger.getAttribute('aria-expanded')).toBe('false')
+      if (dismissal !== 'outside') expect(document.activeElement).toBe(trigger)
       expect(screen.getByRole('button', { name: '添加工作区' })).toBe(add)
       expect(add.closest('[class*="sectionHeader"]')).toBe(header)
       rerender(b, { wide: false })
@@ -1963,7 +1978,9 @@ describe('WorkspaceBrowser', () => {
       rerender(b, { wide: true })
       expect(motionEnabled()).toBe(false)
       act(() => { vi.advanceTimersByTime(300) })
-      expect(document.activeElement).toBe(screen.getByPlaceholderText('搜索会话名称'))
+      const restored = screen.getByPlaceholderText<HTMLInputElement>('搜索会话名称')
+      expect(document.activeElement).toBe(restored)
+      expect(restored.value).toBe(dismissal === 'escape' ? 'query' : '')
       expect(screen.getByRole('button', { name: '添加工作区' })).toBe(add)
     } finally {
       vi.useRealTimers()

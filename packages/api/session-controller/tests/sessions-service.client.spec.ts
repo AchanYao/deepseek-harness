@@ -947,16 +947,18 @@ describe('fork', () => {
     expect(b.mock.log.requests(FOLLOW)).toHaveLength(0)
   })
 
-  it('reports a child published before Workspace attachment fails, then rejects', async ({ bench }) => {
+  it.for([
+    ['start', new RemoteError('session/fork-start-failed', 'setup failed', { sessionId: sid('child') })],
+    ['attach', new RemoteError('session/workspace-attach-failed', 'ledger unavailable', { sessionId: sid('child'), workspaceId: 'ws' })],
+  ] as const)('reports the child before rejecting a %s failure', async ([stage, error], { bench }) => {
     const b = bench()
-    b.mock.remote.session.fork.mockResolvedValueOnce(err(new RemoteError(
-      'session/workspace-attach-failed', 'ledger unavailable', { sessionId: sid('child'), workspaceId: 'ws' },
-    )))
+    b.mock.remote.session.fork.mockResolvedValueOnce(err(error))
     const onCreated = vi.fn<(childId: SessionId) => void>()
 
     const failure = await b.svc.fork({ sessionId: sid('source'), origin: 'side', onCreated }).catch((error: unknown) => error)
 
     expect(failure).toBeInstanceOf(SessionForkError)
+    expect(failure).toMatchObject({ outcome: { status: 'created', childId: sid('child'), stage } })
     expect(onCreated).toHaveBeenCalledExactlyOnceWith(sid('child'))
     expect(b.svc.list.getSnapshot().byId[sid('child')]).toMatchObject({ id: 'child', origin: 'side', parentId: 'source' })
   })
@@ -995,7 +997,7 @@ describe('fork', () => {
     b.mock.remote.session.fork.mockResolvedValue(err(error))
     const failure = await b.svc.fork({ sessionId: sid('source') }).catch((cause: unknown) => cause)
     expect(failure).toBeInstanceOf(SessionForkError)
-    expect(failure).toMatchObject({ sourceSessionId: 'source', rpcError: error })
+    expect(failure).toMatchObject({ sourceSessionId: 'source', rpcError: error, outcome: { status: 'not-created' } })
     expect(b.svc.list.getSnapshot().ids).toEqual([])
     expect(b.mock.log.requests(FOLLOW)).toHaveLength(0)
   })
@@ -1079,6 +1081,31 @@ describe('fork', () => {
     expect(b.mock.remote.session.rename).not.toHaveBeenCalled()
   })
 
+  it('retains the child identity if local preparation fails before renaming', async ({ bench }) => {
+    const b = bench()
+    b.mock.remote.session.fork.mockResolvedValueOnce(ok({ sessionId: sid('child') }))
+    const onCreated = vi.fn(() => { throw new Error('placement failed') })
+    await expect(b.svc.fork({ sessionId: sid('source'), onCreated })).rejects.toMatchObject({
+      name: 'SessionForkError', outcome: { status: 'created', childId: sid('child'), stage: 'prepare' },
+    })
+    expect(b.svc.list.getSnapshot().ids).toContain(sid('child'))
+    expect(onCreated).toHaveBeenCalledExactlyOnceWith(sid('child'))
+    expect(b.mock.remote.session.fork).toHaveBeenCalledOnce()
+  })
+
+  it('refreshes the list on a lost fork response without guessing the child or repeating creation', async ({ bench }) => {
+    const b = bench()
+    b.mock.remote.session.fork.mockResolvedValueOnce(err(new RemoteError('gateway/internal', 'offline', {})))
+    b.mock.remote.session.list.mockResolvedValueOnce(ok({ items: [] }))
+    const onCreated = vi.fn()
+    await expect(b.svc.fork({ sessionId: sid('source'), onCreated })).rejects.toMatchObject({
+      name: 'SessionForkError', outcome: { status: 'unknown' },
+    })
+    expect(b.mock.remote.session.list).toHaveBeenCalledOnce()
+    expect(b.mock.remote.session.fork).toHaveBeenCalledOnce()
+    expect(onCreated).not.toHaveBeenCalled()
+  })
+
   it('rejects child rename failure while preserving its catalog row without retaining the child', async ({ bench }) => {
     const b = bench()
     b.svc.handleControlFrame({
@@ -1089,8 +1116,12 @@ describe('fork', () => {
     b.mock.remote.session.rename.mockResolvedValue(err(new RemoteError('session/title-invalid', 'rejected', { sessionId: sid('child') })))
 
     const onCreated = vi.fn()
-    await expect(b.svc.fork({ sessionId: sid('source'), increaseTitle: true, onCreated }))
-      .rejects.toThrow('fork child rename failed: session/title-invalid: rejected')
+    const fork = b.svc.fork({ sessionId: sid('source'), increaseTitle: true, onCreated })
+    await expect(fork).rejects.toThrow('fork child rename failed: session/title-invalid: rejected')
+    await expect(fork).rejects.toMatchObject({
+      name: 'SessionForkError', sourceSessionId: sid('source'),
+      rpcError: { code: 'session/title-invalid' }, outcome: { status: 'created', childId: sid('child'), stage: 'rename' },
+    })
     expect(onCreated).toHaveBeenCalledExactlyOnceWith('child')
     expect(b.svc.list.getSnapshot().byId[sid('child')]).toBeDefined()
     expect(b.svc.binding(sid('child'))).toBeUndefined()

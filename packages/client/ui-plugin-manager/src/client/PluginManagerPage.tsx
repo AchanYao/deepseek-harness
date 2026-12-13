@@ -1485,7 +1485,7 @@ function InstallDialog({
           <button
             type="button"
             className={css.wizardClose}
-            aria-label={t(cancellable ? 'installCloseCancels' : 'close')}
+            aria-label={t(pending ? 'installHide' : 'close')}
             onClick={onClose}
           >
             <IconCloseOutlineMedium size={14} />

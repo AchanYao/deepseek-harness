@@ -123,8 +123,9 @@ export function ConversationContent(props: ConversationContentProps) {
     }
   }, [pendingWorkspaceId, sessionWorkspaceId, workspacesPhase, pendingWorkspaceExists])
 
+  const [compact, setCompact] = useState(false)
   const zone: InputZone | undefined =
-    session === undefined || inputState === undefined ? undefined : { session, input: inputState }
+    session === undefined || inputState === undefined ? undefined : { session, input: inputState, compact }
 
   // The chip is a selector; label resolution walks the flow top-down:
   //   1. a just-picked workspace (pending) → its title;
@@ -203,6 +204,8 @@ export function ConversationContent(props: ConversationContentProps) {
   const inputBar = renderSlot('conversation.composer.bar', {
     variant: hero ? 'hero' : 'composer',
     occurrence: props.variant,
+    compact,
+    onCompactChange: setCompact,
     ...(inert
       ? {
         disabled: true,
@@ -238,7 +241,7 @@ export function ConversationContent(props: ConversationContentProps) {
   // on the fallback alone would leave a business-owned takeover at the content
   // end off-screen when the user is not pinned to the floor.
   const composerSeat = (
-    <div ref={seatResizeRef} className={css.composerSeat} data-composer-seat="" data-conversation-region="composer">
+    <div ref={seatResizeRef} className={css.composerSeat} data-composer-seat="" data-composer-compact={compact ? '' : undefined} data-conversation-region="composer">
       {composer}
     </div>
   )

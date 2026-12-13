@@ -83,6 +83,7 @@
 }
 
 .searchResultWorkspace,
+.searchResultLabels,
 .searchResultSnippet {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -91,7 +92,8 @@
   line-height: 17px;
 }
 
-.searchResultWorkspace {
+.searchResultWorkspace,
+.searchResultLabels {
   flex: none;
   max-width: 40%;
   color: var(--dsw-alias-label-tertiary);
@@ -242,6 +244,7 @@
 .sessionRow.archived .title,
 .searchResultRow.archived .searchResultTitle,
 .searchResultRow.archived .searchResultWorkspace,
+.searchResultRow.archived .searchResultLabels,
 .searchResultRow.archived .searchResultSnippet {
   color: var(--dsw-alias-label-caption);
 }

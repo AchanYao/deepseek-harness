@@ -11,6 +11,7 @@ import type {
   ISessions, SessionBinding, SessionFace, SessionReference, SessionSnapshot,
 } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
+import type { MessageId } from '@deepseek-ai/dsh-llm/types'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-locale/client'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { ModelSelectionProjection } from '@deepseek-ai/dsh-agent/types'
@@ -92,14 +93,17 @@ function takeUnloadMark(sessionId: SessionId): boolean {
 /** Session-addressed input facade registry (SessionInputResolver face + composer-layer extras). */
 export class InputHub implements SessionInputResolver {
   private readonly shells = new WeakMap<SessionBinding, SessionInputShell>()
+  private readonly steering = new WeakSet<SessionBinding>()
 
   /**
    * @param ctx - client root context (services resolved lazily per call — boot order stays free).
    * @param t - conversation-namespace translate thunk (reads the active locale at call time).
+   * @param openTurn - observed open turn number; without it bulk steering cannot target a turn.
    */
   constructor(
     private readonly rootCtx: Context,
     private readonly t: TranslateNS<'conversation'>,
+    private readonly openTurn?: (binding: SessionBinding) => number | undefined,
   ) {
     // An unloading page discards the attachments of every draft that holds its Session.
     rootCtx.effect(() => {
@@ -180,7 +184,7 @@ export class InputHub implements SessionInputResolver {
       quoteRemoveLabel: () => this.t('quote.remove'),
       session: () => session.getSnapshot(),
       composerBlock: () => this.conversation().blocks.storeFor(session.sessionId).getSnapshot(),
-      steerQueue: () => { void this.steerQueue(session, shell) },
+      steerQueue: () => { void this.steerQueue(binding, shell) },
       commandAttachments: {
         serialize: async (ids) => {
           const result = await this.conversation().serializeDraftAttachments(ids)
@@ -370,28 +374,47 @@ export class InputHub implements SessionInputResolver {
     return this.conversation().sendSession(session, text, attachmentIds, mode, signal, accept)
   }
 
-  /**
-   * Submit every still-pending queued message through QueueDock Steer, in FIFO
-   * request order — the same operation as the queue dock's per-row button.
-   * An Agent stopping before a command (`session/steer-unavailable`) or a row already
-   * claimed by the agent (`session/queue-item-not-found`) converges silently, while a
-   * genuine failure surfaces as one composer notice. Repeated triggers
-   * (e.g. two rapid empty-draft chords) rely on that `session/queue-item-not-found`
-   * convergence: the snapshot may still list a row the host already steered,
-   * and the duplicate Steer is a silent no-op.
-   * @param session - the addressed host session.
-   * @param shell - the resident shell (notice outlet).
-   */
-  private async steerQueue(session: SessionFace, shell: SessionInputShell): Promise<void> {
-    const inbox = session.projections.faceOf('inbox').getSnapshot() as InboxState | undefined
-    const queued = inbox?.['next-turn'] ?? []
-    if (queued.length === 0) return
-    for (const item of queued) {
-      const result = await session.updateQueue(item.id, { kind: 'steer' })
-      if (result.ok) continue
-      if (result.error.code === 'session/steer-unavailable' || result.error.code === 'session/queue-item-not-found') return
-      shell.notify('error', this.t('queue.steerFailed'))
-      return
+  /** Steer the original FIFO snapshot once, never carrying a pending request into another turn. */
+  private async steerQueue(binding: SessionBinding, shell: SessionInputShell): Promise<void> {
+    const { session, sessionId } = binding
+    const queued = shell.snapshot.queue
+    if (queued.length === 0 || this.steering.has(binding) || this.sessions().binding(sessionId) !== binding) return
+    const turn = this.openTurn?.(binding)
+    let sent = 0
+    let skipped = 0
+    const stopped = (queuedIds?: readonly MessageId[]): void => {
+      const pending = new Set(queuedIds ?? shell.snapshot.queue.map(row => row.id))
+      const remaining = queued.slice(sent + skipped).filter(row => pending.has(row.id)).length
+      shell.notify('error', this.t('queue.steerStopped', { sent, skipped: queued.length - sent - remaining, remaining }))
+    }
+    this.steering.add(binding)
+    try {
+      for (const item of queued) {
+        if (this.sessions().binding(sessionId) !== binding) return
+        const state = session.getSnapshot()
+        if (turn === undefined || !state.running || state.removed || this.openTurn?.(binding) !== turn) {
+          stopped()
+          return
+        }
+        const result = await session.updateQueue(item.id, { kind: 'steer-in-turn', turn }).catch(() => undefined)
+        if (result?.ok) {
+          sent++
+          continue
+        }
+        if (result?.error.code === 'session/queue-item-not-found') {
+          skipped++
+          continue
+        }
+        if (result?.error.code === 'session/steer-unavailable') {
+          stopped(result.error.details.queuedIds)
+          return
+        }
+        shell.notify('error', this.t('queue.steerUnconfirmed', { sent, skipped, remaining: queued.length - sent - skipped }))
+        return
+      }
+      if (skipped > 0) shell.notify('error', this.t('queue.steerSummary', { sent, skipped, remaining: 0 }))
+    } finally {
+      this.steering.delete(binding)
     }
   }
 

@@ -22,7 +22,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
 import type { WorkspaceNavigationConfig } from '../types.ts'
 import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
-import type { ISessions, SessionForkError } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {
   IWorkspaces, SessionActivity, WorkspaceArchiveError, WorkspaceId, WorkspaceSnapshot,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -171,8 +171,10 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   const rowToast = createSnapshotStore<RowToastState | null>(null)
   let toastSeq = 0
   const notify = (toast: RowToast): void => { rowToast.set({ ...toast, seq: ++toastSeq }) }
+  const shortcutControls = createWorkspaceShortcutControls()
   const uiWorkspace = new UiWorkspaceService(
     ctx, ctx.remote.directoryPicker, workspaces, sessions, viewInstance.actions, notify, config.recentViewLimit,
+    derive(shortcutControls.state, state => state.searchRequest !== 0 && state.searchQuery.trim() !== ''),
   )
   ctx.slots.provideRoot({
     hooks: { workspaces: workspaces.list },
@@ -183,7 +185,6 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     },
   })
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-workspace: dictionaries')
-  const shortcutControls = createWorkspaceShortcutControls()
 
   const searchSessions: WorkspaceBrowserInjected['searchSessions'] = async (query, signal) => {
     const result = await sessions.search(query, signal)
@@ -279,7 +280,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     unarchiveSession,
   })
   installWorkspaceShortcuts(ctx, uiWorkspace, shortcutControls, archiveInjected().archiveSession,
-    (reason) => { notify({ kind: 'shortcutForkFailed', reason }) }, markSession)
+    markSession, notify)
   const archiveConfirmInjected = (): SessionArchiveConfirmInjected => ({
     hooks: { archiveRequest },
     settleSessionArchive: () => { archiveRequest.set(null) },
@@ -290,12 +291,8 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   })
   const forkInjected = (): ForkSessionInjected => ({
     forkSession: (sessionId) => {
-      uiWorkspace.forkSession(sessionId, undefined, { allowMigration: false }).catch((error: unknown) => {
-        if (error instanceof Error && error.name === 'SessionForkError'
-          && (error as SessionForkError).rpcError.code === 'session/migration-required') {
-          notify({ kind: 'forkRequiresOpen', sessionId })
-        }
-      })
+      // Navigation reports failures, including an already-created child.
+      void uiWorkspace.forkSession(sessionId, undefined, { allowMigration: false }).catch(() => undefined)
     },
   })
   const sessionIdInjected = (): SessionIdInjected => ({
@@ -313,7 +310,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   const toastActions = {
     undoArchive: unarchiveSession,
     showArchived: () => { viewInstance.actions.setArchivedFilter('show') },
-    openForkSource: (sessionId: SessionId) => {
+    openForkSession: (sessionId: SessionId) => {
       if (workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId)) {
         notify({ kind: 'archivedNotOpenable' })
         return
@@ -401,6 +398,8 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     unarchiveSession: async (sessionId) => { await uiWorkspace.unarchiveSession(sessionId) },
     createWorkspace: input => workspaces.create(input),
     requestSearch: shortcutControls.search,
+    setSearchQuery: shortcutControls.setSearchQuery,
+    dismissSearch: shortcutControls.dismissSearch,
     requestAddWorkspace: shortcutControls.add,
     closeAddWorkspace: shortcutControls.closeAdd,
     setDirectoryBusy: shortcutControls.directoryBusy,
@@ -422,6 +421,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
         'sidebar.session.row.leading': { kind: 'list', scope: 'root', inline: true },
         'sidebar.session.row.trailing': { kind: 'list', scope: 'root', inline: true },
         'sidebar.session.row.hover': { kind: 'list', scope: 'root' },
+        'sidebar.session.search.meta': { kind: 'list', scope: 'root', inline: true },
         'sidebar.workspace.extra.rows': { kind: 'list', scope: 'root' },
       },
       store: viewStore,

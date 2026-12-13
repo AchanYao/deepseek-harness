@@ -11,6 +11,7 @@ import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-
 import type {
   SessionStatusSnapshot,
 } from '@deepseek-ai/dsh-client-ui-session-status/client'
+import type { PanelInfo } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { TextSearchIndex, type SearchKeys } from '@deepseek-ai/dsh-util-text-search'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
@@ -38,13 +39,34 @@ export type SessionPendingInteractionStatus = 'approval' | 'plan-review' | 'ques
 type SessionStatuses = SessionStatusSnapshot
 
 /**
+ * Share the same selection check between row highlights and shortcut targets.
+ * @param info - shared main-panel selection.
+ * @returns whether another panel replaces the Conversation.
+ */
+export function panelActive(info: PanelInfo): boolean {
+  return info.activePanelId !== null
+}
+
+/**
+ * Resolve the Session that owns the visible Conversation.
+ * @param list - Session list snapshot.
+ * @param covered - whether another main panel replaces the Conversation.
+ * @returns the visible Conversation itself, never its sidebar ancestor.
+ */
+export function visibleMainSession(list: SessionListState, covered: boolean): SessionSummary | undefined {
+  if (covered) return undefined
+  return Object.values(list.byId).find(row => (row.retainedBy.mainView ?? 0) > 0)
+}
+
+/**
  * Resolve the browser row that represents the main view's Session.
  * @param list - sessions list snapshot; `mainView` retention marks the viewed Session.
+ * @param covered - exclude the retained selection from highlighting while another main panel is open.
  * @returns the viewed Session, or, for a subagent or side Session, the first ancestor of neither origin reached
  *   through `list`; a missing parent or a lineage cycle stops at the last such Session reached.
  */
-export function currentRowSessionId(list: SessionListState): SessionId | undefined {
-  let session = Object.values(list.byId).find(row => (row.retainedBy.mainView ?? 0) > 0)
+export function currentRowSessionId(list: SessionListState, covered = false): SessionId | undefined {
+  let session = visibleMainSession(list, covered)
   const seen = new Set<SessionId>()
   while ((session?.origin === 'subagent' || session?.origin === 'side') && session.parentId !== undefined && !seen.has(session.id)) {
     seen.add(session.id)

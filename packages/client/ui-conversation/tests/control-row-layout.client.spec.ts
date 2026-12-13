@@ -33,16 +33,37 @@ function fixture() {
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback))
   const cancelFrame = vi.fn()
   vi.stubGlobal('cancelAnimationFrame', cancelFrame)
-  const dispose = observeControlRow(row)
+  const onCompactChange = vi.fn()
+  const dispose = observeControlRow(row, onCompactChange)
   onTestFinished(dispose)
   const frame = (): void => { for (const callback of frames.splice(0)) callback(0) }
   return {
-    row, tools, label, sizes, observe, disconnect, dispose, frames, cancelFrame, frame,
+    row, tools, label, sizes, observe, disconnect, dispose, frames, cancelFrame, frame, onCompactChange,
     resize: () => { resized() },
   }
 }
 
 describe('composer control row measurement', () => {
+  it('reports only container breakpoint crossings, separately from model text collapse', () => {
+    const { sizes, resize, frame, onCompactChange, row } = fixture()
+    expect(onCompactChange.mock.calls).toEqual([[true]])
+    sizes.row = 576 // 560 usable pixels; the full model now fits.
+    resize()
+    frame()
+    expect(row.hasAttribute('data-model-compact')).toBe(false)
+    sizes.row = 576.25
+    resize()
+    frame()
+    sizes.row = 0 // temporarily hidden
+    resize()
+    frame()
+    expect(onCompactChange.mock.calls).toEqual([[true], [false]])
+    sizes.row = 576
+    resize()
+    frame()
+    expect(onCompactChange.mock.calls).toEqual([[true], [false], [true]])
+  })
+
   it('collapses on expanded demand and remains stable across resize deliveries', () => {
     const { row, sizes, observe, resize, frame } = fixture()
     expect(observe).toHaveBeenCalledTimes(3)

@@ -1,5 +1,6 @@
 - group "New Session":
   - button "Restore default"
   - button "Remove"
+  - button "Record Tab or modified Esc"
   - button "Press a shortcut"
   - text: Already used by “Open reference menu”

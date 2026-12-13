@@ -9,7 +9,7 @@ import type { SessionProjectionSummaryValues } from '@deepseek-ai/dsh-session-pr
 import {
   createSnapshotStore, notifySubscribers, type ObservableSnapshot, type SnapshotStore,
 } from '@deepseek-ai/dsh-client-store'
-import type { RemoteFailure, RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import { RemoteError, type RemoteFailure, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { SessionEventSource } from '../contract/events.ts'
 import type { SessionFace } from '../contract/session.ts'
 import type {
@@ -86,19 +86,48 @@ export class SessionCreateError extends Error {
   }
 }
 
-/** Structured session-fork failure. */
+type ForkOutcome =
+  | { readonly status: 'created'; readonly childId: SessionId; readonly stage: 'start' | 'attach' | 'prepare' | 'rename' }
+  | { readonly status: 'not-created' }
+  | { readonly status: 'unknown' }
+
+function unexpectedForkFailure(cause: unknown): RemoteError<'gateway/internal'> {
+  return new RemoteError('gateway/internal', String(cause), {}, { cause })
+}
+
+function forkOutcome(error: RemoteFailure): ForkOutcome {
+  switch (error.code) {
+    case 'session/fork-start-failed':
+      return { status: 'created', childId: error.details.sessionId, stage: 'start' }
+    case 'session/workspace-attach-failed':
+      return { status: 'created', childId: error.details.sessionId, stage: 'attach' }
+    case 'session/migration-required':
+    case 'session/not-found':
+    case 'session/fork-unavailable':
+    case 'gateway/bad-request':
+      return { status: 'not-created' }
+    default:
+      // A lost reply or unclassified failure cannot rule out publication.
+      return { status: 'unknown' }
+  }
+}
+
+/** A failed fork operation. Only `not-created` permits retrying creation. */
 export class SessionForkError extends Error {
   override readonly name = 'SessionForkError'
 
   /**
    * @param rpcError - Host business or folded transport error.
    * @param sourceSessionId - the session the fork was cut from.
+   * @param outcome - known child and unfinished step, or creation certainty inferred from the Host reply.
    */
   constructor(
     readonly rpcError: RemoteFailure,
     readonly sourceSessionId: SessionId,
+    readonly outcome: ForkOutcome = forkOutcome(rpcError),
   ) {
-    super(`session fork failed: ${rpcError.code}: ${rpcError.message}`)
+    const action = outcome.status === 'created' && outcome.stage === 'rename' ? 'fork child rename' : 'session fork'
+    super(`${action} failed: ${rpcError.code}: ${rpcError.message}`, { cause: rpcError })
   }
 }
 
@@ -494,10 +523,9 @@ export class ClientSessions implements ISessions {
    *   the latest completed-turn prefix), and whether to increment an
    *   inherited durable title, skipping numbers Host-listed titles already use,
    *   before resolving, plus permission to start source migration and the child origin.
-   *   `onCreated` also observes a child published before Workspace attachment failed.
+   *   `onCreated` observes a stored child even after Agent startup or Workspace attachment failed.
    * @returns the child session id.
-   * @throws {SessionForkError} with the source id.
-   * @throws {Error} when a requested child-title rename fails after creation.
+   * @throws {SessionForkError} with the source id and creation outcome.
    */
   async fork(opts: {
     sessionId: SessionId
@@ -515,23 +543,36 @@ export class ClientSessions implements ISessions {
       ...(opts.atSeq === undefined ? {} : { atSeq: SessionSeq(opts.atSeq) }),
       ...(opts.allowMigration === undefined ? {} : { allowMigration: opts.allowMigration }),
       ...(opts.origin === undefined ? {} : { origin: opts.origin }),
-    })
-    if (!result.ok) {
-      // A Workspace attachment failure still published the child, so the caller can open it.
-      if (result.error.code === 'session/workspace-attach-failed') {
-        this.projectList()
-        opts.onCreated?.(result.error.details.sessionId)
+    }).catch((cause: unknown) => ({ ok: false as const, error: unexpectedForkFailure(cause) }))
+    let childId: SessionId
+    let failure: SessionForkError | undefined
+    if (result.ok) {
+      childId = result.value.sessionId
+    } else {
+      failure = new SessionForkError(result.error, opts.sessionId)
+      if (failure.outcome.status === 'unknown') {
+        // Inspect the Host list; neither a title nor list position identifies the child.
+        void this.refresh().catch((error: unknown) => { console.warn('Session list refresh after fork failed:', error) })
       }
-      throw new SessionForkError(result.error, opts.sessionId)
+      if (failure.outcome.status !== 'created') throw failure
+      childId = failure.outcome.childId
     }
-    this.projectList()
-    const childId = result.value.sessionId
-    opts.onCreated?.(childId)
+
+    try {
+      this.projectList()
+      opts.onCreated?.(childId)
+    } catch (cause) {
+      throw new SessionForkError(unexpectedForkFailure(cause), opts.sessionId, { status: 'created', stage: 'prepare', childId })
+    }
+    if (failure !== undefined) throw failure
     if (sourceTitle !== undefined) {
       const list = this.list.getSnapshot()
       const taken = new Set(list.ids.flatMap(id => list.byId[id]?.title ?? []))
       const renamed = await this.manager.rename(childId, increasedForkTitle(sourceTitle, taken))
-      if (!renamed.ok) throw new Error(`fork child rename failed: ${renamed.error.code}: ${renamed.error.message}`)
+        .catch((cause: unknown) => ({ ok: false as const, error: unexpectedForkFailure(cause) }))
+      if (!renamed.ok) {
+        throw new SessionForkError(renamed.error, opts.sessionId, { status: 'created', stage: 'rename', childId })
+      }
     }
     return childId
   }

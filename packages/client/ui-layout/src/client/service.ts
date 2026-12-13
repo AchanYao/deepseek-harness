@@ -17,7 +17,7 @@ export type MainPanelId = Branded<'MainPanelId'>
 
 /** Root-scoped navigation state exposed to panel-aware components. */
 export interface PanelInfo {
-  /** Selected global panel; null displays the current Conversation. */
+  /** Null displays the Conversation. A global panel hides it without releasing the main Session. */
   readonly activePanelId: MainPanelId | null
 }
 

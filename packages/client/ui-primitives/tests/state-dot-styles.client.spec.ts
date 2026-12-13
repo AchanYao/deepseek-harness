@@ -17,17 +17,21 @@ const css = readFileSync(fileURLToPath(new URL('../src/client/StateDot.module.cs
  * @returns the text between that rule's braces.
  */
 function ruleBody(selector: string): string {
-  const start = css.indexOf(`${selector} {`)
-  return css.slice(css.indexOf('{', start) + 1, css.indexOf('}', start))
+  // Match the whole selector list, not the last selector of a shared rule.
+  const rules = css.replace(/\/\*.*?\*\//gsu, '').matchAll(/([^{}]+)\{([^{}]*)\}/gu)
+  for (const [, selectors, body] of rules) {
+    if (selectors!.trim() === selector) return body!
+  }
+  throw new Error(`Missing rule for ${selector}`)
 }
 
 /**
- * Every `@keyframes` body in the stylesheet, nested step blocks included.
- * @returns the text between each `@keyframes` name and its closing brace.
+ * @param rule - at-rule prefix, including the media condition when applicable.
+ * @returns each matching body, nested blocks included.
  */
-function keyframeBodies(): string[] {
+function atRuleBodies(rule: string): string[] {
   const bodies: string[] = []
-  let index = css.indexOf('@keyframes')
+  let index = css.indexOf(rule)
   while (index !== -1) {
     const open = css.indexOf('{', index)
     let depth = 0
@@ -40,7 +44,7 @@ function keyframeBodies(): string[] {
       }
     }
     bodies.push(css.slice(open + 1, cursor))
-    index = css.indexOf('@keyframes', cursor)
+    index = css.indexOf(rule, cursor)
   }
   return bodies
 }
@@ -70,14 +74,14 @@ describe('StateDot.module.css', () => {
   })
 
   it('derives the ring stroke and its inset from the glyph size', () => {
-    expect(ruleBody('.spinnerTrack,\n.spinnerArc'))
-      .toContain('border: var(--dsh-state-dot-stroke) solid currentColor')
-    expect(ruleBody('.spinnerTrack')).toContain('inset: var(--dsh-state-dot-inset)')
+    const ring = ruleBody('.spinnerTrack,\n.spinnerArc')
+    expect(ring).toContain('border: var(--dsh-state-dot-stroke) solid currentColor')
+    expect(ring).toContain('inset: var(--dsh-state-dot-inset)')
     expect(ruleBody('.spinnerTrack')).toContain('opacity: 0.25')
   })
 
-  it('turns the whole glyph once per period on a linear transform', () => {
-    expect(ruleBody('.spinnerRotor')).toContain('animation: dsh-state-dot-rotate 1.5s linear infinite')
+  it('turns only the arc once every two seconds on a linear transform', () => {
+    expect(ruleBody('.spinnerArc')).toContain('animation: dsh-state-dot-rotate 2s linear infinite')
     expect(css).toMatch(/@keyframes dsh-state-dot-rotate \{\s*to \{ transform: rotate\(360deg\); \}/su)
     // The static track never animates, and the glyph's own box carries no
     // animation of its own.
@@ -85,51 +89,34 @@ describe('StateDot.module.css', () => {
     expect(ruleBody('.spinner')).not.toContain('animation:')
   })
 
-  it('breathes the arc by rotating one half ring inside each clip window', () => {
-    const left = ".spinnerClip[data-side='left'] .spinnerArc"
-    const right = ".spinnerClip[data-side='right'] .spinnerArc"
-    expect(ruleBody(left)).toContain('animation: dsh-state-dot-breathe-left 1.5s ease-in-out infinite')
-    expect(ruleBody(right)).toContain('animation: dsh-state-dot-breathe-right 1.5s ease-in-out infinite')
-    // A window shows 135deg of its ring unrotated, so these angles sweep the
-    // two windows from 36deg each to 72.5deg each: 72deg to 145deg together.
-    expect(css).toMatch(/0%, 100% \{ transform: rotate\(99deg\); \}/su)
-    expect(css).toMatch(/50% \{ transform: rotate\(62\.5deg\); \}/su)
-    expect(css).toMatch(/0%, 100% \{ transform: rotate\(-99deg\); \}/su)
-    expect(css).toMatch(/50% \{ transform: rotate\(-62\.5deg\); \}/su)
+  it('keeps a fixed quarter-ring over the static track with no breathing animation', () => {
+    expect(ruleBody('.spinnerArc')).toContain('border-color: currentColor transparent transparent transparent;')
+    expect(atRuleBodies('@keyframes')).toHaveLength(1)
+    expect(ruleBody('.spinnerTrack,\n.spinnerArc')).not.toContain('animation:')
   })
 
   it('animates nothing but transforms, so the compositor advances the loader', () => {
     expect(css).not.toContain('stroke-dasharray')
     expect(css).not.toContain('stroke-dashoffset')
-    const animated = keyframeBodies().flatMap(body => body.match(/[\w-]+(?=\s*:)/gu) ?? [])
+    const animated = atRuleBodies('@keyframes').flatMap(body => body.match(/[\w-]+(?=\s*:)/gu) ?? [])
     expect([...new Set(animated)]).toEqual(['transform'])
-    expect(ruleBody('.spinnerRotor')).toContain('will-change: transform')
-    expect(css).toMatch(/\.spinnerArc \{\s*top: var\([^}]*will-change: transform/su)
+    expect(ruleBody('.spinnerArc')).toContain('will-change: transform')
   })
 
-  it('takes every animation\'s phase from the delay the component writes', () => {
-    for (const selector of [
-      '.spinnerRotor',
-      ".spinnerClip[data-side='left'] .spinnerArc",
-      ".spinnerClip[data-side='right'] .spinnerArc",
-    ]) {
-      expect(ruleBody(selector), selector).toContain('animation-delay: var(--dsh-state-dot-phase, 0ms)')
-    }
+  it('takes the rotation phase from the delay the component writes', () => {
+    expect(ruleBody('.spinnerArc')).toContain('animation-delay: var(--dsh-state-dot-phase, 0ms)')
   })
 
-  it('suspends all three animations while the component aligns a fresh run', () => {
-    const reset = css.indexOf('.spinner[data-state-dot-restart] .spinnerRotor')
-    expect(reset).toBeGreaterThan(css.indexOf('animation: dsh-state-dot-breathe-right'))
-    const rule = css.slice(reset, css.indexOf('}', reset) + 1)
-    expect(rule).toContain('.spinner[data-state-dot-restart] .spinnerRotor,')
-    expect(rule).toMatch(/\.spinner\[data-state-dot-restart\] \.spinnerArc \{\s*animation-name: none;\s*\}/su)
+  it('suspends rotation while the component aligns a fresh run', () => {
+    const reset = '.spinner[data-state-dot-restart] .spinnerArc'
+    expect(css.indexOf(reset)).toBeGreaterThan(css.indexOf('animation: dsh-state-dot-rotate'))
+    expect(ruleBody(reset)).toContain('animation-name: none')
   })
 
   it('keeps the arc painted and open under forced colors', () => {
-    expect(css).toMatch(/\.spinnerArc \{\s*top: var\([^}]*forced-color-adjust: none;[^}]*will-change: transform/su)
-    const forced = css.slice(css.indexOf('@media (forced-colors: active)'), css.indexOf('@keyframes', css.indexOf('@media (forced-colors: active)')))
-    expect(forced).toMatch(/\[data-side='left'\] \.spinnerArc \{\s*border-color: CanvasText transparent transparent CanvasText;/su)
-    expect(forced).toMatch(/\[data-side='right'\] \.spinnerArc \{\s*border-color: CanvasText CanvasText transparent transparent;/su)
+    expect(ruleBody('.spinnerArc')).toContain('forced-color-adjust: none')
+    const [forced] = atRuleBodies('@media (forced-colors: active)')
+    expect(forced).toMatch(/\.spinnerArc \{\s*border-color: CanvasText transparent transparent transparent;/su)
   })
 
   it('leaves placement to a consumer class by keeping the loader\'s own position at zero specificity', () => {
@@ -137,14 +124,10 @@ describe('StateDot.module.css', () => {
     expect(ruleBody('.spinner')).not.toContain('position:')
   })
 
-  it('stops every layer and keeps a static arc for reduced motion', () => {
-    const reduced = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'))
-    expect(reduced).toContain('.spinnerRotor,')
-    expect(reduced).toContain('animation: none')
+  it('stops rotation and keeps the static quarter-ring for reduced motion', () => {
+    const [reduced] = atRuleBodies('@media (prefers-reduced-motion: reduce)')
+    expect(reduced).toMatch(/\.spinnerArc \{\s*animation: none;\s*will-change: auto;\s*\}/su)
     expect(reduced).not.toContain('transform: rotate')
-    // Without a running animation the arcs rest at the reduced-motion angles,
-    // including the two frames in which a cancelled run is suspended.
-    expect(ruleBody(".spinnerClip[data-side='left'] .spinnerArc")).toContain('transform: rotate(81deg)')
-    expect(ruleBody(".spinnerClip[data-side='right'] .spinnerArc")).toContain('transform: rotate(-81deg)')
+    expect(reduced).not.toContain('border-color:')
   })
 })

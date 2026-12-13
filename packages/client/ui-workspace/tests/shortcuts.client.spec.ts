@@ -60,18 +60,18 @@ async function bench(runtime: 'web' | 'desktop' = 'desktop', platform: ShortcutP
     startSession: vi.fn(), forkSession: vi.fn(async () => 'fork-child' as SessionId), archiveSession: vi.fn(async (_sessionId: SessionId) => {}),
   }
   const controls = createWorkspaceShortcutControls()
-  const reportForkFailure = vi.fn()
   const markSession = vi.fn()
+  const notify = vi.fn()
   const fiber = ctx.plugin((scoped) => {
     installWorkspaceShortcuts(scoped, navigation, controls,
-      (id) => { void navigation.archiveSession(id) }, reportForkFailure, markSession)
+      (id) => { void navigation.archiveSession(id) }, markSession, notify)
   })
   await fiber.await()
   const select = (id: string) => { list.set({ ...list.getSnapshot(), byId: {
     [sid('a')]: row('a', id === 'a'), [sid('b')]: row('b', id === 'b'),
   } }) }
-  return { ctx, fiber, registry, commands, navigation, controls, reportForkFailure, list, directory,
-    select, history, loadOlder, panelInfo, status, access, markSession, workspaces }
+  return { ctx, fiber, registry, commands, navigation, controls, list, directory,
+    select, history, loadOlder, panelInfo, status, access, markSession, workspaces, notify }
 }
 
 afterEach(() => { vi.restoreAllMocks() })
@@ -170,6 +170,24 @@ describe('workspace shortcut ownership', () => {
     expect(b.registry.dispatch(key('KeyO'), context, consume).status).toBe('blocked')
   })
 
+  it('explains why Session shortcuts cannot act behind a main panel', async () => {
+    const b = await bench()
+    b.panelInfo.set({ activePanelId: 'plugins' as MainPanelId })
+    const gestures = [key('KeyG', { alt: true }), key('KeyF', { alt: true }), key('KeyA', { shift: true }), key('KeyU', { shift: true })]
+    for (const gesture of gestures) {
+      expect(b.registry.dispatch(gesture, context, vi.fn())).toMatchObject({ status: 'blocked', reason: en['shortcut.closePanel'] })
+    }
+    expect(b.notify).toHaveBeenCalledTimes(gestures.length)
+    expect(b.notify).toHaveBeenCalledWith({ kind: 'shortcutUnavailable', reason: 'shortcut.closePanel' })
+    expect(b.navigation.forkSession).not.toHaveBeenCalled()
+    expect(b.navigation.archiveSession).not.toHaveBeenCalled()
+    expect(b.controls.state.getSnapshot().renameTarget).toBeNull()
+    expect(b.markSession).not.toHaveBeenCalled()
+    b.panelInfo.set({ activePanelId: null })
+    b.registry.dispatch(key('KeyA', { shift: true }), context, vi.fn())
+    expect(b.navigation.archiveSession).toHaveBeenCalledExactlyOnceWith('a')
+  })
+
   it('captures rename and archive targets while the main Session changes', async () => {
     const b = await bench()
     for (const command of ['session.rename', 'session.archive']) {
@@ -205,18 +223,17 @@ describe('workspace shortcut ownership', () => {
 
   it('blocks absent or blank Sessions and permits retry while running after the Host refuses a fork', async () => {
     const b = await bench()
-    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     b.navigation.forkSession.mockRejectedValueOnce(new SessionForkError(
       new RemoteError('session/fork-unavailable', 'no completed turn', { sessionId: sid('a') }), sid('a'),
     ))
     const invoke = () => b.registry.dispatch(key('KeyF', { alt: true }), context, vi.fn())
     expect(invoke().status).toBe('handled')
-    await vi.waitFor(() => { expect(b.reportForkFailure).toHaveBeenCalledExactlyOnceWith('unavailable') })
-    expect(warning).not.toHaveBeenCalled()
+    await expect(b.navigation.forkSession.mock.results[0]!.value).rejects.toMatchObject({ rpcError: { code: 'session/fork-unavailable' } })
+    expect(b.notify).not.toHaveBeenCalled()
     b.navigation.forkSession.mockRejectedValueOnce(new Error('connection closed'))
     expect(invoke().status).toBe('handled')
-    await vi.waitFor(() => { expect(b.reportForkFailure).toHaveBeenNthCalledWith(2, 'failed') })
-    expect(warning).toHaveBeenCalledOnce()
+    await expect(b.navigation.forkSession.mock.results[1]!.value).rejects.toThrow('connection closed')
+    expect(b.notify).not.toHaveBeenCalled()
     b.list.set({ ...b.list.getSnapshot(), byId: { [sid('a')]: { ...row('a', true), running: true } } })
     expect(invoke().status).toBe('handled')
     expect(b.navigation.forkSession).toHaveBeenCalledTimes(3)

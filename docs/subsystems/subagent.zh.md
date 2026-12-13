@@ -471,6 +471,14 @@ startActivation(spec: SubagentActivationSpec & { readonly childId: SessionId }):
 startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation>
 
 /**
+ * Classify an attached Session even during setup, before Agent registration.
+ * @param session - the exact attached Session, for example from `session/event`.
+ * @returns whether its origin or its own descriptor identifies a subagent.
+ * @throws if the runtime or identity projection is unavailable.
+ */
+isSubagentSession(session: Session): boolean
+
+/**
  * Resolve the root shared by an Agent and its other agents in its subagent tree.
  * @param caller - exact live Agent whose subagent ancestry selects the tree.
  * @returns the live root; ordinary Session forks lead independent trees.
@@ -659,7 +667,7 @@ registerProvider(provider: SubagentProvider): () => void
 getProvider(name: string): SubagentProvider | undefined
 ```
 
-Types: [Agent](core.zh.md) · [ContentBlock](llm-streaming.zh.md) · [MessageId](llm-streaming.zh.md) · [ModelSelection](core.zh.md) · [SessionId](core.zh.md)
+Types: [Agent](core.zh.md) · [ContentBlock](llm-streaming.zh.md) · [MessageId](llm-streaming.zh.md) · [ModelSelection](core.zh.md) · [Session](session.zh.md) · [SessionId](core.zh.md)
 
 Source: [`packages/subagent/subagent/src/index.ts`](../../packages/subagent/subagent/src/index.ts)
 

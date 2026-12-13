@@ -1,6 +1,6 @@
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import type { Context } from '@deepseek-ai/cordis'
-import { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -15,6 +15,64 @@ import type { MessageId } from '@deepseek-ai/dsh-llm/types'
 import type { UserTextFacts } from '../index.ts'
 import { NS } from '../locales.ts'
 import css from './QueueDock.module.css'
+
+interface QueueEdit {
+  readonly text: string
+  readonly original: string
+}
+
+type EditAction = (id: MessageId, edit: QueueEdit) => void
+
+function QueueRowEditor({ id, edit, busy, t, onChange, onSave, onCancel }: {
+  id: MessageId
+  edit: QueueEdit
+  busy: MessageId | null
+  t: QueueDockProps['t']
+  onChange: EditAction
+  onSave: EditAction
+  onCancel: EditAction
+}) {
+  const pending = busy === id
+  const change = useCallback((text: string) => { onChange(id, { ...edit, text }) }, [edit, id, onChange])
+  const save = useCallback(() => { onSave(id, edit) }, [edit, id, onSave])
+  const cancel = useCallback(() => { onCancel(id, edit) }, [edit, id, onCancel])
+  return (
+    <>
+      <InlineEditor
+        value={edit.text}
+        pending={pending}
+        label={t('queue.edit')}
+        onChange={change}
+        onSave={save}
+        onCancel={cancel}
+      />
+      <div className={css.actions}>
+        <Tooltip portal label={t('queue.save')} side="bottom" delayMs={500}>
+          <button
+            type="button"
+            className={css.action}
+            aria-label={t('queue.save')}
+            disabled={busy !== null || edit.text.trim() === ''}
+            onClick={save}
+          >
+            <IconCheckOutlineRegular size={14} />
+          </button>
+        </Tooltip>
+        <Tooltip portal label={t('queue.cancelEdit')} side="bottom" delayMs={500}>
+          <button
+            type="button"
+            className={css.action}
+            aria-label={t('queue.cancelEdit')}
+            disabled={pending}
+            onClick={cancel}
+          >
+            <IconCloseOutlineRegular size={14} />
+          </button>
+        </Tooltip>
+      </div>
+    </>
+  )
+}
 
 const EMPTY_QUEUE = [] as const
 const QUEUE_TEXT_FACTS: Readonly<Partial<UserTextFacts>> = {
@@ -107,6 +165,8 @@ export type QueueDockProps = PropsRuntime<'conversation.input.dock'> & QueueDock
  * Queue strip: one item renders directly; multiple items default to a
  * collapsible count header; an empty queue renders nothing. Local queued submissions
  * show sending status and disabled actions until their Host queue rows arrive.
+ * Opening another editor leaves changed rows open. Only a matching save or
+ * explicit cancellation discards a draft that still has a row.
  */
 export function QueueDock({
   useSession, useProjection, updateQueue, notify, loadImage, appendToDraft, renderFactorySlot, t,
@@ -131,26 +191,37 @@ export function QueueDock({
   const rowCount = queue.length + pendingQueue.length
   const running = useSession(s => s.running)
   const queueMutable = useSession(s => s.subagent === null || s.subagent.address.mode === 'continuable')
-  const [editing, setEditing] = useState<{ id: MessageId; text: string; original: string } | null>(null)
+  const [edits, setEdits] = useState<ReadonlyMap<MessageId, QueueEdit>>(() => new Map())
+  const inFlight = useRef(false)
   const [busy, setBusy] = useState<MessageId | null>(null)
   const [collapsed, setCollapsed] = useState(true)
   const listId = useId()
-  const cancelEdit = useCallback((): void => { setEditing(null) }, [])
-  const changeEdit = useCallback((text: string): void => {
-    setEditing(current => current === null ? null : { ...current, text })
+  const changeEdit = useCallback<EditAction>((id, edit) => {
+    setEdits(current => new Map(current).set(id, edit))
+  }, [])
+  const closeEdit = useCallback<EditAction>((id, edit) => {
+    setEdits((current) => {
+      if (current.get(id) !== edit) return current
+      const next = new Map(current)
+      next.delete(id)
+      return next
+    })
   }, [])
 
   useEffect(() => {
     if (rowCount === 0 && !collapsed) setCollapsed(true)
-    // A save in flight decides its own edit.
-    if (editing === null || busy === editing.id || (queueMutable && queue.some(row => row.id === editing.id))) return
-    // The row left the queue unsaved: the agent took it, it was steered, or another
-    // Client removed it. Changed text moves to the composer instead of being dropped.
-    if (queueMutable && editing.text.trim() !== '' && editing.text !== editing.original && !appendToDraft(editing.text)) {
-      notify('error', t('queue.editFailed'))
+    if (edits.size === 0) return
+    // A save in flight decides its own edit. Recover other drafts whose rows
+    // left the queue (claimed, steered or removed by another client).
+    const remaining = new Set(queue.map(row => row.id))
+    for (const [id, edit] of edits) {
+      if (busy === id || (queueMutable && remaining.has(id))) continue
+      if (queueMutable && edit.text.trim() !== '' && edit.text !== edit.original && !appendToDraft(edit.text)) {
+        notify('error', t('queue.editFailed'))
+      }
+      closeEdit(id, edit)
     }
-    setEditing(null)
-  }, [appendToDraft, busy, collapsed, editing, notify, queue, queueMutable, rowCount, t])
+  }, [appendToDraft, busy, closeEdit, collapsed, edits, notify, queue, queueMutable, rowCount, t])
 
   const applyAction = useCallback(async (
     itemId: MessageId,
@@ -158,6 +229,8 @@ export function QueueDock({
     failure: string,
     succeeded?: () => void,
   ): Promise<void> => {
+    if (inFlight.current) return
+    inFlight.current = true
     setBusy(itemId)
     try {
       await updateQueue(itemId, action)
@@ -166,25 +239,24 @@ export function QueueDock({
     } catch {
       notify('error', failure)
     } finally {
-      setBusy(current => current === itemId ? null : current)
+      inFlight.current = false
+      setBusy(null)
     }
   }, [notify, updateQueue])
 
-  const saveEdit = useCallback(async (): Promise<void> => {
-    if (editing === null || editing.text.trim() === '') return
-    await applyAction(
-      editing.id,
-      { kind: 'edit', content: [{ type: 'text', text: editing.text }] },
+  const saveEdit = useCallback<EditAction>((id, edit) => {
+    if (edit.text.trim() === '') return
+    void applyAction(
+      id,
+      { kind: 'edit', content: [{ type: 'text', text: edit.text }] },
       t('queue.editFailed'),
-      cancelEdit,
+      () => { closeEdit(id, edit) },
     )
-  }, [applyAction, cancelEdit, editing, t])
-  // Control clicks discard the reply, so the click handler itself returns nothing.
-  const commitEdit = useCallback((): void => { void saveEdit() }, [saveEdit])
+  }, [applyAction, closeEdit, t])
 
   if (rowCount === 0) return null
 
-  const interactionActive = queueMutable && (editing !== null || busy !== null)
+  const interactionActive = queueMutable && (edits.size > 0 || busy !== null)
   const expanded = !collapsed || interactionActive
   const listVisible = rowCount === 1 || expanded
 
@@ -212,8 +284,10 @@ export function QueueDock({
         )}
         <ul id={listId} className={css.list} hidden={!listVisible}>
           {listVisible && queue.map((row) => {
+            const editing = edits.get(row.id)
             const attachments = queueAttachments(row.content)
             const text = textOf(row.content)
+            const previewText = extractTextContent(row.content)
             // Disabled buttons fire no hover events, so these hints stay native titles.
             const editHint = text === null ? t('queue.edit.unsupported') : undefined
             const steerHint = running ? undefined : t('queue.steer.unavailable')
@@ -221,14 +295,16 @@ export function QueueDock({
               <li key={row.id} className={css.row}>
                 {/* Single-item strip has no count header, so the row itself carries the queue glyph. */}
                 {rowCount === 1 && <span className={css.lead} aria-hidden><IconQueueOutlineRegular /></span>}
-                {editing?.id === row.id
+                {queueMutable && editing !== undefined
                   ? (
-                    <InlineEditor
-                      value={editing.text}
-                      label={t('queue.edit')}
+                    <QueueRowEditor
+                      id={row.id}
+                      edit={editing}
+                      busy={busy}
+                      t={t}
                       onChange={changeEdit}
-                      onSave={commitEdit}
-                      onCancel={cancelEdit}
+                      onSave={saveEdit}
+                      onCancel={closeEdit}
                     />
                   )
                   : (
@@ -253,43 +329,12 @@ export function QueueDock({
                             ))}
                         </span>
                       )}
-                      <span className={css.preview}>{renderFactorySlot('conversation.user.text', {
-                        text: extractTextContent(row.content),
+                      <span className={css.preview} title={previewText || undefined}>{renderFactorySlot('conversation.user.text', {
+                        text: previewText,
                         facts: QUEUE_TEXT_FACTS,
                         interactive: false, ellipsis: true,
                       })}</span>
-                    </>
-                  )}
-                {queueMutable && <div className={css.actions}>
-                  {editing?.id === row.id
-                    ? (
-                      <>
-                        <Tooltip portal label={t('queue.save')} side="bottom" delayMs={500}>
-                          <button
-                            type="button"
-                            className={css.action}
-                            aria-label={t('queue.save')}
-                            disabled={busy !== null || editing.text.trim() === ''}
-                            onClick={() => { void saveEdit() }}
-                          >
-                            <IconCheckOutlineRegular size={14} />
-                          </button>
-                        </Tooltip>
-                        <Tooltip portal label={t('queue.cancelEdit')} side="bottom" delayMs={500}>
-                          <button
-                            type="button"
-                            className={css.action}
-                            aria-label={t('queue.cancelEdit')}
-                            disabled={busy !== null}
-                            onClick={() => { setEditing(null) }}
-                          >
-                            <IconCloseOutlineRegular size={14} />
-                          </button>
-                        </Tooltip>
-                      </>
-                    )
-                    : (
-                      <>
+                      {queueMutable && <div className={css.actions}>
                         <Tooltip portal label={t('queue.edit')} side="bottom" delayMs={500} disabled={text === null}>
                           <button
                             type="button"
@@ -298,7 +343,14 @@ export function QueueDock({
                             title={editHint}
                             disabled={busy !== null || text === null}
                             onClick={() => {
-                              if (text !== null) setEditing({ id: row.id, text, original: text })
+                              if (text === null) return
+                              setEdits((current) => {
+                                const next = new Map(current)
+                                for (const [id, edit] of current) {
+                                  if (edit.text === edit.original) next.delete(id)
+                                }
+                                return next.set(row.id, { text, original: text })
+                              })
                             }}
                           >
                             <IconEditOutlineRegular size={14} />
@@ -339,9 +391,9 @@ export function QueueDock({
                             <IconSendOutlineRegular />
                           </button>
                         </Tooltip>
-                      </>
-                    )}
-                </div>}
+                      </div>}
+                    </>
+                  )}
               </li>
             )
           })}
@@ -369,7 +421,7 @@ export function QueueDock({
                       ))}
                   </span>
                 )}
-                <span className={css.preview}>{renderFactorySlot('conversation.user.text', {
+                <span className={css.preview} title={submission.text || undefined}>{renderFactorySlot('conversation.user.text', {
                   text: submission.text,
                   facts: QUEUE_TEXT_FACTS,
                   interactive: false, ellipsis: true,

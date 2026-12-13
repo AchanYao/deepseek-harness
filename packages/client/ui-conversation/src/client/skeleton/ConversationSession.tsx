@@ -73,7 +73,19 @@ interface Breadcrumb {
   readonly subagent: boolean
 }
 
-function deriveAncestry(list: SessionListState, id: SessionId): readonly Breadcrumb[] {
+function breadcrumbTitle(
+  summary: SessionSummary | undefined, id: SessionId, phase: SessionListState['phase'], t: ConversationSessionHeaderProps['t'],
+): string {
+  for (const title of [summary?.displayTitle, summary?.title]) {
+    const name = title?.trim()
+    if (name && name !== id) return name
+  }
+  const code = id.replace(/^session-/, '').slice(-6)
+  if (phase === 'pending') return t('session.loadingTitle', { code })
+  return t('session.untitled', { code })
+}
+
+function deriveAncestry(list: SessionListState, id: SessionId, t: ConversationSessionHeaderProps['t']): readonly Breadcrumb[] {
   const chain: Breadcrumb[] = []
   const seen = new Set<SessionId>()
   let cursor: SessionId | undefined = id
@@ -81,14 +93,14 @@ function deriveAncestry(list: SessionListState, id: SessionId): readonly Breadcr
     if (seen.has(cursor)) break
     seen.add(cursor)
     const summary: SessionSummary | undefined = list.byId[cursor]
-    if (summary === undefined) break
+    if (summary === undefined && chain.length > 0) break
     chain.unshift({
-      id: summary.id,
-      displayTitle: summary.displayTitle,
-      subagent: summary.origin === 'subagent',
+      id: cursor,
+      displayTitle: breadcrumbTitle(summary, cursor, list.phase, t),
+      subagent: summary?.origin === 'subagent',
     })
     // Subagents and side conversations are not listed in the sidebar; their crumbs lead back to a listed ancestor.
-    if (summary.origin !== 'subagent' && summary.origin !== 'side') break
+    if (summary === undefined || (summary.origin !== 'subagent' && summary.origin !== 'side')) break
     cursor = summary.parentId
   }
   return chain
@@ -99,6 +111,7 @@ function equalBreadcrumbs(left: readonly Breadcrumb[], right: readonly Breadcrum
     && left.every((item, index) => {
       const other = right.at(index)
       return other !== undefined && item.id === other.id && item.displayTitle === other.displayTitle
+        && item.subagent === other.subagent
     })
 }
 
@@ -115,7 +128,7 @@ export function ConversationSessionHeader({
   const tabs = useConversationViews(value => value)
   const selectedId = useStore(s => s.view)
   const active = resolveActiveView(tabs, selectedId)
-  const ancestry = useSessions(s => deriveAncestry(s, sessionId), equalBreadcrumbs)
+  const ancestry = useSessions(s => deriveAncestry(s, sessionId, t), equalBreadcrumbs)
   const unpinned = useEntryPins(ids => ids)
   const hasEntryActions = useEntryActions(registered => registered)
   const showTabs = !hideChrome && tabs.length > 1
@@ -155,78 +168,73 @@ export function ConversationSessionHeader({
     <>
       <div className={css.titleRow}>
         {!hideChrome && (
-          <>
-            <div className={css.titleCluster}>
-              <nav className={css.crumbs} aria-label={t('session.hierarchy')}>
-                {ancestry.map((summary, index) => {
-                  const last = index === ancestry.length - 1
-                  // The current crumb has no navigation, so it is plain text
-                  // rather than a disabled button: on darwin desktop a button
-                  // would subtract itself from the header's drag row (ui-web
-                  // base.css) and leave the title inert for dragging too.
-                  const title = last
-                    ? (
-                      <Tooltip label={summary.displayTitle} side="bottom" delayMs={300} portal onlyWhenClipped>
-                        <span className={clsx(css.crumb, css.crumbCurrent)}>
-                          {summary.displayTitle}
-                        </span>
-                      </Tooltip>
-                    )
-                    : (
-                      <Tooltip label={summary.displayTitle} side="bottom" delayMs={300} portal onlyWhenClipped>
-                        <button
-                          type="button"
-                          className={css.crumb}
-                          onClick={() => { open(summary.id) }}
-                        >
-                          {summary.displayTitle}
-                        </button>
-                      </Tooltip>
-                    )
-                  const lineage = last || summary.subagent
-                  const lineageOwner = {
-                    lineageSessionId: summary.id,
-                    displayTitle: summary.displayTitle,
-                    ...last ? {} : { openTitle: () => { open(summary.id) } },
-                  }
-                  return (
-                    <span key={summary.id} className={css.crumbSeg} {...getTriggerProps({ kind: 'session', value: { sessionId: summary.id, displayTitle: summary.displayTitle } })}>
-                      {index > 0 && <span className={css.crumbSep}>/</span>}
-                      {lineage
-                        ? summary.subagent
-                          ? renderSlot(
-                            'conversation.session.header.lineage',
-                            lineageOwner,
-                            { fallback: title },
-                          )
-                          : (
-                            <>
-                              {title}
-                              {renderSlot(
-                                'conversation.session.header.lineage',
-                                lineageOwner,
-                                { fallback: null },
-                              )}
-                            </>
-                          )
-                        : title}
-                    </span>
+          <div className={css.headerMain}>
+            <nav className={css.titleCluster} aria-label={t('session.hierarchy')}>
+              {ancestry.map((summary, index) => {
+                const last = index === ancestry.length - 1
+                // The current crumb has no navigation, so it is plain text
+                // rather than a disabled button: on darwin desktop a button
+                // would subtract itself from the header's drag row (ui-web
+                // base.css) and leave the title inert for dragging too.
+                const title = last
+                  ? (
+                    <Tooltip label={summary.displayTitle} side="bottom" delayMs={300} portal onlyWhenClipped openOnClick>
+                      <span className={clsx(css.crumb, css.crumbCurrent)}>
+                        {summary.displayTitle}
+                      </span>
+                    </Tooltip>
                   )
-                })}
-                {ancestry.length === 0 && <span className={css.crumbCurrent}>{sessionId}</span>}
-              </nav>
-              <div className={css.headerActions}>
-                {renderSlot('conversation.session.header.actions', {})}
-              </div>
-            </div>
+                  : (
+                    <Tooltip label={summary.displayTitle} side="bottom" delayMs={300} portal onlyWhenClipped>
+                      <button
+                        type="button"
+                        className={css.crumb}
+                        onClick={() => { open(summary.id) }}
+                      >
+                        {summary.displayTitle}
+                      </button>
+                    </Tooltip>
+                  )
+                const lineage = last || summary.subagent
+                const lineageOwner = {
+                  lineageSessionId: summary.id,
+                  displayTitle: summary.displayTitle,
+                  ...last ? {} : { openTitle: () => { open(summary.id) } },
+                }
+                return (
+                  <span key={summary.id} className={css.crumbSeg} {...getTriggerProps({ kind: 'session', value: { sessionId: summary.id, displayTitle: summary.displayTitle } })}>
+                    {index > 0 && <span className={css.crumbSep}>/</span>}
+                    {lineage
+                      ? summary.subagent
+                        ? renderSlot(
+                          'conversation.session.header.lineage',
+                          lineageOwner,
+                          { fallback: title },
+                        )
+                        : (
+                          <>
+                            {title}
+                            {renderSlot(
+                              'conversation.session.header.lineage',
+                              lineageOwner,
+                              { fallback: null },
+                            )}
+                          </>
+                        )
+                      : title}
+                  </span>
+                )
+              })}
+            </nav>
             <div className={css.headerUtilities}>
+              {renderSlot('conversation.session.header.actions', {})}
               {renderSlot('conversation.session.header.utilities', {})}
               {renderFactorySlot('contextMenu.button', {
                 target: { kind: 'sessionHeader', value: { sessionId } },
                 label: t('header.more'), size: 'sm',
               })}
             </div>
-          </>
+          </div>
         )}
         <div className={css.headerCorner} data-conversation-header-corner="">
           {renderSlot('conversation.session.header.corner', {})}

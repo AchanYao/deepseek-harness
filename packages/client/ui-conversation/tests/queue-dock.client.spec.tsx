@@ -625,6 +625,44 @@ describe('QueueDock', () => {
     })
   })
 
+  it('switches clean rows and retains changed drafts while another row saves', async () => {
+    const snap = snapshotWith([row('a', 'first'), row('b', 'second')])
+    const source = liveSession(snap)
+    const save = Promise.withResolvers<undefined>()
+    const updateQueue = vi.fn(() => save.promise)
+    const appendToDraft = vi.fn(() => true)
+    const view = render(
+      <QueueDock {...kitFor(snap, { updateQueue, appendToDraft })} useSession={source.useSession} useProjection={source.useProjection} />,
+    )
+
+    fireEvent.click(view.getByRole('button', { name: '2 条排队消息' }))
+    fireEvent.click(view.getAllByRole('button', { name: '编辑排队消息' })[0]!)
+    fireEvent.click(view.getByRole('button', { name: '编辑排队消息' }))
+    const second = view.getByRole('textbox')
+    expect(second).toHaveProperty('value', 'second')
+    fireEvent.change(second, { target: { value: 'second draft' } })
+    fireEvent.click(view.getByRole('button', { name: '编辑排队消息' }))
+    expect(view.getByDisplayValue('second draft')).toBe(second)
+    const first = view.getByDisplayValue('first')
+    fireEvent.change(first, { target: { value: 'first draft' } })
+    fireEvent.keyDown(first, { key: 'Enter' })
+    expect(first).toHaveProperty('readOnly', true)
+    expect(fireEvent.keyDown(first, { key: 'Enter' })).toBe(false)
+    expect(fireEvent.keyDown(first, { key: 'Escape' })).toBe(false)
+    expect(view.getByDisplayValue('first draft')).toBe(first)
+    expect(updateQueue).toHaveBeenCalledExactlyOnceWith(iid('a'), {
+      kind: 'edit', content: [{ type: 'text', text: 'first draft' }],
+    })
+
+    fireEvent.change(second, { target: { value: 'still writing' } })
+    await act(async () => { save.resolve(undefined) })
+    expect(view.getByRole('textbox')).toBe(second)
+    expect(second).toHaveProperty('value', 'still writing')
+    expect(appendToDraft).not.toHaveBeenCalled()
+    act(() => { source.push(snapshotWith([])) })
+    expect(appendToDraft).toHaveBeenCalledExactlyOnceWith('still writing')
+  })
+
   it('cancels an edit by button or Escape without mutating the queue', () => {
     const snap = snapshotWith([row('i-edit', 'before')])
     const source = liveSession(snap)

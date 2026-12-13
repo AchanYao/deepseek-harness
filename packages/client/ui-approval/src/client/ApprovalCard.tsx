@@ -1,10 +1,22 @@
 /** Shared approval presentation; each caller retains its decision policy and answer channel. */
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { Button, Checkbox, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, Checkbox, ShortcutKeys, StateDot, isBehindModal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { FactoryComponentPropsOf } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from './contract/slots.ts'
 import css from './ApprovalPanel.module.css'
 import { ApprovalWarning } from './ApprovalWarning.tsx'
+
+/** Fixed card commands, including both variants accepted by the composer. */
+export const approvalKeys = {
+  allow: {
+    keys: ['Ctrl/⌘', '+', 'Enter'],
+    bindings: [{ code: 'Enter', modifiers: ['control'] }, { code: 'Enter', modifiers: ['meta'] }],
+  },
+  reject: {
+    keys: ['Ctrl/⌘', '+', 'Shift', '+', 'Enter'],
+    bindings: [{ code: 'Enter', modifiers: ['control', 'shift'] }, { code: 'Enter', modifiers: ['shift', 'meta'] }],
+  },
+} as const
 
 /**
  * Render one decision with caller-owned actions and an optional remember toggle.
@@ -42,17 +54,23 @@ function ApprovalFlow(props: FactoryComponentPropsOf<'conversation.approval.card
     })
   }, [canAnswer])
   const keydown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    const element = event.target as Element
-    if (event.defaultPrevented || !event.currentTarget.contains(document.activeElement)
-      || element.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]') !== null) return
-    if (event.key !== 'Enter' && event.key !== 'Escape') return
-    if (event.key === 'Enter' && element.closest('button, a[href], [role="button"]') !== null) return
-    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    const target = event.target
+    if (event.defaultPrevented || !(target instanceof HTMLElement) || target !== target.ownerDocument.activeElement
+      || target.closest('[data-approval-key]') !== event.currentTarget) return
+    const detailFocused = target.hasAttribute('data-approval-scroll')
+    if (!detailFocused && !target.hasAttribute('data-approval-action')) return
+    const plain = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+    const leave = event.key === 'Escape' && plain && detailFocused
+    if ((!leave && event.key !== 'Enter') || isBehindModal(target)) return
+    // oxlint-disable-next-line typescript/no-deprecated -- IME 229 covers engines without isComposing.
+    const guarded = event.repeat || composing.current || compositionEnded.current || event.nativeEvent.isComposing || event.keyCode === 229
+    if (!detailFocused && plain && !guarded) return
     event.preventDefault()
     event.stopPropagation()
-    // oxlint-disable-next-line typescript/no-deprecated -- IME 229 covers engines without isComposing.
-    if (event.repeat || composing.current || compositionEnded.current || event.nativeEvent.isComposing || event.keyCode === 229) return
-    answer(event.key === 'Enter' ? currentAllow : currentReject)
+    if (guarded) return
+    if (leave) { target.blur(); return }
+    if (event.altKey || event.ctrlKey === event.metaKey) return
+    answer(event.shiftKey ? currentReject : currentAllow)
   }
   const answerReject = useCallback(() => { answer(currentReject) }, [answer, currentReject])
   const answerAllow = useCallback(() => { answer(currentAllow) }, [answer, currentAllow])
@@ -93,11 +111,15 @@ function ApprovalFlow(props: FactoryComponentPropsOf<'conversation.approval.card
             />
           )}
           <div className={css.actions}>
-            <Button variant="outline" className={css.reject} disabled={answered} onClick={answerReject}>
+            <Button variant="outline" className={css.reject} disabled={answered} onClick={answerReject}
+              data-approval-action="" aria-keyshortcuts="Control+Shift+Enter Meta+Shift+Enter">
               {t('reject')}
+              <span aria-hidden="true"><ShortcutKeys className={css.keys} keys={approvalKeys.reject.keys} /></span>
             </Button>
-            <Button variant="primary" disabled={answered} onClick={answerAllow}>
+            <Button variant="primary" disabled={answered} onClick={answerAllow}
+              data-approval-action="" aria-keyshortcuts="Control+Enter Meta+Enter">
               {allowLabel ?? t(remember === undefined ? 'allowOnce' : 'allow')}
+              <span aria-hidden="true"><ShortcutKeys className={css.keys} keys={approvalKeys.allow.keys} /></span>
             </Button>
           </div>
         </div>

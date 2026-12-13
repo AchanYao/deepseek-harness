@@ -133,6 +133,37 @@ async function expectFailure(operation: Promise<unknown>, code: string): Promise
 }
 
 describe('Session queue commands', () => {
+  it('guards the turn before classifying missing rows and never wakes a cold or cancelled turn', async () => {
+    const { ctx, controller, agent, inbox, steer, resolveAgent } = await commandHarness()
+    try {
+      const queued = createUserMessage({ content: [{ type: 'text', text: 'pending' }], source: { kind: 'user' } })
+      inbox.append('next-turn', queued)
+      const request = { sessionId: agent.id, itemId: queued.id, action: { kind: 'steer-in-turn', turn: 1 } } as const
+      await expectFailure(controller.updateQueue({ ...request, sessionId: brandString<SessionId>('cold') }), 'session/steer-unavailable')
+      expect(resolveAgent).not.toHaveBeenCalled()
+      agent.session.append('turn/start', { turn: 1 })
+      Object.assign(agent, { canSteer: false })
+      await expectFailure(controller.updateQueue(request), 'session/steer-unavailable')
+      Object.assign(agent, { canSteer: true })
+      const removed = { ...request, itemId: brandString<MessageId>('removed') }
+      await expectFailure(controller.updateQueue(removed), 'session/queue-item-not-found')
+      agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+      await expectFailure(controller.updateQueue(request), 'session/steer-unavailable')
+      agent.session.append('turn/start', { turn: 2 })
+      await expect(controller.updateQueue(removed)).rejects.toMatchObject({
+        code: 'session/steer-unavailable', details: { queuedIds: [queued.id] },
+      })
+      await expectFailure(controller.updateQueue(request), 'session/steer-unavailable')
+      expect(inbox.nextTurn).toEqual([queued])
+      expect(steer).not.toHaveBeenCalled()
+      const current = { ...request, action: { kind: 'steer-in-turn', turn: 2 } } as const
+      await expect(controller.updateQueue(current)).resolves.toEqual({ accepted: true })
+      await expectFailure(controller.updateQueue(current), 'session/queue-item-not-found')
+      expect(steer).toHaveBeenCalledTimes(1)
+      expect(inbox.nextStep).toEqual([queued])
+    } finally { await ctx.fiber.dispose() }
+  })
+
   it('edits a blockquote into ordinary text without changing prompt correlation', async () => {
     const { ctx, controller, agent, inbox } = await commandHarness()
     try {
@@ -251,6 +282,8 @@ describe('Session queue commands', () => {
     })), 'session/not-found')
     expect(controller.cancel({ sessionId: agent.id })).toEqual({ accepted: true })
     expect(cancel).toHaveBeenCalledWith({ kind: 'user' }, { keepInbox: true })
+    expect(controller.cancel({ sessionId: agent.id, keepInbox: false })).toEqual({ accepted: true })
+    expect(cancel).toHaveBeenLastCalledWith({ kind: 'user' }, { keepInbox: false })
     await ctx.fiber.dispose()
   })
 

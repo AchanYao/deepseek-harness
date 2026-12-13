@@ -40,7 +40,7 @@ import type { Scoped } from '@deepseek-ai/dsh-scope'
 import { assertObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import type { ContentBlock, MessageId, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time'
 import { Remote, RemoteError, TypertRemoteService, principalOf, type Principal } from '@deepseek-ai/dsh-typert-protocol'
 import {
@@ -296,6 +296,16 @@ export class SubagentRuntime extends TypertRemoteService {
       this.assertProviderCurrent(provider)
       return start(request)
     })
+  }
+
+  /**
+   * Classify an attached Session even during setup, before Agent registration.
+   * @param session - the exact attached Session, for example from `session/event`.
+   * @returns whether its origin or its own descriptor identifies a subagent.
+   * @throws if the runtime or identity projection is unavailable.
+   */
+  isSubagentSession(session: Session): boolean {
+    return this.requireManager().isSubagentSession(session)
   }
 
   /**

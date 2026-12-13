@@ -96,14 +96,17 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
   }))
   runtime.remote.provideNamespaces({ desktopFiles: { open }, session: { events } })
   const openSession = vi.fn<(id: SessionId) => void>()
+  const forkSession = vi.fn<typeof runtime.ctx.uiWorkspace.forkSession>((sessionId, onCreated, options) =>
+    runtime.sessions.fork({
+      sessionId, ...options, increaseTitle: true, onCreated: childId => onCreated?.(childId),
+    }))
   runtime.ctx.provide('uiWorkspace', {
     openWorkspace: vi.fn(async (_workspaceId: WorkspaceId, beforeOpen: (id: SessionId) => void) => {
       beforeOpen(ROOT)
       openSession(ROOT)
     }),
     openSession,
-    forkSession: (sessionId: SessionId, onCreated: (childId: SessionId) => void, options: { atSeq: number }) =>
-      runtime.sessions.fork({ sessionId, atSeq: options.atSeq, increaseTitle: true, onCreated }),
+    forkSession,
   } as never)
   const session = sessionFakeFor()
   await runtime.sessions.add({
@@ -158,7 +161,7 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
       return preference as LinkOpeningRowInjected
     },
     events, runtime, chat, chatSettings, browserAvailable,
-    layout, open, sidebarRight, sidebarRightTabs, session, chatViewApi, chatFlowApi, rootReference, openSession,
+    layout, open, sidebarRight, sidebarRightTabs, session, chatViewApi, chatFlowApi, rootReference, openSession, forkSession,
   }
 }
 
@@ -280,21 +283,25 @@ describe('Chat inject API', () => {
     void injected.loadThrough(SessionSeq(42))
     expect(b.session.loadThrough).toHaveBeenCalledWith(42)
 
+    const child = 'fork-child' as SessionId
+    const fork = vi.spyOn(b.runtime.sessions, 'fork').mockResolvedValueOnce(child)
     injected.forkAt(17)
+    expect(b.forkSession).toHaveBeenCalledExactlyOnceWith(ROOT, undefined, { atSeq: 17 })
     await vi.waitFor(() => {
-      expect(b.openSession).toHaveBeenCalledWith(ROOT)
+      expect(b.openSession).toHaveBeenCalledExactlyOnceWith(child)
     })
-    expect(b.runtime.sessions.calls).toContainEqual({
-      method: 'fork', args: [{ sessionId: ROOT, atSeq: 17, increaseTitle: true, onCreated: expect.any(Function) as (childId: SessionId) => void }],
+    expect(fork).toHaveBeenCalledExactlyOnceWith({
+      sessionId: ROOT, atSeq: 17, increaseTitle: true, onCreated: expect.any(Function) as (childId: SessionId) => void,
     })
 
-    const fork = vi.spyOn(b.runtime.sessions, 'fork').mockRejectedValueOnce(new Error('fork failed'))
+    fork.mockRejectedValueOnce(new Error('fork failed'))
     injected.forkAt(18)
-    await vi.waitFor(() => {
-      expect(fork).toHaveBeenCalledWith({
-        sessionId: ROOT, atSeq: 18, increaseTitle: true, onCreated: expect.any(Function) as (childId: SessionId) => void,
-      })
+    expect(b.forkSession).toHaveBeenLastCalledWith(ROOT, undefined, { atSeq: 18 })
+    expect(fork).toHaveBeenLastCalledWith({
+      sessionId: ROOT, atSeq: 18, increaseTitle: true, onCreated: expect.any(Function) as (childId: SessionId) => void,
     })
+    await expect(fork.mock.results[1]!.value).rejects.toThrow('fork failed')
+    expect(b.openSession).toHaveBeenCalledExactlyOnceWith(child)
     await b.runtime.dispose()
   })
 

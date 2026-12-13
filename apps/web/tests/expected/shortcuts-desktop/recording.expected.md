@@ -1,4 +1,6 @@
 - group "New Session":
   - button "Restore default"
   - button "Remove"
+  - button "Record Tab or modified Esc"
   - button "Press a shortcut"
+  - text: Release the keys to save. Tab moves between actions; Esc cancels.

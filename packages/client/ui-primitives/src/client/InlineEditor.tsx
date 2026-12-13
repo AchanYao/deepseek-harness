@@ -11,15 +11,17 @@ import css from './InlineEditor.module.css'
  * and Escape cancels.
  * @param props.value - current draft text.
  * @param props.label - localized accessible name.
+ * @param props.pending - while true the draft is read-only and Enter and Escape are consumed without acting.
  * @param props.onChange - receives the edited text.
  * @param props.onSave - called for a plain Enter.
  * @param props.onCancel - called for Escape.
  * @param props.className - extra class for the editor's placement.
  * @returns the textarea.
  */
-export function InlineEditor({ value, label, onChange, onSave, onCancel, className }: {
+export function InlineEditor({ value, label, pending = false, onChange, onSave, onCancel, className }: {
   value: string
   label: string
+  pending?: boolean
   onChange: (value: string) => void
   onSave: () => void
   onCancel: () => void
@@ -43,6 +45,11 @@ export function InlineEditor({ value, label, onChange, onSave, onCancel, classNa
   }, [value])
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (pending && (event.key === 'Enter' || event.key === 'Escape')) {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
     if (event.key === 'Escape') {
       onCancel()
       return
@@ -62,7 +69,8 @@ export function InlineEditor({ value, label, onChange, onSave, onCancel, classNa
       className={clsx(css.editor, className)}
       aria-label={label}
       value={value}
-      onChange={(event) => { onChange(event.currentTarget.value) }}
+      readOnly={pending}
+      onChange={(event) => { if (!pending) onChange(event.currentTarget.value) }}
       onKeyDown={onKeyDown}
     />
   )

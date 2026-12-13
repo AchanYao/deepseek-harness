@@ -230,6 +230,7 @@ export class SessionCommandController {
    * `side` child records the source Session as its `parentSession`.
    * @param request - source Session, optional exact event boundary, and optional child origin.
    * @returns the new Session identity.
+   * @throws A start or Workspace attachment failure includes the recoverable child id.
    */
   async fork(request: SessionForkRequest): Promise<SessionForkValue> {
     let atSeq: ReturnType<typeof SessionSeq> | undefined
@@ -323,6 +324,24 @@ export class SessionCommandController {
         this.agents.trackAgentHandle(forked as Parameters<ApiSessionAgentController['trackAgentHandle']>[0])
       }
     } catch (error) {
+      // Persistence can commit the child before Agent initialization publishes it.
+      let created: boolean
+      try {
+        created = this.ctx.sessions.get(childId) !== undefined || await this.ctx.get('sessionPersistence')?.stat(childId) !== undefined
+      } catch (verificationError) {
+        throw new RemoteError(
+          'gateway/internal',
+          `failed to fork session "${request.sessionId}": ${String(error)}; child lookup failed: ${String(verificationError)}`,
+          {},
+        )
+      }
+      if (created) {
+        throw new RemoteError(
+          'session/fork-start-failed',
+          `session "${childId}" was forked but could not start: ${String(error)}`,
+          { sessionId: childId },
+        )
+      }
       throw new RemoteError(
         'gateway/internal',
         `failed to fork session "${request.sessionId}": ${String(error)}`,
@@ -474,7 +493,7 @@ export class SessionCommandController {
   }
 
   /**
-   * Mutate one pending Inbox occurrence, restoring an ordinary cold Agent when needed.
+   * Mutate one pending Inbox occurrence. Only turn-bound steering forbids cold restoration for ordinary Agents.
    * @param request - Session, queue item, and requested mutation.
    * @returns acknowledgement that the queue mutation was applied.
    */
@@ -498,6 +517,9 @@ export class SessionCommandController {
     }
     let agent = this.ctx.agents.get(request.sessionId)
     if (agent === undefined) {
+      if (request.action.kind === 'steer-in-turn') {
+        throw new RemoteError('session/steer-unavailable', 'no live turn to steer', { itemId: request.itemId })
+      }
       const found = await this.agents.resolveAgent(request.sessionId)
       if ('error' in found) {
         if (found.error.code !== 'session/not-found') throw found.error
@@ -515,8 +537,19 @@ export class SessionCommandController {
         throw apiSessionSubagentOwnershipError(request.sessionId)
       }
     }
+    const turnBound = request.action.kind === 'steer-in-turn'
+    if (turnBound) {
+      // A missing row permits the next request only while this same turn is steerable.
+      const boundary = this.ctx.agents.turnBoundaryOf(agent.session)
+      if (agent.status !== 'running' || !agent.canSteer
+        || boundary.openTurnStartSeq === null || boundary.lastTurn !== request.action.turn) {
+        throw new RemoteError('session/steer-unavailable', 'turn no longer accepts steering', {
+          itemId: request.itemId, queuedIds: agent.inbox.nextTurn.map(message => message.id),
+        })
+      }
+    }
     const nextTurn = agent.inbox.nextTurn.find(message => message.id === request.itemId)
-    const nextStep = agent.inbox.nextStep.find(message => message.id === request.itemId)
+    const nextStep = turnBound ? undefined : agent.inbox.nextStep.find(message => message.id === request.itemId)
     const located = nextTurn === undefined
       ? nextStep === undefined ? undefined : { target: 'next-step' as const, message: nextStep }
       : { target: 'next-turn' as const, message: nextTurn }
@@ -543,6 +576,7 @@ export class SessionCommandController {
         break
       }
       case 'steer':
+      case 'steer-in-turn':
         agent.inbox.remove(request.itemId)
         agent.steer(message)
         break
@@ -554,7 +588,7 @@ export class SessionCommandController {
   }
 
   /**
-   * Cancel one live ordinary Agent while retaining pending inbox work.
+   * Interrupt one ordinary Agent, preserving its inbox unless a full stop was requested.
    * @param request - Session whose active Agent turn is cancelled.
    * @returns acknowledgement that cancellation was requested.
    */
@@ -570,7 +604,7 @@ export class SessionCommandController {
     if (hasApiSessionSubagentOwner(agent.session)) {
       throw apiSessionSubagentOwnershipError(request.sessionId)
     }
-    agent.cancel({ kind: 'user' }, { keepInbox: true })
+    agent.cancel({ kind: 'user' }, { keepInbox: request.keepInbox !== false })
     return { accepted: true }
   }
 

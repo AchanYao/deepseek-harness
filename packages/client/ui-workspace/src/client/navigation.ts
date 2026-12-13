@@ -6,6 +6,7 @@ import type { ClientRemote, DirectoryListing, RemoteFailure } from '@deepseek-ai
 import type {
   ISessions,
   SessionCreateError,
+  SessionForkError,
   SessionBinding,
   SessionReference,
   SessionTarget,
@@ -27,6 +28,24 @@ import { pinOrderAccounts, pinOrderSource } from './pin-order.ts'
 import { RecentSessionViews } from './recent-views.ts'
 import type { WorkspaceViewStoreActions } from './stores.ts'
 
+/** Only an implicit cut requires a completed turn. Explicit cuts can instead refer to a missing event. */
+function forkNotice(error: unknown, sessionId: SessionId, atSeq?: number): RowToast {
+  // Client plugin bundles do not share error-class identity.
+  if (error instanceof Error && error.name === 'SessionForkError') {
+    const { outcome, rpcError } = error as SessionForkError
+    if (outcome.status === 'created') {
+      return { kind: 'forkIncomplete', sessionId: outcome.childId, stage: outcome.stage }
+    }
+    if (rpcError.code === 'session/migration-required') return { kind: 'forkRequiresOpen', sessionId }
+    if (rpcError.code === 'session/fork-unavailable' && atSeq === undefined) {
+      return { kind: 'shortcutForkFailed', reason: 'unavailable' }
+    }
+    if (outcome.status === 'not-created') return { kind: 'shortcutForkFailed', reason: 'failed' }
+  }
+  console.warn('session fork rejected:', error)
+  return { kind: 'shortcutForkFailed', reason: 'unknown' }
+}
+
 interface MainSelection {
   readonly sessionId?: SessionId
   readonly subagentAddress?: SubagentAddress
@@ -40,6 +59,8 @@ export interface StartSessionOptions extends DraftInitializationOptions {
 
 /** Workspace archive and directory operations consumed by Client UI domains. */
 export interface UiWorkspace {
+  /** True while a non-blank query replaces the sidebar list with results. Does not expose search text. */
+  readonly sidebarSearching: ObservableSnapshot<boolean>
   /**
    * Select a Session and show its Conversation as one UI navigation action.
    * @param target - known Session identity or durable direct-parent subagent address to display.
@@ -66,6 +87,7 @@ export interface UiWorkspace {
    * @param onCreated - observer before the optional child-title update.
    * @param options - optional migration permission (omission keeps the Host default) and inclusive event cut.
    * @returns the child SessionId after creation and inherited-title increment.
+   * @throws SessionForkError after showing a notice. Open an existing child instead of forking again.
    */
   forkSession(
     sessionId: SessionId,
@@ -195,6 +217,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
    * @param notify - show one notice through the Workspace notice channel.
    * @param recentViewLimit - Host-synced count of recently viewed Sessions needing no attention kept
    * besides the main-view Session; absent until a value arrives, and followed while it changes.
+   * @param sidebarSearching - whether the Workspace browser is filtering Sessions.
    */
   constructor(
     ctx: Context,
@@ -204,6 +227,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     private readonly view: Pick<WorkspaceViewStoreActions, 'pinSessionOrder' | 'placeForkOrder'>,
     private readonly notify: (toast: RowToast) => void,
     recentViewLimit: ObservableSnapshot<number | undefined>,
+    readonly sidebarSearching: ObservableSnapshot<boolean>,
   ) {
     super(ctx, 'uiWorkspace')
     this.recentViews = new RecentSessionViews(sessions, workspaces, ctx.uiSession.sessionStatus, recentViewLimit)
@@ -342,16 +366,21 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     onCreated?: (childId: SessionId) => void,
     options?: Pick<Parameters<ISessions['fork']>[0], 'allowMigration' | 'atSeq'>,
   ): Promise<SessionId> {
-    return this.sessions.fork({
-      sessionId,
-      increaseTitle: true,
-      onCreated: (childId) => {
-        onCreated?.(childId)
-        this.placeFork(childId, sessionId)
-      },
-      ...options?.allowMigration === undefined ? {} : { allowMigration: options.allowMigration },
-      ...options?.atSeq === undefined ? {} : { atSeq: options.atSeq },
-    })
+    try {
+      return await this.sessions.fork({
+        sessionId,
+        increaseTitle: true,
+        onCreated: (childId) => {
+          onCreated?.(childId)
+          this.placeFork(childId, sessionId)
+        },
+        ...options?.allowMigration === undefined ? {} : { allowMigration: options.allowMigration },
+        ...options?.atSeq === undefined ? {} : { atSeq: options.atSeq },
+      })
+    } catch (error) {
+      if (!this.lifetime.signal.aborted) this.notify(forkNotice(error, sessionId, options?.atSeq))
+      throw error
+    }
   }
 
   /**

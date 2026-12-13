@@ -9,7 +9,7 @@
  * process-local activation arrives through the injected activation hook.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import type { GoalActivation, GoalSnapshot } from '@deepseek-ai/dsh-goal/client'
 import {
   IconCheckOutlineRegular, IconCloseOutlineRegular, IconEditOutlineRegular, IconGoalOutlineRegular,
@@ -40,22 +40,17 @@ function activeLabel(activation: GoalActivation | undefined, t: TranslateNS<'goa
   return t(PHASE_LABELS.active)
 }
 
-export function GoalBar({ goal, activation, onEdit, onPause, onResume, onClear, t }: GoalBarProps & PropsLocale<'goal'>) {
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
+/** A replacement goal never inherits a draft, pending action or late result from its predecessor. */
+export function GoalBar(props: GoalBarProps & PropsLocale<'goal'>) {
+  return <GoalStrip key={props.goal?.id} {...props} />
+}
+
+function GoalStrip({ goal, activation, onEdit, onPause, onResume, onClear, t }: GoalBarProps & PropsLocale<'goal'>) {
+  const [draft, setDraft] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
-  const [clearedGoalId, setClearedGoalId] = useState<GoalSnapshot['id'] | null>(null)
+  const [cleared, setCleared] = useState(false)
   const pendingRef = useRef(false)
-
-  // A new goal identity (cleared/completed/replaced externally) invalidates the local edit
-  // state: without the reset a surviving draft's Enter would write over the NEW goal.
-  const goalId = goal?.id
-  useEffect(() => {
-    setEditing(false)
-    setActionError(null)
-    setClearedGoalId(null)
-  }, [goalId])
 
   // React state disables the controls on the next render; the ref closes the
   // same-render window so rapid clicks cannot submit the same CAS twice.
@@ -72,29 +67,30 @@ export function GoalBar({ goal, activation, onEdit, onPause, onResume, onClear, 
   }, [])
 
   const handleEdit = useCallback(async () => {
+    if (draft === null) return
     const trimmed = draft.trim()
     if (trimmed === '') return
     const result = await runAction(() => onEdit(trimmed))
-    if (result?.ok) setEditing(false)
+    if (result?.ok) setDraft(current => current === draft ? null : current)
   }, [draft, onEdit, runAction])
 
-  const handleClear = useCallback(async (clearedId: GoalSnapshot['id']) => {
+  const handleClear = useCallback(async () => {
     const result = await runAction(onClear)
-    if (result?.ok) setClearedGoalId(clearedId)
+    if (result?.ok) setCleared(true)
   }, [onClear, runAction])
 
   const saveEdit = useCallback((): void => { void handleEdit() }, [handleEdit])
-  const cancelEdit = useCallback((): void => { setEditing(false) }, [])
+  const cancelEdit = useCallback((): void => { setDraft(null) }, [])
 
-  // Loading, absent, and complete goals have no strip at all.
-  if (goal === undefined || goal === null || goal.phase === 'complete' || goal.id === clearedGoalId) return null
+  if (goal === undefined || goal === null || goal.phase === 'complete' || cleared) return null
 
-  if (editing) {
+  if (draft !== null) {
     return (
       <div className={css.dock} data-goal-bar>
         <div className={`${css.bar} ${css.editBar}`}>
           <InlineEditor
             value={draft}
+            pending={pending}
             label={t('objective.aria')}
             onChange={setDraft}
             onSave={saveEdit}
@@ -106,7 +102,7 @@ export function GoalBar({ goal, activation, onEdit, onPause, onResume, onClear, 
               <button
                 type="button"
                 className={css.iconBtn}
-                onClick={() => { void handleEdit() }}
+                onClick={saveEdit}
                 disabled={pending || draft.trim() === ''}
                 aria-label={t('action.save')}
               >
@@ -117,7 +113,7 @@ export function GoalBar({ goal, activation, onEdit, onPause, onResume, onClear, 
               <button
                 type="button"
                 className={css.iconBtn}
-                onClick={() => { setEditing(false) }}
+                onClick={cancelEdit}
                 disabled={pending}
                 aria-label={t('action.cancel')}
               >
@@ -147,14 +143,14 @@ export function GoalBar({ goal, activation, onEdit, onPause, onResume, onClear, 
               type="button"
               className={css.iconBtn}
               disabled={pending}
-              onClick={() => { setDraft(goal.objective); setEditing(true) }}
+              onClick={() => { setDraft(goal.objective) }}
               aria-label={t('action.edit')}
             >
               <IconEditOutlineRegular size={14} />
             </button>
           </Tooltip>
           <Tooltip portal label={t('action.clear')} side="bottom" delayMs={500}>
-            <button type="button" className={css.iconBtn} disabled={pending} onClick={() => { void handleClear(goal.id) }} aria-label={t('action.clear')}>
+            <button type="button" className={css.iconBtn} disabled={pending} onClick={() => { void handleClear() }} aria-label={t('action.clear')}>
               <IconTrashOutlineRegular size={14} />
             </button>
           </Tooltip>

@@ -2145,12 +2145,12 @@ describe('PluginManagerPage', () => {
     // Before the first chunk there is no location to name, and a running install claims no output yet.
     set({ install: { ...IDLE_INSTALL, open: true, spec: 'dsh-x', phase: 'running', subject, detailsOpen: true } })
     expect(screen.queryByText(en.installDetailsNoOutput)).toBeNull()
-    // Cancel and the back control each ask the Host to stop the run; the close control asks too, and closes once the Host confirms.
+    // Only explicit cancellation controls request a stop.
     fireEvent.click(screen.getByRole('button', { name: en.installCancel }))
     fireEvent.click(screen.getByRole('button', { name: en.installCancelAndEdit }))
     expect(actions.cancelInstall).toHaveBeenCalledTimes(2)
     expect(screen.queryByRole('button', { name: en.close })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: en.installCloseCancels }))
+    fireEvent.click(screen.getByRole('button', { name: en.installHide }))
     expect(actions.closeInstall).toHaveBeenCalledOnce()
   })
 
@@ -2160,7 +2160,7 @@ describe('PluginManagerPage', () => {
     expect(screen.getByRole('status').textContent).toBe(en.installStarting)
     expect(screen.getByRole('button', { name: en.installCancel })).toHaveProperty('disabled', false)
     expect(screen.getByRole('button', { name: en.installCancelAndEdit })).toHaveProperty('disabled', false)
-    fireEvent.click(screen.getByRole('button', { name: en.installCloseCancels }))
+    fireEvent.click(screen.getByRole('button', { name: en.installHide }))
     expect(actions.closeInstall).toHaveBeenCalledOnce()
     set({ install: { ...IDLE_INSTALL, open: true, spec: 'slow', phase: 'running', subject } })
     fireEvent.click(screen.getByRole('button', { name: en.installCancel }))
@@ -2175,12 +2175,12 @@ describe('PluginManagerPage', () => {
     })
     expect(screen.getByRole('status').textContent).toBe(en.installCancelling)
     expect(screen.getByRole('button', { name: en.installCancelling })).toHaveProperty('disabled', true)
-    expect(screen.getByRole('button', { name: en.close })).toHaveProperty('disabled', false)
+    expect(screen.getByRole('button', { name: en.installHide })).toHaveProperty('disabled', false)
     expect(within(document.querySelector('[data-terminal]') as HTMLElement).getByText(en.installCancelledShort)).toBeTruthy()
     set({ install: { ...IDLE_INSTALL, open: true, spec: 'slow', phase: 'applying', subject } })
     expect(screen.getByRole('status').textContent).toBe(en.installApplying)
     expect(screen.getByRole('button', { name: en.installCancel })).toHaveProperty('disabled', true)
-    expect(screen.getByRole('button', { name: en.close })).toHaveProperty('disabled', false)
+    expect(screen.getByRole('button', { name: en.installHide })).toHaveProperty('disabled', false)
     // A stop the Host could not confirm says so over the running screen.
     set({ install: { ...IDLE_INSTALL, open: true, spec: 'slow', phase: 'running', subject, failure: { reason: 'offline', uncertainty: 'cancellation' } } })
     expect(screen.getByRole('alert').textContent).toContain('offline')
@@ -2856,7 +2856,7 @@ describe('PluginManagerPage', () => {
     expect(screen.getByRole('status').textContent).toBe(en.installUnconfirmedTitle)
     fireEvent.click(screen.getByRole('button', { name: en.installCancel }))
     expect(actions.cancelInstall).toHaveBeenCalledOnce()
-    fireEvent.click(screen.getByRole('button', { name: en.installCloseCancels }))
+    fireEvent.click(screen.getByRole('button', { name: en.installHide }))
     expect(actions.closeInstall).toHaveBeenCalledOnce()
   })
 })

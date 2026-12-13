@@ -515,6 +515,13 @@ export class SubagentManager {
     return cwd
   }
 
+  /** Fork-inherited descriptors do not delegate an ordinary Session. */
+  isSubagentSession(session: Session): boolean {
+    if (session.header.origin === 'subagent') return true
+    const identity = this.host.identityOf(session)
+    return identity != null && session.isOwnSeq(identity.seq)
+  }
+
   /**
    * Resolve the live subagent tree root from runtime ownership, independent of creator residency.
    * @param caller - exact live Agent selecting the subagent tree.
@@ -525,8 +532,7 @@ export class SubagentManager {
     if (this.ctx.agents.get(caller.id) !== caller) {
       throw new SubagentError('subagent tree access requires the exact live caller', 'UNAUTHORIZED')
     }
-    const identity = this.host.identityOf(caller.session)
-    const delegated = caller.session.header.origin === 'subagent' || identity != null && caller.session.isOwnSeq(identity.seq)
+    const delegated = this.isSubagentSession(caller.session)
     const activation = this.resident.get(caller.id)
     if (activation !== undefined && activationAgent(activation) === caller
       && this.ctx.agents.get(activation.root.id) === activation.root) return activation.root

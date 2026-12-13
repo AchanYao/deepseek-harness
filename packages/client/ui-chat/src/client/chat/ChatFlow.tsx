@@ -1,6 +1,6 @@
 /** Ordered Chat rows, local echoes, and running status share the flow slot's parent. */
 import { memo, type ReactElement } from 'react'
-import type { PendingSubmission, SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { RenderEntry } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type { ChatConversationViewNode, ChatNode } from '../contract/chat-nodes.ts'
@@ -15,11 +15,6 @@ import { RunningStatus } from './RunningStatus.tsx'
 import { turnTriggerDetails } from './turn-trigger.ts'
 import viewCss from './ChatView.module.css'
 import noticeCss from './EventNoticeView.module.css'
-
-const useFallbackFlowSessions = <T,>(selector: (state: SessionListState) => T): T | undefined => {
-  void selector
-  return undefined
-}
 
 function turnOfNode(node: ChatConversationViewNode | undefined): number | undefined {
   const location = node?.location
@@ -58,7 +53,7 @@ export const ChatFlow = memo(function ChatFlow({
   cwd, openFile, inspectCall, inspectRequest, forkAt, loadImage,
 }: ChatFlowSlotProps) {
   const nodeStore = useChat(snapshot => snapshot.nodes)
-  const sessions = (useSessions ?? useFallbackFlowSessions)(state => state)
+  const sessions = useSessions(state => state)
   const running = useSession(snapshot => snapshot.running)
   const disconnected = useConnectionState(state => state === 'disconnected' || state === 'connecting')
   const latestTurnAnchor = useChat(snapshot => snapshot.navigation.items().at(-1)?.anchorKey)

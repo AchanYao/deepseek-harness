@@ -227,6 +227,14 @@ describe('approval Remote Event consumer', () => {
     expect(bench.pending.getSnapshot()).toEqual([])
     expect(bench.register).toHaveBeenCalledOnce()
     expect(bench.shortcuts.mock.calls.map(([entry]) => entry.label())).toEqual(['allow', 'reject'])
+    expect(bench.shortcuts.mock.calls.map(([entry]) => entry)).toMatchObject([
+      { id: 'approval.allow', keys: ['Ctrl/⌘', '+', 'Enter'], bindings: [
+        { code: 'Enter', modifiers: ['control'] }, { code: 'Enter', modifiers: ['meta'] },
+      ] },
+      { id: 'approval.reject', keys: ['Ctrl/⌘', '+', 'Shift', '+', 'Enter'], bindings: [
+        { code: 'Enter', modifiers: ['control', 'shift'] }, { code: 'Enter', modifiers: ['shift', 'meta'] },
+      ] },
+    ])
   })
 
   it('publishes one scoped takeover, returns the answer, and keeps stable registrations', async () => {
@@ -405,8 +413,8 @@ describe('ApprovalPanel', () => {
     expect(pending.reason).toBe('audit reason')
   })
 
-  it.each([['Enter', 'allowed-once'], ['Escape', 'rejected']] as const)(
-    'answers the focused container with %s through the pending request', async (key, outcome) => {
+  it.each([['ctrlKey', false, 'allowed-once'], ['metaKey', true, 'rejected']] as const)(
+    'leaves reading undecided until %s+Enter (Shift: %s)', async (modifier, shiftKey, outcome) => {
       const pending = new PendingApproval(id('s1'), { toolName: 'bash' })
       render(<ApprovalPanel {...panelProps(pending)} />)
       const group = screen.getByRole('group', { name: 'Approval details' })
@@ -414,7 +422,14 @@ describe('ApprovalPanel', () => {
       const bubbled = vi.fn()
       window.addEventListener('keydown', bubbled)
       try {
-        fireEvent.keyDown(group, { key, code: key })
+        fireEvent.keyDown(group, { key: 'Enter', code: 'Enter' })
+        expect(document.activeElement).toBe(group)
+        expect(pending.answerable).toBe(true)
+        fireEvent.keyDown(group, { key: 'Escape', code: 'Escape' })
+        expect(document.activeElement).not.toBe(group)
+        expect(pending.answerable).toBe(true)
+        group.focus()
+        fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', [modifier]: true, shiftKey })
         await expect(pending.result).resolves.toBe(outcome)
         expect(bubbled).not.toHaveBeenCalled()
         expect(pending.answerable).toBe(false)
@@ -439,25 +454,26 @@ describe('ApprovalPanel', () => {
     const renderSlot = () => <input aria-label="Approval input" />
     render(<ApprovalPanel {...panelProps(pending, renderSlot)} />)
     const group = screen.getByRole('group', { name: 'Approval details' })
-    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter' })
+    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', ctrlKey: true })
     expect(pending.answerable).toBe(true)
     const input = screen.getByRole('textbox', { name: 'Approval input' })
     input.focus()
-    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' })
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', ctrlKey: true })
     fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' })
     group.focus()
     expect(fireEvent.keyDown(group, { key: 'Tab', code: 'Tab' })).toBe(true)
-    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', ctrlKey: true })
+    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', ctrlKey: true, altKey: true })
     fireEvent.keyDown(group, { key: 'Escape', code: 'Escape', repeat: true })
-    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', isComposing: true })
-    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', keyCode: 229 })
+    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', ctrlKey: true, repeat: true })
+    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', ctrlKey: true, isComposing: true })
+    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', ctrlKey: true, keyCode: 229 })
     fireEvent.compositionStart(group)
-    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter' })
+    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', ctrlKey: true })
     fireEvent.compositionEnd(group)
-    fireEvent.keyDown(group, { key: 'Escape', code: 'Escape' })
+    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', ctrlKey: true })
     expect(pending.answerable).toBe(true)
-    fireEvent.keyUp(group, { key: 'Escape', code: 'Escape' })
-    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter' })
+    fireEvent.keyUp(group, { key: 'Enter', code: 'Enter' })
+    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', ctrlKey: true })
     await expect(pending.result).resolves.toBe('allowed-once')
   })
 
@@ -468,8 +484,8 @@ describe('ApprovalPanel', () => {
     render(<ApprovalPanel {...panelProps(pending)} />)
     const group = screen.getByRole('group', { name: 'Approval details' })
     group.focus()
-    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter' })
-    fireEvent.keyDown(group, { key: 'Escape', code: 'Escape' })
+    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', ctrlKey: true })
+    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', ctrlKey: true, shiftKey: true })
     fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
     expect(answer).toHaveBeenCalledExactlyOnceWith('allowed-once')
     await act(async () => { gate.resolve(undefined); await gate.promise })
@@ -484,7 +500,7 @@ describe('ApprovalPanel', () => {
     const view = render(<ApprovalPanel {...panelProps(first)} />)
     let group = screen.getByRole('group', { name: 'Approval details' })
     group.focus()
-    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter' })
+    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', ctrlKey: true })
     first.abort(new Error('request withdrawn'))
     await first.result.catch(() => {})
     const second = new PendingApproval(id('s1'), { toolName: 'read' })
@@ -496,7 +512,7 @@ describe('ApprovalPanel', () => {
     const answer = vi.spyOn(second, 'answer')
     group = screen.getByRole('group', { name: 'Approval details' })
     group.focus()
-    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter' })
+    fireEvent.keyDown(group, { key: 'Enter', code: 'Enter', ctrlKey: true })
     fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
     expect(answer).not.toHaveBeenCalled()
   })
@@ -559,9 +575,9 @@ it.each(['allow', 'reject', 'rememberAllow', 'rememberReject', 'keyboard', 'keyb
     if (choice === 'keyboard' || choice === 'keyboardRememberAllow' || choice === 'keyboardRememberReject') {
       const detail = screen.getByRole('group')
       detail.focus()
-      const key = choice === 'keyboardRememberReject' ? 'Escape' : 'Enter'
-      fireEvent.keyDown(detail, { key, code: key })
-      fireEvent.keyDown(detail, { key, code: key })
+      const input = { key: 'Enter', code: 'Enter', ctrlKey: true, shiftKey: choice === 'keyboardRememberReject' }
+      fireEvent.keyDown(detail, input)
+      fireEvent.keyDown(detail, input)
     } else {
       const label = choice === 'allow' || choice === 'rememberAllow' ? 'Allow' : 'Reject'
       fireEvent.click(screen.getByRole('button', { name: label }))

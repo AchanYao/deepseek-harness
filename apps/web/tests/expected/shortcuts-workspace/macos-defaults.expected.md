@@ -75,7 +75,7 @@
   - region "Approval area":
     - heading "Approval area" [level=3]
     - list:
-      - listitem: Allow Enter
-      - listitem: Reject Esc
+      - listitem: Allow Ctrl/⌘ + Enter
+      - listitem: Reject Ctrl/⌘ + Shift + Enter
   - contentinfo:
     - button "Restore all defaults" [disabled]

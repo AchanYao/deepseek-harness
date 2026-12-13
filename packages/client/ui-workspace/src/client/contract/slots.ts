@@ -189,6 +189,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
      * its trailing status line. Mounted only while that card is open.
      */
     'sidebar.session.row.hover': { kind: 'list'; scope: 'root'; owner: SessionRowScheduleOwnerProps }
+    /** Non-interactive inline labels beside a search result title. Do not bind or retain the Session. */
+    'sidebar.session.search.meta': { kind: 'list'; scope: 'root'; inline: true; owner: { readonly sessionId: SessionId } }
     /**
      * Legacy external Session menu rows, in ascending `order`, rendered
      * together before the built-in Archive action. Built-in actions use
@@ -309,8 +311,12 @@ export type WorkspaceBrowserInjected = {
     workspaceShortcuts: HostObservable<WorkspaceShortcutState>
     shortcuts: HostObservable<readonly ShortcutCatalogEntry[]>
   }
-  /** Open the browser search and focus its input. */
+  /** Reopen the browser search with its last query and focus its input. */
   requestSearch: () => void
+  /** Replace the in-memory input with the sanitized field value. */
+  setSearchQuery: (query: string) => void
+  /** Close search, forgetting the last query only on explicit clearing. */
+  dismissSearch: (mode: 'remember' | 'clear') => void
   /** Request the existing directory picker. */
   requestAddWorkspace: () => void
   /** Consume the directory-picker opening request. */
@@ -379,6 +385,7 @@ export type RowToast =
   | { kind: 'workspaceSessionsActive'; count: number }
   /** Archiving a Workspace's Sessions failed for any other reason. */
   | { kind: 'workspaceSessionsArchiveFailed' }
+  | { kind: 'shortcutUnavailable'; reason: 'shortcut.closePanel' | 'shortcut.noSession' | 'shortcut.noCompletedTurn' }
   | { kind: 'readingFailed' }
   | { kind: 'sessionIdCopied' }
   | { kind: 'sessionIdCopyFailed' }
@@ -387,7 +394,8 @@ export type RowToast =
   | { kind: 'archivedNotOpenable' }
   | { kind: 'defaultWorkspaceFailed' }
   | { kind: 'forkRequiresOpen'; sessionId: SessionId }
-  | { kind: 'shortcutForkFailed'; reason: 'unavailable' | 'failed' }
+  | { kind: 'forkIncomplete'; sessionId: SessionId; stage: 'start' | 'attach' | 'prepare' | 'rename' }
+  | { kind: 'shortcutForkFailed'; reason: 'unavailable' | 'failed' | 'unknown' }
   /**
    * An explicit New Session request that failed. `message` is untranslated:
    * a Host refusal as `code: message` — the stable code stays in the copy so
@@ -526,8 +534,8 @@ export interface RowToastActions {
   undoArchive: (sessionId: SessionId) => void
   /** Switch the archived filter to "show" so the archived row is back in view. */
   showArchived: () => void
-  /** Open the fork source without retrying the fork. */
-  openForkSource: (sessionId: SessionId) => void
+  /** Open the source for migration or the existing child without repeating the fork. */
+  openForkSession: (sessionId: SessionId) => void
 }
 
 /** Props of the rename dialog entry in `shell.overlay`. */
@@ -561,6 +569,7 @@ export type WorkspaceBrowserProps =
     | 'sidebar.session.row.trailing'
     | 'sidebar.session.row.leading'
     | 'sidebar.session.row.hover'
+    | 'sidebar.session.search.meta'
     | 'sidebar.workspace.extra.rows'
   >
   & PropsStore<WorkspaceViewStoreHandle>

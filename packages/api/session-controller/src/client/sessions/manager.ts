@@ -540,13 +540,13 @@ export class SessionManager {
         ...(opts.cwd !== undefined ? { cwd: opts.cwd } : {}),
       } })
     } else {
-      const publishedSessionId = workspaceAttachSessionId(result.error)
+      const createdId = publishedSessionId(result.error)
       // Publication precedes attachment. The error's id is a real Session,
       // so expose it immediately as Ungrouped while the caller keeps the
       // prompt buffer and decides whether to retry attachment.
-      if (publishedSessionId !== undefined) {
+      if (createdId !== undefined) {
         this.recordMutation({ kind: 'placeholder', summary: { agentAvailable: true,
-          sessionId: publishedSessionId,
+          sessionId: createdId,
           updatedAt: Date.now(),
           running: false,
           blank: true,
@@ -561,8 +561,8 @@ export class SessionManager {
    * immediately (same synchronous-addressability guarantee as create).
    * Blankness starts provisionally true so the authoritative Host summary can
    * preserve it or lower it after an exact cut before the first `turn/start`;
-   * only a `side` child records its source, as `parentSessionId`. A child published before Workspace
-   * attachment fails is also reconciled into the list.
+   * only a `side` child records its source, as `parentSessionId`. Include a
+   * stored child even if Agent startup or Workspace attachment failed.
    * @param opts - source session, optional exact inclusive boundary seq, permission to start migration, and child origin.
    * @returns the fork result (the child session id).
    */
@@ -576,11 +576,10 @@ export class SessionManager {
       ...opts.allowMigration === undefined ? {} : { allowMigration: opts.allowMigration },
       ...opts.origin === undefined ? {} : { origin: opts.origin },
     })
-    const childId = result.ok
-      ? result.value.sessionId
-      : workspaceAttachSessionId(result.error)
+    const childId = result.ok ? result.value.sessionId : publishedSessionId(result.error)
     if (childId !== undefined) {
-      this.recordMutation({ kind: 'placeholder', summary: { agentAvailable: true,
+      this.recordMutation({ kind: 'placeholder', summary: {
+        agentAvailable: result.ok || result.error.code !== 'session/fork-start-failed',
         sessionId: childId, updatedAt: Date.now(), running: false, blank: true,
         ...(source?.cwd !== undefined ? { cwd: source.cwd } : {}),
         ...(opts.origin === 'side' ? { origin: opts.origin, parentSessionId: opts.sessionId } : {}),
@@ -992,7 +991,8 @@ function applyMutation(summaries: readonly SessionSummary[], mutation: SessionLi
   }
 }
 
-/** Temporary source-plane bridge while the Host contract and client project build independently. */
-function workspaceAttachSessionId(error: RemoteFailure): SessionId | undefined {
-  return error.code === 'session/workspace-attach-failed' ? error.details.sessionId : undefined
+/** Only failures after publication identify a child rather than its source. */
+function publishedSessionId(error: RemoteFailure): SessionId | undefined {
+  return error.code === 'session/workspace-attach-failed' || error.code === 'session/fork-start-failed'
+    ? error.details.sessionId : undefined
 }

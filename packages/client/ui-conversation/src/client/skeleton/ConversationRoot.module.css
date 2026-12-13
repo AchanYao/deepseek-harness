@@ -56,7 +56,6 @@
    interactive-element rule. A covering overlay lives beside #root
    (ui-settings-general), which puts it after this row in document order. */
 :global([data-platform='darwin']) .headerLeading,
-:global([data-platform='darwin']) .headerActions,
 :global([data-platform='darwin']) .headerUtilities,
 :global([data-platform='darwin']) .headerCorner {
   -webkit-app-region: no-drag;
@@ -81,29 +80,16 @@
   padding-inline-start: max(0px, calc(var(--dsh-frame-leading-clearance, 0px) - 20px));
 }
 
-/* Header actions do not shrink, so on a narrow row they overflow the cluster.
-   The cluster clips them, hit testing included, so the next control keeps
-   every click. The trailing padding spans the gap before that control and
-   holds the fade: content that fits ends before it, and only overflowing
-   content reaches it. The 4px block and start padding, offset by negative
-   margins, keeps focus rings inside the clip. `clip` rather than `hidden`
-   keeps the cluster from becoming a scroll container that focus could scroll. */
-.titleCluster {
+/* The corner stays on the title line. Wrap the action group as a unit
+   before the title loses its reading space, then wrap individual controls. */
+.headerMain {
   display: flex;
   flex: 1;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  justify-content: flex-end;
+  row-gap: 4px;
   min-width: 0;
-  --title-cluster-fade: 20px;
-  margin: -4px calc(-1 * var(--title-cluster-fade)) -4px -4px;
-  padding: 4px var(--title-cluster-fade) 4px 4px;
-  overflow: clip;
-  mask-image: linear-gradient(to left, transparent calc(0.3 * var(--title-cluster-fade)), #000 var(--title-cluster-fade));
-}
-
-/* Without utilities the corner's 8px margin is the gap the fade spans. */
-.titleCluster:has(+ .headerUtilities:empty) {
-  --title-cluster-fade: 8px;
 }
 
 /* The auto grid column collapses with an empty or CSS-hidden occupant.
@@ -111,19 +97,33 @@
 .headerLeading {
   grid-column: 1;
   grid-row: 1;
+  align-self: start;
+  min-height: 30px;
   display: flex;
   flex: none;
   align-items: center;
   gap: 8px;
 }
 
-.crumbs {
+/* Keep the wide header's fade in the gap after the breadcrumbs only.
+   Actions are siblings, outside this clip, regardless of available width. */
+.titleCluster {
   display: flex;
+  flex: 1 1 220px;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  overflow: hidden;
   white-space: nowrap;
+  --title-cluster-fade: 20px;
+  margin: -4px calc(-1 * var(--title-cluster-fade)) -4px -4px;
+  padding: 4px var(--title-cluster-fade) 4px 4px;
+  overflow: clip;
+  mask-image: linear-gradient(to left, transparent calc(0.3 * var(--title-cluster-fade)), #000 var(--title-cluster-fade));
+}
+
+.titleCluster:has(+ .headerUtilities:empty) {
+  --title-cluster-fade: 8px;
 }
 
 .crumbSeg {
@@ -131,6 +131,7 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .crumbSep {
@@ -171,25 +172,27 @@
   cursor: default;
 }
 
-.headerActions {
+.headerUtilities {
   display: flex;
-  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
+  margin-left: 20px;
 }
 
 @container (max-width: 460px) {
-  .headerActions {
-    gap: 8px;
+  .titleCluster {
+    overflow: visible;
+    mask-image: none;
+    margin: 0;
+    padding: 0;
   }
-}
 
-.headerUtilities {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  margin-left: 20px;
+  .headerUtilities {
+    margin-left: 0;
+  }
 }
 
 .headerUtilities:empty {
@@ -203,6 +206,8 @@
 .headerCorner {
   display: flex;
   flex: none;
+  align-self: flex-start;
+  min-height: 30px;
   align-items: center;
   margin-left: 8px;
   margin-right: -16px;

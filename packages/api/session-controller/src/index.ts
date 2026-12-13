@@ -328,7 +328,7 @@ export class SessionController extends TypertRemoteService {
   }
 
   /**
-   * Mutate one still-pending queue occurrence, resuming a cold Agent first.
+   * Mutate one pending queue occurrence. Turn-bound steering requires a live Agent; other actions may resume one.
    * @param request - Session, queue item, and requested mutation.
    * @returns acknowledgement that the queue mutation was applied.
    */
@@ -338,7 +338,7 @@ export class SessionController extends TypertRemoteService {
   }
 
   /**
-   * Cancel one active Agent turn without dropping its pending inbox.
+   * Interrupt a turn, or set `keepInbox: false` to stop queued work as well.
    * @param request - Session whose active Agent turn is cancelled.
    * @returns acknowledgement that cancellation was requested.
    */

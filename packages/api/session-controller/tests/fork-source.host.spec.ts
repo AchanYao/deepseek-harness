@@ -50,7 +50,7 @@ it('releases child storage when the creation setup fails', async () => {
   const result = await remote.fork({ sessionId: parent.id })
   expect(result.ok).toBe(false)
   if (result.ok) throw new Error('Expected failed Remote fork')
-  expect(result.error.code).toBe('gateway/internal')
+  expect(result.error).toMatchObject({ code: 'session/fork-start-failed', details: { sessionId: childId } })
   expect(result.error.message).toContain(failure.message)
   expect(created).toHaveBeenCalledOnce()
   expect(ctx.agents.list().map(agent => agent.id)).toEqual([parent.id])

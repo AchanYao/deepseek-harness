@@ -164,6 +164,8 @@ describe.each(MODE === 'record' ? ['button'] as const : ['button', 'keyboard'] a
     else {
       await scroll.focus()
       await page.keyboard.press('Enter')
+      expect(await scroll.evaluate(node => node === document.activeElement)).toBe(true)
+      await page.keyboard.press('ControlOrMeta+Enter')
     }
 
     const sessionId = await settled

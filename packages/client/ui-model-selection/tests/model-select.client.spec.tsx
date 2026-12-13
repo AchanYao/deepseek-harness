@@ -677,6 +677,11 @@ describe('ModelSelect keyboard walk', () => {
     // false = preventDefault ran, so the browser keeps focus where it was.
     expect(fireEvent.mouseDown(page.querySelector<HTMLElement>('[data-menu-group-heading]')!)).toBe(false)
     const search = view.getByRole('searchbox')
+    for (const key of ['ArrowDown', 'Enter']) {
+      page.addEventListener('keydown', (event) => { event.preventDefault() }, { capture: true, once: true })
+      fireEvent.keyDown(search, { key })
+    }
+    expect(select).not.toHaveBeenCalled()
     fireEvent.keyDown(search, { key: 'ArrowDown' })
     fireEvent.keyDown(search, { key: 'Enter' })
     expect(select).toHaveBeenCalledWith({ provider: 'deepseek-official', model: 'model-2' })

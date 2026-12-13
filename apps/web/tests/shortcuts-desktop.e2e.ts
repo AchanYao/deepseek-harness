@@ -350,7 +350,18 @@ it.each([
           const recorder = dialog.getByRole('button', { name: 'Press a shortcut', exact: true })
           await expect.poll(() => recorder.isEnabled()).toBe(true)
           await recorder.focus()
+          const before = snapshot.document
+          if (code === 'Tab') {
+            await page.keyboard.press('Shift+Tab')
+            expect(await recorder.evaluate(node => node === document.activeElement)).toBe(false)
+            await dialog.getByRole('button', { name: 'Record Tab or modified Esc' }).click()
+          }
           await page.keyboard.press(code)
+          if (code === 'Tab') {
+            expect(snapshot.document).toEqual(before)
+            expect(await recorder.textContent()).toBe('Tab')
+            await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
+          }
           await dialog.getByRole('group').waitFor({ state: 'hidden' })
           expect(snapshot.document.profiles[`desktop:${platform}`]?.['session.new']).toEqual({
             code: code === 'a' ? 'KeyA' : code, modifiers: [],
@@ -361,8 +372,13 @@ it.each([
         await expect.poll(() => recorder.isEnabled()).toBe(true)
         await recorder.focus()
         const accepted = snapshot.document
+        await page.keyboard.press('Escape')
+        await dialog.getByRole('group').waitFor({ state: 'hidden' })
+        expect(snapshot.document).toEqual(accepted)
+        await dialog.getByRole('button', { name: 'Edit shortcut for New Session', exact: true }).click()
+        await recorder.focus()
         const mutationsBeforeRecording = fontMutations.length
-        for (const key of [`${primary}+Equal`, `${primary}+Shift+Equal`, `${primary}+Minus`, `${primary}+Slash`, 'Escape', 'Enter', 'ArrowUp', 'ArrowDown', 'Shift+Enter', `${primary}+Enter`, 'Slash', 'Shift+Digit2']) {
+        for (const key of [`${primary}+Equal`, `${primary}+Shift+Equal`, `${primary}+Minus`, `${primary}+Slash`, 'Enter', 'ArrowUp', 'ArrowDown', 'Shift+Enter', `${primary}+Enter`, 'Slash', 'Shift+Digit2']) {
           expect(await recorder.evaluate(node => node === document.activeElement)).toBe(true)
           const keys = key.split('+')
           for (const held of keys) await page.keyboard.down(held)

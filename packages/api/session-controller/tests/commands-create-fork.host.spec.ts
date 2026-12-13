@@ -262,6 +262,27 @@ describe('Session fork failures', () => {
     await creation.fiber.dispose()
   })
 
+  it('does not claim a child when storage cannot verify a failed Agent startup', async () => {
+    const ctx = await baseContext()
+    ctx.provide('workspaceRegistry', { list: () => [] } as never)
+    const source = await completedSession(ctx, 'persisted-source')
+    const create = vi.spyOn(ctx.agents, 'createFromData').mockImplementation(async (data) => {
+      await data.close()
+      ctx.provide('sessionPersistence', testSessionPersistence(ctx, {
+        stat: () => Promise.reject(new Error('storage offline')),
+      }) as never)
+      throw new Error('setup failed')
+    })
+    const controller = new SessionCommandController(ctx, controllerAgents(ctx), '/default')
+    const failure = await controller.fork({ sessionId: source.id }).catch((error: unknown) => error)
+    expect(create).toHaveBeenCalledOnce()
+    expect(failure).toMatchObject({
+      code: 'gateway/internal',
+      message: 'failed to fork session "persisted-source": Error: setup failed; child lookup failed: Error: storage offline',
+    })
+    await ctx.fiber.dispose()
+  })
+
   it('omits absent cwd and preset metadata before reporting Workspace attachment failure', async () => {
     const ctx = await baseContext()
     const source = await completedSession(ctx, 'workspace-source')

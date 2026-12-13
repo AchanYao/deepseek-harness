@@ -84,7 +84,7 @@ async function bench(access: 'fake' | 'static' = 'fake') {
   }))
   const rename = vi.fn(async () => ({}))
   const selectPanel = vi.fn()
-  ctx.provide('layout', { selectPanel, beginNavigation: () => new AbortController().signal })
+  ctx.provide('layout', { selectPanel, panelInfo: createSnapshotStore({ activePanelId: null }), beginNavigation: () => new AbortController().signal })
   const search = vi.fn(async () => ({
     ok: true as const,
     value: { items: [{ sessionId: 'session' as never, snippet: 'match' }], hasMore: false },
@@ -324,6 +324,7 @@ describe('ui-workspace apply', () => {
     expect(b.slots.spec(ROW_ACTION)).toEqual({ kind: 'list', scope: 'root' })
     expect(b.slots.spec('sidebar.session.row.trailing')).toEqual({ kind: 'list', scope: 'root', inline: true })
     expect(b.slots.spec('sidebar.session.row.leading')).toEqual({ kind: 'list', scope: 'root', inline: true })
+    expect(b.slots.spec('sidebar.session.search.meta')).toEqual({ kind: 'list', scope: 'root', inline: true })
 
     const rows = (key: RowListName) => b.slots.entries(key)
       .map(registration => [registration.options.id, registration.options.order, registration.component, registration.locale])
@@ -344,9 +345,9 @@ describe('ui-workspace apply', () => {
     const rowToastEntry = entry(b.slots, 'shell.overlay', 'workspace.row-toast')
     expect(rowToastEntry.store).toBeUndefined()
     expect(b.slots.entries('workspace.toast').map(row => row.options.key)).toEqual([
-      'readingFailed',
+      'shortcutUnavailable', 'readingFailed',
       'sessionIdCopied', 'sessionIdCopyFailed', 'pinFailed', 'unpinFailed', 'archivedNotOpenable',
-      'defaultWorkspaceFailed', 'shortcutForkFailed', 'createFailed', 'forkRequiresOpen', 'archived', 'stoppedAndArchived',
+      'defaultWorkspaceFailed', 'shortcutForkFailed', 'createFailed', 'forkRequiresOpen', 'forkIncomplete', 'archived', 'stoppedAndArchived',
       'workspaceSessionsArchived', 'workspaceSessionsActive', 'workspaceSessionsArchiveFailed',
     ])
     for (const registration of b.slots.entries('workspace.toast')) {
@@ -450,7 +451,7 @@ describe('ui-workspace apply', () => {
     b.fork.mockRejectedValueOnce(new Error('connection closed'))
     invoke()
     await vi.waitFor(() => {
-      expect(toast.hooks.toast.getSnapshot()).toMatchObject({ kind: 'shortcutForkFailed', reason: 'failed' })
+      expect(toast.hooks.toast.getSnapshot()).toMatchObject({ kind: 'shortcutForkFailed', reason: 'unknown' })
     })
     expect(toast.hooks.toast.getSnapshot()).not.toBe(unavailable)
     expect(warning).toHaveBeenCalledExactlyOnceWith('session fork rejected:', expect.any(Error))
@@ -839,7 +840,42 @@ describe('ui-workspace apply', () => {
     expect(b.selectPanel).not.toHaveBeenCalled()
   })
 
-  it.each(['ordinary', 'other-remote', 'unwrapped-migration'] as const)('keeps a fork failure silent after rejection (%s)', async (kind) => {
+  it('distinguishes an invalid chat cut from a missing completed turn', async () => {
+    const b = await bench()
+    onTestFinished(() => b.ctx.fiber.dispose())
+    declare(b.slots, 'shell.overlay')
+    await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 })).await()
+    const failure = new SessionForkError(
+      new RemoteError('session/fork-unavailable', 'missing event', { sessionId: sid('source') }), sid('source'),
+    )
+    b.fork.mockRejectedValueOnce(failure)
+    const toast = faceOf(entry(b.slots, 'shell.overlay', 'workspace.row-toast')) as RowToastInjected
+    await expect(b.ctx.uiWorkspace.forkSession(sid('source'), undefined, { atSeq: 7 })).rejects.toBe(failure)
+    expect(toast.hooks.toast.getSnapshot()).toEqual({ kind: 'shortcutForkFailed', reason: 'failed', seq: 1 })
+    expect(b.fork).toHaveBeenCalledOnce()
+  })
+
+  it('offers only the existing child after a menu fork cannot attach it', async () => {
+    const b = await bench()
+    onTestFinished(() => b.ctx.fiber.dispose())
+    declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
+    await b.ctx.plugin({ inject: [...inject], apply }, syncedConfig({ recentViewLimit: 10 })).await()
+    b.fork.mockRejectedValueOnce(new SessionForkError(
+      new RemoteError('session/workspace-attach-failed', 'write failed', { sessionId: sid('child'), workspaceId: 'ws' }),
+      sid('source'),
+    ))
+    const toast = faceOf(entry(b.slots, 'shell.overlay', 'workspace.row-toast')) as RowToastInjected
+    sessionMenuActions(b.ctx).forkSession(sid('source'))
+    const notice = { kind: 'forkIncomplete', sessionId: sid('child'), stage: 'attach', seq: 1 } as const
+    await vi.waitFor(() => { expect(toast.hooks.toast.getSnapshot()).toEqual(notice) })
+    expect(b.retain).not.toHaveBeenCalled()
+    const display = faceOf(b.slots.entries('workspace.toast').find(row => row.options.key === notice.kind)!) as ToastDisplayInjected<'forkIncomplete'>
+    display.display(notice, b.locale.bind('workspace'), toast.dismissToast).actions![0]!.onClick()
+    expect(b.retain).toHaveBeenCalledExactlyOnceWith('child', { source: 'mainView', facets: { conversation: true } })
+    expect(b.fork).toHaveBeenCalledOnce()
+  })
+
+  it.each(['ordinary', 'other-remote', 'unwrapped-migration'] as const)('reports the menu fork outcome without navigating (%s)', async (kind) => {
     const b = await bench()
     onTestFinished(() => b.ctx.fiber.dispose())
     declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
@@ -864,7 +900,9 @@ describe('ui-workspace apply', () => {
     expect(forkSession).toHaveBeenCalledOnce()
     await expect(forkSession.mock.results[0]!.value).rejects.toBe(error)
 
-    expect(toast.hooks.toast.getSnapshot()).toBeNull()
+    expect(toast.hooks.toast.getSnapshot()).toEqual({
+      kind: 'shortcutForkFailed', reason: kind === 'other-remote' ? 'unavailable' : 'unknown', seq: 1,
+    })
     expect(b.fork).toHaveBeenCalledOnce()
     expect(b.retain).not.toHaveBeenCalled()
     expect(b.selectPanel).not.toHaveBeenCalled()
@@ -893,6 +931,19 @@ describe('ui-workspace apply', () => {
     })
     expect(b.search).toHaveBeenCalledWith('match', signal)
     expect(browser.searchResultLimit).toBe(20)
+    const searching = b.ctx.uiWorkspace.sidebarSearching
+    browser.requestSearch()
+    browser.setSearchQuery('   ')
+    expect(searching.getSnapshot()).toBe(false)
+    browser.setSearchQuery('find me')
+    expect(searching.getSnapshot()).toBe(true)
+    browser.dismissSearch('remember')
+    expect(searching.getSnapshot()).toBe(false)
+    browser.requestSearch()
+    expect(searching.getSnapshot()).toBe(true)
+    browser.dismissSearch('clear')
+    browser.requestSearch()
+    expect(searching.getSnapshot()).toBe(false)
     await browser.renameWorkspace('ws' as never, 'renamed')
     expect(b.rename).toHaveBeenCalledWith('ws', 'renamed')
     await browser.createWorkspace({ path: '/tmp/browser-project' })

@@ -2190,6 +2190,40 @@ describe('strips and variants', () => {
     expect(view.container.querySelector('[class*="hero"]')).not.toBeNull()
   })
 
+  it('groups live auxiliary tools and readings only on compact cards, preserving primary controls and the draft', async () => {
+    const { view, props, slotCalls, textarea, button } = bench({
+      draft: 'keep this draft',
+      modelEntry: <button>Current model</button>,
+      rightItems: <button data-composer-auxiliary>Side chat</button>,
+      footer: <span data-composer-auxiliary>Speed</span>,
+    })
+    expect(view.queryByText('更多 2')).toBeNull()
+    view.rerender(<InputBar {...props} compact />)
+    const more = view.getByRole('button', { name: '更多 2' })
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    expect(view.getByRole('button', { name: 'Current model' })).toBeTruthy()
+    expect(view.getByRole('button', { name: '发送消息' })).toBe(button)
+    for (const key of ['conversation.input.right', 'conversation.composer.dock']) {
+      expect(slotCalls.filter(call => call.key === key).at(-1)?.owner).toMatchObject({ compact: true })
+    }
+    fireEvent.click(more)
+    expect(view.getByRole('button', { name: '收起' }).getAttribute('aria-expanded')).toBe('true')
+    const tool = view.getByRole('button', { name: 'Side chat' })
+    fireEvent.click(more)
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    more.focus()
+    await act(async () => { view.getByText('Speed').hidden = true })
+    expect(view.queryByText(/^更多/)).toBeNull()
+    expect(document.activeElement).toBe(view.container.querySelector('[data-composer-card]'))
+    expect(view.getByRole('button', { name: 'Side chat' })).toBe(tool)
+    tool.focus()
+    await act(async () => { view.getByText('Speed').hidden = false })
+    expect(view.getByRole('button', { name: '收起' }).getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(tool)
+    expect(view.getByRole('textbox')).toBe(textarea)
+    expect(textarea.textContent).toBe('keep this draft')
+  })
+
   it('renders overlay, left/right, and footer slots at their layout positions', () => {
     const { view } = bench({
       overlay: <i data-testid="ov" />,

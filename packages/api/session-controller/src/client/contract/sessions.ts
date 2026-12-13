@@ -148,9 +148,10 @@ export interface ISessions {
    *   the latest completed-turn prefix), and whether to increment an
    *   inherited durable title, skipping numbers Host-listed titles already use,
    *   before resolving. `onCreated` observes the catalogued child before that optional rename,
-   *   including a child published before Workspace attachment failed.
+   *   including a child stored before Agent startup or Workspace attachment failed.
    * @returns the child session id.
-   * @throws when the fork fails, or when a requested child-title rename fails after creation.
+   * @throws SessionForkError: reuse `outcome.childId` when `status` is `created`; inspect the
+   *   refreshed list on `unknown`. Only `not-created` rules out a child.
    */
   fork(opts: {
     sessionId: SessionId

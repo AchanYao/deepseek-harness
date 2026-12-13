@@ -244,13 +244,13 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
         hideChrome: boolean
       }
     }
-    /** Optional replacement for one Session breadcrumb title; overlays must portal because the title area clips overflow. */
+    /** Optional replacement for one Session breadcrumb title; portal overlays outside the header. */
     'conversation.session.header.lineage': {
       kind: 'single'
       scope: 'session'
       owner: ConversationHeaderLineageOwnerProps
     }
-    /** Title-adjacent Session actions in ascending order; overflow is clipped and faded before the utilities, so overlays must portal. */
+    /** Session actions in ascending order, grouped before the utilities and wrapped with them on narrow layouts. */
     'conversation.session.header.actions': {
       kind: 'list'
       scope: 'session'
@@ -311,22 +311,24 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
      * Floating entries rendered inside the resident composer card; fixed overlays must portal to
      * the document body because the docked composer contains them.
      */
-    'conversation.input.overlay': { kind: 'list'; scope: 'session' }
+    'conversation.input.overlay': { kind: 'list'; scope: 'session'; owner: ComposerLayoutProps }
     /**
-     * Ambient entries below the composer card; fixed overlays must portal to the document body
+     * Ambient entries below the composer card. Mark a reading or auxiliary tool's root with
+     * data-composer-auxiliary to group it under More together with marked left/right tools
+     * on narrow cards. Render null when inactive. Fixed overlays must portal to the document body
      * because the docked composer contains them.
      */
-    'conversation.composer.dock': { kind: 'list'; scope: 'session' }
+    'conversation.composer.dock': { kind: 'list'; scope: 'session'; owner: ComposerLayoutProps }
     /**
      * Compact controls at the left of the composer tool row; fixed overlays must portal to the
      * document body because the docked composer contains them.
      */
-    'conversation.input.left': { kind: 'list'; scope: 'session' }
+    'conversation.input.left': { kind: 'list'; scope: 'session'; owner: ComposerLayoutProps }
     /**
      * Compact controls before the composer submit action; fixed overlays must portal to the
      * document body because the docked composer contains them.
      */
-    'conversation.input.right': { kind: 'list'; scope: 'session' }
+    'conversation.input.right': { kind: 'list'; scope: 'session'; owner: ComposerLayoutProps }
     /**
      * Compact action after the model selector; it can expand across the toolbar while retaining the
      * editor and submit action, and fixed overlays must portal to the document body because the
@@ -460,7 +462,7 @@ export interface ConversationHeaderLineageOwnerProps {
 }
 
 /** Point-in-time owner values for composer extension entries. */
-export interface InputZone {
+export interface InputZone extends ComposerLayoutProps {
   readonly session: SessionSnapshot
   readonly input: InputState
 }
@@ -580,8 +582,16 @@ export interface ConversationSessionHeaderInjected {
   selectView: (view: string) => void
 }
 
+/** Layout of this composer, independent of the viewport and input device. */
+export interface ComposerLayoutProps {
+  /** True when the toolbar has at most 560 CSS pixels of usable width. */
+  readonly compact?: boolean
+}
+
 /** Owner share of the resident composer bar. */
-export interface ComposerBarOwnerProps {
+export interface ComposerBarOwnerProps extends ComposerLayoutProps {
+  /** Report changes in available toolbar space to the composer and the upper dock. */
+  onCompactChange?: (compact: boolean) => void
   /** Hero uses centered placement; composer uses the active bottom placement. */
   variant: 'hero' | 'composer'
   /** Conversation content occurrence rendering this composer; an unaddressed document paste reaches the main one. */
@@ -669,7 +679,7 @@ export interface InputControlOwnerProps {
 }
 
 /** A toolbar activity hides ordinary accessory controls while expanded; its occupant must release expansion on unmount. */
-export interface InputActivityOwnerProps extends InputControlOwnerProps {
+export interface InputActivityOwnerProps extends InputControlOwnerProps, ComposerLayoutProps {
   /** @param active - whether the occupant needs the toolbar width before the submit action. */
   onActiveChange: (active: boolean) => void
 }

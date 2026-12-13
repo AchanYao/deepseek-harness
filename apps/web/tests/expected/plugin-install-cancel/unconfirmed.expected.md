@@ -1,6 +1,6 @@
 - dialog "安装状态尚未确认":
   - button "取消安装并返回编辑"
-  - button "取消安装并关闭"
+  - button "收起安装进度"
   - status: 安装状态尚未确认
   - alert: 正在等待后端接收安装任务，收到确认后会自动重试取消。
   - paragraph: slow-package

@@ -8,9 +8,11 @@
  * the toggle resizes the observed row and the browser reports a loop when that happens
  * inside the notification.
  * @param row - Composer control row with its leading and trailing groups.
+ * @param onCompactChange - Publish the row's spacing breakpoint independently of model text collapse.
  * @returns Disconnect the layout observers and font listener.
  */
-export function observeControlRow(row: HTMLElement): () => void {
+export function observeControlRow(row: HTMLElement, onCompactChange?: (compact: boolean) => void): () => void {
+  let compact: boolean | undefined
   let frame: number | undefined
   const measure = (): void => {
     if (frame !== undefined) {
@@ -27,6 +29,11 @@ export function observeControlRow(row: HTMLElement): () => void {
     const needed = widths.reduce((sum, width) => sum + width, 0)
       + Math.max(0, widths.length - 1) * parseFloat(style.columnGap)
     if (needed > available) row.setAttribute('data-model-compact', '')
+    // A hidden composer has no usable measurement yet. Keep the last visible layout.
+    if (available > 0 && compact !== (available <= 560)) {
+      compact = available <= 560
+      onCompactChange?.(compact)
+    }
   }
   const resize = new ResizeObserver(() => {
     frame ??= requestAnimationFrame(() => {

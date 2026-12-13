@@ -59,14 +59,14 @@ function captureFrames() {
   }
 }
 
-/** Dispatch the three animationstart reports Chromium emits in one frame for a run. */
-function reportStarts(root: HTMLElement, observedAt: number): void {
+/** The static track is painted first, then the rotating quarter-ring. */
+function arcOf(root: HTMLElement): Element {
+  return root.lastElementChild!
+}
+
+function reportStart(root: HTMLElement, observedAt: number): void {
   observeTimelineAt(observedAt)
-  const rotor = root.querySelector('[data-side]')!.parentElement!
-  rotor.dispatchEvent(new Event('animationstart', { bubbles: true }))
-  for (const arc of root.querySelectorAll('[data-side]')) {
-    arc.firstElementChild!.dispatchEvent(new Event('animationstart', { bubbles: true }))
-  }
+  arcOf(root).dispatchEvent(new Event('animationstart', { bubbles: true }))
 }
 
 describe('StateDot', () => {
@@ -77,17 +77,14 @@ describe('StateDot', () => {
     expect(dot.getAttribute('aria-hidden')).toBe('true')
   })
 
-  it('renders solid states as a dot and ongoing as one arc inside two clip windows', () => {
+  it('renders solid states as a dot and ongoing as a static track and one arc', () => {
     const { container, rerender } = render(<StateDot state="done" />)
     expect(container.firstElementChild?.tagName).toBe('SPAN')
     rerender(<StateDot state="ongoing" />)
     const spinner = container.firstElementChild as HTMLElement
     expect(spinner.dataset['state']).toBe('ongoing')
-    // Each half-width window clips one copy of the ring; rotating them against
-    // each other is what opens and closes the arc.
-    const sides = [...spinner.querySelectorAll<HTMLElement>('[data-side]')]
-    expect(sides.map(side => side.dataset['side'])).toEqual(['left', 'right'])
-    expect(sides.map(side => side.firstElementChild === null)).toEqual([false, false])
+    // Both rings paint directly on their spans, without nested clipping layers.
+    expect([...spinner.children].map(layer => [layer.tagName, layer.childElementCount])).toEqual([['SPAN', 0], ['SPAN', 0]])
   })
 
   it('sizes via the size prop in both shapes', () => {
@@ -143,10 +140,9 @@ describe('StateDot ongoing animation ownership', () => {
     const frames = captureFrames()
     try {
       const { container, unmount } = render(<StateDot state="ongoing" />)
-      const left = container.querySelector('[data-side="left"]')
-      expect(left).not.toBeNull()
+      const root = container.firstElementChild as HTMLElement
       // Neither the mount nor an animation restart may inspect the animation list or computed style.
-      left?.dispatchEvent(new Event('animationstart', { bubbles: true }))
+      arcOf(root).dispatchEvent(new Event('animationstart', { bubbles: true }))
       unmount()
       expect(getAnimations).not.toHaveBeenCalled()
       expect(computedStyle).not.toHaveBeenCalled()
@@ -165,10 +161,10 @@ describe('StateDot loader phase', () => {
     try {
       const { container } = render(<StateDot state="ongoing" />)
       const root = container.firstElementChild as HTMLElement
-      expect(phase(root)).toBe('-800ms')
+      expect(phase(root)).toBe('-300ms')
       expect(frames.pending()).toBe(1)
       frames.run(2316.75)
-      expect(phase(root)).toBe('-816.75ms')
+      expect(phase(root)).toBe('-316.75ms')
       expect(frames.pending()).toBe(0)
     } finally {
       frames.restore()
@@ -183,46 +179,33 @@ describe('StateDot loader phase', () => {
       const { container } = render(<StateDot state="ongoing" />)
       const root = container.firstElementChild as HTMLElement
       frames.run(2316.75)
-      // The rotor is the element that carries the two clip windows.
-      const rotor = root.querySelector('[data-side]')!.parentElement!
-      const arcs = [...root.querySelectorAll('[data-side]')]
-      expect(arcs).toHaveLength(2)
+      const arc = arcOf(root)
 
-      // Chromium dispatches the three animations of the first run in the frame
-      // after the anchored one, 16.666 ms later at 60 Hz; those events leave
-      // the phase alone.
+      // An on-time start one frame after the anchor leaves the phase alone.
       now.mockReturnValue(5000)
-      observeTimelineAt(2333.416)
-      rotor.dispatchEvent(new Event('animationstart', { bubbles: true }))
-      expect(phase(root)).toBe('-816.75ms')
-      for (const arc of arcs) {
-        arc.firstElementChild!.dispatchEvent(new Event('animationstart', { bubbles: true }))
-      }
-      expect(phase(root)).toBe('-816.75ms')
+      reportStart(root, 2333.416)
+      expect(phase(root)).toBe('-316.75ms')
+      // Duplicate reports in that frame are still part of the accepted run.
+      reportStart(root, 2333.416)
+      expect(phase(root)).toBe('-316.75ms')
 
-      // A start reported in a later frame — a restart after the element moved,
-      // or a first report held back by a long task — cannot reuse the run in
-      // progress. Suspend its animations; the next anchoring frame restores
-      // them with the delay convention of every other loader.
-      rotor.dispatchEvent(new Event('animationcancel', { bubbles: true }))
-      observeTimelineAt(6233.416)
-      rotor.dispatchEvent(new Event('animationstart', { bubbles: true }))
-      expect(phase(root)).toBe('-816.75ms')
+      // A restart cannot reuse the old phase. Suspend rotation and restore it on the next anchoring frame.
+      arc.dispatchEvent(new Event('animationcancel', { bubbles: true }))
+      reportStart(root, 6233.416)
+      expect(phase(root)).toBe('-316.75ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(true)
       expect(frames.pending()).toBe(1)
       // The suspension's own cancellations are expected and change nothing.
-      rotor.dispatchEvent(new Event('animationcancel', { bubbles: true }))
+      arc.dispatchEvent(new Event('animationcancel', { bubbles: true }))
       expect(frames.pending()).toBe(1)
-      // The same run's other two reports do not schedule a second alignment.
-      for (const arc of arcs) {
-        arc.firstElementChild!.dispatchEvent(new Event('animationstart', { bubbles: true }))
-      }
+      // Another start while suspended must not schedule a second alignment.
+      reportStart(root, 6233.416)
       expect(frames.pending()).toBe(1)
 
       // A frame callback may run later in this same frame; it must leave the
       // suspension in place through this frame's style update.
       frames.run(6233.416)
-      expect(phase(root)).toBe('-816.75ms')
+      expect(phase(root)).toBe('-316.75ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(true)
       expect(frames.pending()).toBe(1)
 
@@ -232,11 +215,9 @@ describe('StateDot loader phase', () => {
       // The first cadence sample is the anchoring frame itself.
       expect(frames.pending()).toBe(1)
 
-      // The restored run is on probation: its report is only a candidate while
-      // two following frame timestamps measure how soon it actually started.
-      observeTimelineAt(6266.666)
-      rotor.dispatchEvent(new Event('animationstart', { bubbles: true }))
-      for (const arc of arcs) arc.firstElementChild!.dispatchEvent(new Event('animationstart', { bubbles: true }))
+      // Repeated reports on the same frame do not interrupt cadence sampling.
+      reportStart(root, 6266.666)
+      reportStart(root, 6266.666)
       expect(phase(root)).toBe('-250ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(false)
       expect(frames.pending()).toBe(1)
@@ -253,7 +234,7 @@ describe('StateDot loader phase', () => {
 
       // A different batch with no cancellation in between is defensive: the
       // single accepted batch cannot be reused, so it is suspended again.
-      reportStarts(root, 6300)
+      reportStart(root, 6300)
       expect(phase(root)).toBe('-250ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(true)
       expect(frames.pending()).toBe(1)
@@ -273,33 +254,29 @@ describe('StateDot loader phase', () => {
       const { container } = render(<StateDot state="ongoing" />)
       const root = container.firstElementChild as HTMLElement
       frames.run(2316.75)
-      expect(phase(root)).toBe('-816.75ms')
+      expect(phase(root)).toBe('-316.75ms')
       now.mockReturnValue(4720)
-      observeTimelineAt(2717)
-      const rotor = root.querySelector('[data-side]')!.parentElement!
-      const arcs = [...root.querySelectorAll('[data-side]')]
-      rotor.dispatchEvent(new Event('animationstart', { bubbles: true }))
-      for (const arc of arcs) arc.firstElementChild!.dispatchEvent(new Event('animationstart', { bubbles: true }))
+      reportStart(root, 2717)
       // The stale run is suspended rather than having its delay rewritten by
       // the reporting delay; a fresh frame supplies the new anchor.
-      expect(phase(root)).toBe('-816.75ms')
+      expect(phase(root)).toBe('-316.75ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(true)
       expect(frames.pending()).toBe(1)
       frames.run(2733.75)
-      expect(phase(root)).toBe('-1233.75ms')
+      expect(phase(root)).toBe('-733.75ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(false)
       expect(frames.pending()).toBe(1)
 
-      // Reports arrive in the first following frame; the third timestamp decides.
+      // A report in the first following frame stays aligned through cadence sampling.
       frames.run(2750.416)
-      reportStarts(root, 2750.416)
-      expect(phase(root)).toBe('-1233.75ms')
+      reportStart(root, 2750.416)
+      expect(phase(root)).toBe('-733.75ms')
       expect(frames.pending()).toBe(1)
       frames.run(2767.083)
       frames.run(2783.75)
       frames.run(2800.416)
       frames.run(2817.083)
-      expect(phase(root)).toBe('-1233.75ms')
+      expect(phase(root)).toBe('-733.75ms')
       expect(frames.pending()).toBe(0)
     } finally {
       frames.restore()
@@ -314,15 +291,11 @@ describe('StateDot loader phase', () => {
       const { container } = render(<StateDot state="ongoing" />)
       const root = container.firstElementChild as HTMLElement
       frames.run(2316)
-      const rotor = root.querySelector('[data-side]')!.parentElement!
-      const arcs = [...root.querySelectorAll('[data-side]')]
       now.mockReturnValue(5000)
 
       // At ~20 fps the creation run reports 184 ms after its single anchor,
       // outside the creation-only window.
-      observeTimelineAt(2500)
-      rotor.dispatchEvent(new Event('animationstart', { bubbles: true }))
-      for (const arc of arcs) arc.firstElementChild!.dispatchEvent(new Event('animationstart', { bubbles: true }))
+      reportStart(root, 2500)
       expect(root.hasAttribute('data-state-dot-restart')).toBe(true)
       expect(frames.pending()).toBe(1)
 
@@ -330,7 +303,7 @@ describe('StateDot loader phase', () => {
       // samples the next five frames, also 50 ms apart.
       frames.run(2500)
       frames.run(2550)
-      expect(phase(root)).toBe('-1050ms')
+      expect(phase(root)).toBe('-550ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(false)
       expect(frames.pending()).toBe(1)
       frames.run(2600)
@@ -340,11 +313,11 @@ describe('StateDot loader phase', () => {
 
       // The slow cadence repeats in every sampled interval, so the run started
       // on its first rendered frame and is accepted without another write.
-      reportStarts(root, 2650)
+      reportStart(root, 2650)
       frames.run(2700)
       frames.run(2750)
       frames.run(2800)
-      expect(phase(root)).toBe('-1050ms')
+      expect(phase(root)).toBe('-550ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(false)
       expect(frames.pending()).toBe(0)
     } finally {
@@ -360,20 +333,16 @@ describe('StateDot loader phase', () => {
       const { container } = render(<StateDot state="ongoing" />)
       const root = container.firstElementChild as HTMLElement
       frames.run(2316)
-      const rotor = root.querySelector('[data-side]')!.parentElement!
-      const arcs = [...root.querySelectorAll('[data-side]')]
+      const arc = arcOf(root)
       now.mockReturnValue(5000)
 
       // The anchored run reports on time and establishes its one accepted batch.
-      observeTimelineAt(2332.666)
-      rotor.dispatchEvent(new Event('animationstart', { bubbles: true }))
-      for (const arc of arcs) arc.firstElementChild!.dispatchEvent(new Event('animationstart', { bubbles: true }))
-      expect(phase(root)).toBe('-816ms')
+      reportStart(root, 2332.666)
+      expect(phase(root)).toBe('-316ms')
 
       // A real restart reports after a 400 ms task held back its delivery.
-      rotor.dispatchEvent(new Event('animationcancel', { bubbles: true }))
-      observeTimelineAt(6233)
-      rotor.dispatchEvent(new Event('animationstart', { bubbles: true }))
+      arc.dispatchEvent(new Event('animationcancel', { bubbles: true }))
+      reportStart(root, 6233)
       expect(root.hasAttribute('data-state-dot-restart')).toBe(true)
       expect(frames.pending()).toBe(1)
 
@@ -386,7 +355,7 @@ describe('StateDot loader phase', () => {
       // A second task delays the next frame by 217 ms and the engine starts the
       // run there. Its reports arrive one normal frame later, at 7666 ms.
       frames.run(7650)
-      reportStarts(root, 7666)
+      reportStart(root, 7666)
       expect(phase(root)).toBe('-1433ms')
       expect(frames.pending()).toBe(1)
 
@@ -405,7 +374,7 @@ describe('StateDot loader phase', () => {
       expect(frames.pending()).toBe(1)
 
       // The component's own cancellation is expected and changes nothing.
-      rotor.dispatchEvent(new Event('animationcancel', { bubbles: true }))
+      arc.dispatchEvent(new Event('animationcancel', { bubbles: true }))
       expect(phase(root)).toBe('-1433ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(true)
       expect(frames.pending()).toBe(1)
@@ -413,17 +382,17 @@ describe('StateDot loader phase', () => {
       // The next rendered frame anchors again; this run starts on its first
       // following frame and recovery finds a stable 16 ms cadence.
       frames.run(7730)
-      expect(phase(root)).toBe('-230ms')
+      expect(phase(root)).toBe('-1730ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(false)
       expect(frames.pending()).toBe(1)
       frames.run(7746)
-      reportStarts(root, 7762)
-      expect(phase(root)).toBe('-230ms')
+      reportStart(root, 7762)
+      expect(phase(root)).toBe('-1730ms')
       frames.run(7762)
       frames.run(7778)
       frames.run(7794)
       frames.run(7810)
-      expect(phase(root)).toBe('-230ms')
+      expect(phase(root)).toBe('-1730ms')
       expect(frames.pending()).toBe(0)
     } finally {
       frames.restore()
@@ -439,14 +408,13 @@ describe('StateDot loader phase', () => {
       const root = container.firstElementChild as HTMLElement
       frames.run(2316)
       now.mockReturnValue(5000)
-      reportStarts(root, 2333)
+      reportStart(root, 2333)
 
       // Reduced motion ending later makes the creation run report too late.
-      observeTimelineAt(2500)
-      root.querySelector('[data-side]')!.parentElement!.dispatchEvent(new Event('animationstart', { bubbles: true }))
+      reportStart(root, 2500)
       frames.run(2500)
       frames.run(2516)
-      expect(phase(root)).toBe('-1016ms')
+      expect(phase(root)).toBe('-516ms')
 
       // The element is hidden after the anchor: frames keep rendering and the
       // probe collects all six timestamps, but no animation starts.
@@ -460,25 +428,25 @@ describe('StateDot loader phase', () => {
       // Showing it 300 ms later finally starts the run and reports. The
       // expired samples are not evidence about this run: it is suspended and a
       // fresh frame becomes the anchor.
-      reportStarts(root, 2848)
-      expect(phase(root)).toBe('-1016ms')
+      reportStart(root, 2848)
+      expect(phase(root)).toBe('-516ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(true)
       expect(frames.pending()).toBe(1)
 
       frames.run(2848)
       frames.run(2864)
-      expect(phase(root)).toBe('-1364ms')
+      expect(phase(root)).toBe('-864ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(false)
       expect(frames.pending()).toBe(1)
 
       // This time the run is visible and starts on its first rendered frame.
       frames.run(2880)
-      reportStarts(root, 2896)
+      reportStart(root, 2896)
       frames.run(2896)
       frames.run(2912)
       frames.run(2928)
       frames.run(2944)
-      expect(phase(root)).toBe('-1364ms')
+      expect(phase(root)).toBe('-864ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(false)
       expect(frames.pending()).toBe(0)
     } finally {
@@ -497,11 +465,10 @@ describe('StateDot loader phase', () => {
       now.mockReturnValue(5000)
 
       // Too-late creation report enters recovery, anchored at 2516 ms.
-      observeTimelineAt(2500)
-      root.querySelector('[data-side]')!.parentElement!.dispatchEvent(new Event('animationstart', { bubbles: true }))
+      reportStart(root, 2500)
       frames.run(2500)
       frames.run(2516)
-      expect(phase(root)).toBe('-1016ms')
+      expect(phase(root)).toBe('-516ms')
 
       // The element stays hidden through the third following frame, so no
       // start is reported for the first three samples R1..R3.
@@ -514,36 +481,36 @@ describe('StateDot loader phase', () => {
       // Chromium may dispatch animationstart before or after that frame's rAF
       // callback; either way the report belongs to sampled frame index 4.
       if (ordering === 'before') {
-        reportStarts(root, 2580)
+        reportStart(root, 2580)
         expect(root.hasAttribute('data-state-dot-restart')).toBe(false)
         frames.run(2580)
       } else {
         frames.run(2580)
         expect(root.hasAttribute('data-state-dot-restart')).toBe(false)
-        reportStarts(root, 2580)
+        reportStart(root, 2580)
       }
-      expect(phase(root)).toBe('-1016ms')
+      expect(phase(root)).toBe('-516ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(true)
       expect(frames.pending()).toBe(1)
 
       // A rAF requested with the anchoring frame may run later in that frame.
       frames.run(2580)
-      expect(phase(root)).toBe('-1016ms')
+      expect(phase(root)).toBe('-516ms')
       expect(frames.pending()).toBe(1)
 
       // Now visible, the next actual frame anchors again and the fresh run is
       // accepted only after its on-time first batch and stable cadence.
       frames.run(2596)
-      expect(phase(root)).toBe('-1096ms')
+      expect(phase(root)).toBe('-596ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(false)
       expect(frames.pending()).toBe(1)
       frames.run(2612)
-      reportStarts(root, 2628)
+      reportStart(root, 2628)
       frames.run(2628)
       frames.run(2644)
       frames.run(2660)
       frames.run(2676)
-      expect(phase(root)).toBe('-1096ms')
+      expect(phase(root)).toBe('-596ms')
       expect(frames.pending()).toBe(0)
       expect(root.hasAttribute('data-state-dot-restart')).toBe(false)
     } finally {
@@ -559,38 +526,36 @@ describe('StateDot loader phase', () => {
       const { container } = render(<StateDot state="ongoing" />)
       const root = container.firstElementChild as HTMLElement
       frames.run(2316)
-      const rotor = root.querySelector('[data-side]')!.parentElement!
+      const arc = arcOf(root)
       now.mockReturnValue(5000)
-      observeTimelineAt(2500)
-      rotor.dispatchEvent(new Event('animationstart', { bubbles: true }))
+      reportStart(root, 2500)
       frames.run(2500)
       frames.run(2606)
-      expect(phase(root)).toBe('-1106ms')
+      expect(phase(root)).toBe('-606ms')
       frames.run(2622)
 
       // A first candidate is recorded in the second sampled frame, then the
       // element is hidden: the engine cancels the pending run.
-      reportStarts(root, 2638)
+      reportStart(root, 2638)
       expect(frames.pending()).toBe(1)
-      rotor.dispatchEvent(new Event('animationcancel', { bubbles: true }))
-      observeTimelineAt(2714)
-      rotor.dispatchEvent(new Event('animationstart', { bubbles: true }))
-      expect(phase(root)).toBe('-1106ms')
+      arc.dispatchEvent(new Event('animationcancel', { bubbles: true }))
+      reportStart(root, 2714)
+      expect(phase(root)).toBe('-606ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(true)
       expect(frames.pending()).toBe(1)
 
       frames.run(2714)
       frames.run(2730)
-      expect(phase(root)).toBe('-1230ms')
+      expect(phase(root)).toBe('-730ms')
       expect(frames.pending()).toBe(1)
       frames.run(2746)
-      reportStarts(root, 2762)
+      reportStart(root, 2762)
       frames.run(2762)
       frames.run(2778)
       frames.run(2794)
       frames.run(2810)
       expect(frames.pending()).toBe(0)
-      expect(phase(root)).toBe('-1230ms')
+      expect(phase(root)).toBe('-730ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(false)
     } finally {
       frames.restore()
@@ -605,20 +570,16 @@ describe('StateDot loader phase', () => {
       const { container } = render(<StateDot state="ongoing" />)
       const root = container.firstElementChild as HTMLElement
       frames.run(2316)
-      const rotor = root.querySelector('[data-side]')!.parentElement!
       now.mockReturnValue(5000)
-      observeTimelineAt(2500)
-      rotor.dispatchEvent(new Event('animationstart', { bubbles: true }))
+      reportStart(root, 2500)
       frames.run(2500)
       frames.run(2516)
       frames.run(2532)
       expect(frames.pending()).toBe(1)
-      observeTimelineAt(2548)
-      rotor.dispatchEvent(new Event('animationstart', { bubbles: true }))
+      reportStart(root, 2548)
       expect(frames.pending()).toBe(1)
-      observeTimelineAt(2549)
-      rotor.dispatchEvent(new Event('animationstart', { bubbles: true }))
-      expect(phase(root)).toBe('-1016ms')
+      reportStart(root, 2549)
+      expect(phase(root)).toBe('-516ms')
       expect(root.hasAttribute('data-state-dot-restart')).toBe(true)
       expect(frames.pending()).toBe(1)
     } finally {
@@ -635,8 +596,7 @@ describe('StateDot loader phase', () => {
       const root = container.firstElementChild as HTMLElement
       frames.run(2316)
       now.mockReturnValue(5000)
-      observeTimelineAt(2500)
-      root.querySelector('[data-side]')!.parentElement!.dispatchEvent(new Event('animationstart', { bubbles: true }))
+      reportStart(root, 2500)
       frames.run(2500)
       frames.run(2516)
       expect(frames.pending()).toBe(1)
@@ -662,9 +622,8 @@ describe('StateDot loader phase', () => {
       frames.run(2316.75)
       now.mockReturnValue(5000)
       observeTimelineAt(observedAt)
-      root.querySelector('[data-side="left"]')!
-        .dispatchEvent(new Event('animationstart', { bubbles: true }))
-      expect(phase(root)).toBe('-500ms')
+      arcOf(root).dispatchEvent(new Event('animationstart', { bubbles: true }))
+      expect(phase(root)).toBe('-1000ms')
     } finally {
       frames.restore()
       now.mockRestore()
@@ -678,9 +637,8 @@ describe('StateDot loader phase', () => {
       const { container } = render(<StateDot state="ongoing" />)
       const root = container.firstElementChild as HTMLElement
       now.mockReturnValue(4700)
-      root.querySelector('[data-side="left"]')!
-        .dispatchEvent(new Event('animationstart', { bubbles: true }))
-      expect(phase(root)).toBe('-200ms')
+      arcOf(root).dispatchEvent(new Event('animationstart', { bubbles: true }))
+      expect(phase(root)).toBe('-700ms')
     } finally {
       frames.restore()
       now.mockRestore()
@@ -693,12 +651,10 @@ describe('StateDot loader phase', () => {
     try {
       const { container } = render(<StateDot state="ongoing" />)
       const root = container.firstElementChild as HTMLElement
-      expect(phase(root)).toBe('-800ms')
+      expect(phase(root)).toBe('-300ms')
       now.mockReturnValue(4700)
-      observeTimelineAt(4650)
-      root.querySelector('[data-side="left"]')!
-        .dispatchEvent(new Event('animationstart', { bubbles: true }))
-      expect(phase(root)).toBe('-200ms')
+      reportStart(root, 4650)
+      expect(phase(root)).toBe('-700ms')
       expect(frames.pending()).toBe(1)
     } finally {
       frames.restore()
@@ -716,7 +672,7 @@ describe('StateDot loader phase', () => {
       now.mockReturnValue(9000)
       rerender(<StateDot state="ongoing" size={24} className="extra" />)
       rerender(<StateDot state="ongoing" size={24} className="other" />)
-      expect(phase(root)).toBe('-816.75ms')
+      expect(phase(root)).toBe('-316.75ms')
       // The component's own inline style still updates.
       expect(root.style.getPropertyValue('--dsh-state-dot-stroke')).toBe('2px')
       expect(root.style.width).toBe('24px')
@@ -737,7 +693,7 @@ describe('StateDot loader phase', () => {
       expect(frames.cancel).toHaveBeenCalledTimes(1)
       now.mockReturnValue(9000)
       root.dispatchEvent(new Event('animationstart', { bubbles: true }))
-      expect(phase(root)).toBe('-800ms')
+      expect(phase(root)).toBe('-300ms')
       expect(frames.pending()).toBe(0)
     } finally {
       frames.restore()

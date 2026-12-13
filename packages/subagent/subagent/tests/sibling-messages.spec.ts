@@ -185,9 +185,15 @@ describe('tree-wide messages', () => {
       inheritedEventCount: SessionLogOffset(sourceCut + 1),
       meta: { isSeeded: true },
     })
+    expect(ctx.subagents.isSubagentSession(source)).toBe(true)
+    expect(ctx.subagents.isSubagentSession(fork)).toBe(false)
     const caller = { ...parent, id: fork.id, session: fork }
     onTestFinished(ctx.agents.enter(caller))
     expect(ctx.subagents.rootOf(caller)).toBe(caller)
+    const child = await createLiveSession(ctx, { id: brandString<SessionId>('before-registration') })
+    child.append('subagent/descriptor', { version: SUBAGENT_DESCRIPTOR_VERSION, mode: 'one-shot', provider: 'spawn', label: 'child' })
+    expect(ctx.agents.get(child.id)).toBeUndefined()
+    expect(ctx.subagents.isSubagentSession(child)).toBe(true)
     for (const [id, parentSession] of [
       ['orphan', undefined], ['offline-parent', brandString<SessionId>('absent')], ['cycle', brandString<SessionId>('cycle')],
     ] as const) {

@@ -194,6 +194,32 @@ describe('GoalBar', () => {
     }
   })
 
+  it('locks only the submitted goal and ignores its reply after replacement', async () => {
+    const actions = makeActions()
+    const save = Promise.withResolvers<GoalActionResult>()
+    actions.onEdit.mockReturnValueOnce(save.promise)
+    const { rerender } = render(<GoalBar goal={makeGoal()} {...actions} t={t} />)
+    fireEvent.click(screen.getByRole('button', { name: '编辑目标' }))
+    const box = screen.getByRole('textbox')
+    fireEvent.change(box, { target: { value: 'first draft' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    expect(box).toHaveProperty('readOnly', true)
+    fireEvent.change(box, { target: { value: 'ignored' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    fireEvent.keyDown(box, { key: 'Escape' })
+    expect(screen.getByRole('textbox')).toHaveProperty('value', 'first draft')
+    expect(actions.onEdit).toHaveBeenCalledExactlyOnceWith('first draft')
+
+    rerender(<GoalBar goal={makeGoal({ id: 'g2' as GoalSnapshot['id'], objective: 'Next goal' })} {...actions} t={t} />)
+    fireEvent.click(screen.getByRole('button', { name: '编辑目标' }))
+    const next = screen.getByDisplayValue('Next goal')
+    fireEvent.change(next, { target: { value: 'second draft' } })
+    await act(async () => { save.resolve({ ok: true, value: undefined }) })
+    expect(screen.getByRole('textbox')).toBe(next)
+    expect(next).toHaveProperty('value', 'second draft')
+    expect(next).toHaveProperty('readOnly', false)
+  })
+
   it('a new goal identity drops the edit form (no stale draft over the new goal)', () => {
     const actions = makeActions()
     const { rerender } = render(<GoalBar goal={makeGoal()} {...actions} t={t} />)
@@ -245,6 +271,7 @@ describe('GoalBar', () => {
 
     expect((await screen.findByRole('alert')).textContent).toBe('stale revision (session/agent-busy)')
     expect(screen.getByRole('textbox', { name: '目标内容' })).toHaveProperty('value', 'retry this draft')
+    expect(box).toHaveProperty('readOnly', false)
   })
 
   it('reports resume and clear failures without hiding the goal', async () => {

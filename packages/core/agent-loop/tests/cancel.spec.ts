@@ -279,7 +279,10 @@ describe('Agent.cancel()', () => {
     send(agent, 'active')
     await new Promise(resolve => setTimeout(resolve, 30))
 
+    expect(agent.canSteer).toBe(true)
     agent.cancel({ kind: 'user' }, { keepInbox: true })
+    expect(agent.status).toBe('running')
+    expect(agent.canSteer).toBe(false)
     const steer = createUserMessage({ content: [{ type: 'text', text: 'steer me' }], source: { kind: 'user' } })
     agent.steer(steer) // latched behind the aborted activity
     agent.inbox.remove(steer.id) // the wake is retracted before convergence
@@ -290,6 +293,7 @@ describe('Agent.cancel()', () => {
     expect(adapter.requests).toHaveLength(1)
     expect(agent.inbox.nextTurn).toHaveLength(0)
     expect(agent.status).toBe('idle')
+    expect(agent.canSteer).toBe(false)
     // No replay with nothing to run: the latched message is gone, so no
     // empty follow-up turn is recorded.
     expect(agent.session.snapshotEvents().filter(e => e.type === 'turn/start')).toHaveLength(1)

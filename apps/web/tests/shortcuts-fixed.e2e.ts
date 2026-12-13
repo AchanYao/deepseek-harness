@@ -23,7 +23,7 @@ describe('web e2e: fixed approval rejection keys', () => {
     if (failed.length > 0) throw new AggregateError(failed.map((result): unknown => result.reason), 'fixed shortcut teardown failed')
   })
 
-  it.skipIf(webSnapshotMode() === 'record').each(['reject-button-enter', 'container-escape'] as const)(
+  it.skipIf(webSnapshotMode() === 'record').each(['reject-button-enter', 'detail-shortcut'] as const)(
     'rejects through %s without running the requested write', async (method) => {
       const events: SessionEvent[] = []
       scaffold = await launchWebScaffold({ replayFixture: FIXTURE, compareReplaySession: false })
@@ -48,8 +48,12 @@ describe('web e2e: fixed approval rejection keys', () => {
         await panel.getByRole('button', { name: 'Reject', exact: true }).focus()
         await page.keyboard.press('Enter')
       } else {
-        await panel.locator('[data-approval-scroll]').focus()
+        const detail = panel.locator('[data-approval-scroll]')
+        await detail.focus()
         await page.keyboard.press('Escape')
+        expect(await detail.evaluate(node => node === document.activeElement)).toBe(false)
+        await detail.focus()
+        await page.keyboard.press('ControlOrMeta+Shift+Enter')
       }
       await settled
       expect(events.filter(event => event.type === 'approval/decided').map(event => event.data))

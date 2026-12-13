@@ -863,14 +863,13 @@ describe('Session control projection frames', () => {
     const pushes = frames.filter((f): f is Extract<SessionControlFrame, { type: 'projection' }> => f.type === 'projection')
     expect(pushes).toEqual([
       {
-        // The first drive publishes every unit it sees for the first time, the constant imageLimits included.
+        // Global control only publishes summary views; image limits belong to the per-Session stream.
         type: 'projection', sessionId: session.id, seq: 0, changes: [
           { key: 'modelSelection', val: { lastUsed: null, next: null } },
           { key: 'inbox', val: { 'next-turn': [], 'next-step': [] } },
           { key: 'test/last-user', val: { text: 'm0' } },
           { key: 'sessionListMetadata', val: { blank: true, lastPromptAt: 100 } },
           { key: 'conversationContinuation', val: null },
-          { key: 'imageLimits', val: ctx.attachments.imageLimits },
         ],
       },
       {

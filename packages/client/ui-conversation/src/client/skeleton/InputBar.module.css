@@ -12,11 +12,41 @@
 
 .dock {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  max-width: 100%;
+  gap: 4px 12px;
+  max-width: min(100%, var(--dsh-composer-card-max-width));
   padding-top: 4px;
+}
+
+/* Plugins may set their resting display inline. Opting into the group gives
+   the composer control over visibility while the disclosure is closed. */
+.folded [data-composer-tools] [data-composer-auxiliary],
+.folded .dock [data-composer-auxiliary] {
+  display: none !important;
+}
+
+.more {
+  flex: none;
+  padding: 1px 8px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+  cursor: pointer;
+}
+
+.more[aria-expanded='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+@media (hover: hover) {
+  .more:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 /* The docked composer reserves one statistics row before its readings
@@ -327,6 +357,13 @@
   .trailing {
     gap: 8px;
   }
+
+  .tools,
+  .trailing,
+  .standardControls {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
 }
 
 /* The attachment and send controls share a diameter and vertical center. */
@@ -455,7 +492,7 @@
   cursor: pointer;
 }
 
-.standardControls { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.standardControls { display: flex; align-items: center; gap: inherit; min-width: 0; }
 .tools[hidden], .standardControls[hidden] { display: none; }
 .trailingActive { flex: 1; margin-left: 0; }
 .activity { display: flex; align-items: center; flex: none; }

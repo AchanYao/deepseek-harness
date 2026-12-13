@@ -471,7 +471,7 @@ export interface PluginManagerFace {
    * @param target - the exact spec, optional registry, and the name and version the dialog shows.
    */
   installFrom: (target: PluginTabInstall) => void
-  /** Hide immediately, abort a check, or request cancellation while retaining the Host-owned installation. */
+  /** Hide a pending installation without cancelling it; abort a preflight check on dismissal. */
   closeInstall: () => void
   editInstallSpec: (text: string) => void
   /** Check the spec with the Host, then install it; from the failed screen, run it again. */
@@ -795,7 +795,6 @@ export class PluginManagerController {
       closeInstall: () => {
         if (isInstallPending(this.getSnapshot().install.phase)) {
           this.patchInstall({ open: false })
-          void this.cancelInstall()
           return
         }
         this.abortInspect()

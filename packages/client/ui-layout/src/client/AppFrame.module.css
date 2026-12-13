@@ -324,9 +324,7 @@
   z-index: 71;
   box-sizing: border-box;
   border-right: none;
-  contain: layout style paint;
-  will-change: transform;
-  transform: translateX(0);
+  transform: none;
   visibility: visible;
   transition: transform var(--ds-transition-duration-slow) var(--ds-ease-in-out);
 }

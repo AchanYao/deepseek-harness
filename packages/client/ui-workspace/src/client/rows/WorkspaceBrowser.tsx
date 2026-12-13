@@ -37,7 +37,7 @@ import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { DirectoryFlowOwnerProps, WorkspaceBrowserProps } from '../contract/slots.ts'
 import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
 import {
-  currentRowSessionId, deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, sessionSearchIndex, owningGroupKey,
+  currentRowSessionId, panelActive, deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, sessionSearchIndex, owningGroupKey,
   owningParentFolder, pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
 } from '../tree.ts'
 import { ProjectRowItem, type RowDragProps, SearchResultItem, SessionNodeItem } from './Rows.tsx'
@@ -353,7 +353,7 @@ const SessionTree = memo(function SessionTree({
   revealSessionId, onSessionRevealed, shortcuts,
   drawerCollapsedRef, markDrawerDirty,
 }: SessionTreeProps) {
-  const panelActive = usePanelInfo(info => info.activePanelId !== null)
+  const covered = usePanelInfo(panelActive)
   const liveStatuses = useSessionStatus(s => s)
   const committedStatusesRef = useRef(liveStatuses)
   let statuses = liveStatuses
@@ -363,9 +363,7 @@ const SessionTree = memo(function SessionTree({
   } else {
     committedStatusesRef.current = liveStatuses
   }
-  const current = panelActive
-    ? undefined
-    : currentRowSessionId(list)
+  const current = currentRowSessionId(list, covered)
   const revealGroup = revealSessionId === undefined || !workspaceReady
     ? undefined
     : owningGroupKey(workspaces, revealSessionId)
@@ -827,7 +825,7 @@ const FlatList = memo(function FlatList({
   sessionIds: readonly SessionId[]
 }) {
   const revealSession = useCallback((node: SessionNode): void => { onSessionRevealed(node.id) }, [onSessionRevealed])
-  const panelActive = usePanelInfo(info => info.activePanelId !== null)
+  const covered = usePanelInfo(panelActive)
   const liveStatuses = useSessionStatus(s => s)
   const committedStatusesRef = useRef(liveStatuses)
   let statuses = liveStatuses
@@ -844,9 +842,7 @@ const FlatList = memo(function FlatList({
   const [drag, setDrag] = useState<DragState | null>(null)
   const dropCommitted = useRef(false)
   useNativeDragAcceptance(drag !== null)
-  const currentId = panelActive
-    ? undefined
-    : currentRowSessionId(list)
+  const currentId = currentRowSessionId(list, covered)
   const [storedWatermark, setStoredWatermark] = useState(FLAT_SESSION_WATERMARK_BASE)
   const [watermarkMotionKey, setWatermarkMotionKey] = useState(0)
   const baseline = Math.max(FLAT_SESSION_WATERMARK_BASE, requiredWatermark(rows, currentId, revealSessionId))
@@ -1001,8 +997,11 @@ function SearchResults({
   resultLimit,
   usePanelInfo,
   useSessionAccess,
+  renderSlot,
   t,
-}: Pick<WorkspaceBrowserProps, 'useSessions' | 'useSessionStatus' | 'open' | 't' | 'usePanelInfo' | 'useSessionAccess'> & {
+}: Pick<
+  WorkspaceBrowserProps, 'useSessions' | 'useSessionStatus' | 'open' | 't' | 'usePanelInfo' | 'useSessionAccess'
+> & PropsRenderSlots<'sidebar.session.search.meta'> & {
   workspaces: readonly WorkspaceView[]
   archivedSessionIds: readonly SessionNode['id'][]
   /** Search matches follow the archived filter selected for the list. */
@@ -1013,7 +1012,7 @@ function SearchResults({
   remote: RemoteSearchState
   resultLimit: number
 }) {
-  const panelActive = usePanelInfo(info => info.activePanelId !== null)
+  const covered = usePanelInfo(panelActive)
   const list = useSessions(s => s)
   const statuses = useSessionStatus(s => s)
   const currentRemote = remote.query === query
@@ -1046,9 +1045,7 @@ function SearchResults({
     [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, index],
   )
   const pending = currentRemote.status === 'loading'
-  const currentId = panelActive
-    ? undefined
-    : currentRowSessionId(list)
+  const currentId = currentRowSessionId(list, covered)
 
   return (
     <div className={clsx(css.treeBody, css.wide)}>
@@ -1061,6 +1058,7 @@ function SearchResults({
               currentId={currentId}
               onOpen={open}
               onUnarchive={onUnarchive}
+              renderSlot={renderSlot}
               useSessionAccess={useSessionAccess}
               t={t}
             />
@@ -1127,6 +1125,8 @@ export function WorkspaceBrowser({
   useShortcuts,
   useWorkspaceShortcuts,
   requestSearch,
+  setSearchQuery,
+  dismissSearch,
   requestAddWorkspace,
   closeAddWorkspace,
   setDirectoryBusy,
@@ -1332,30 +1332,29 @@ export function WorkspaceBrowser({
   const saveSessionOrder = useCallback((accountKey: string, order: readonly string[]): void => {
     actions.setSessionOrder(accountKey, order, buildAllSessionOrdersRef.current())
   }, [actions])
-  // The query outlives the tree and the input (both wide-only) so collapsing
-  // does not silently drop an in-progress filter.
-  const [query, setQuery] = useState('')
-  const [searchExpanded, setSearchExpanded] = useState(false)
+  // A dismissed query stays private until the next search request.
+  const searchExpanded = shortcutState.searchRequest !== 0
+  const query = searchExpanded ? shortcutState.searchQuery : ''
   const [searchSpacingMotionEnabled, setSearchSpacingMotionEnabled] = useState(false)
   const [searchOnExpand, setSearchOnExpand] = useState(false)
   const [lastSearchRequest, setLastSearchRequest] = useState(0)
   // Search state must commit before the effect expands the shell's external store.
   if (lastSearchRequest !== shortcutState.searchRequest) {
     setLastSearchRequest(shortcutState.searchRequest)
-    if (shortcutState.searchRequest !== 0) {
-      setSearchExpanded(true)
+    if (searchExpanded) {
       setSearchSpacingMotionEnabled(wide)
       if (!wide) setSearchOnExpand(true)
     }
   }
   // Search gestures animate spacing; entering wide layout from the rail lands at its final geometry.
   if (!wide && searchSpacingMotionEnabled) setSearchSpacingMotionEnabled(false)
-  const changeSearchExpanded = useCallback((expanded: boolean): void => {
+  const closeSearch = useCallback((mode: 'remember' | 'clear'): void => {
     setSearchSpacingMotionEnabled(wide)
-    setSearchExpanded(expanded)
-  }, [wide])
+    setSearchOnExpand(false)
+    dismissSearch(mode)
+  }, [wide, dismissSearch])
   const [revealSessionId, setRevealSessionId] = useState<SessionId | undefined>(undefined)
-  const normalizedQuery = sanitizeSearchQuery(query).trim()
+  const normalizedQuery = query.trim()
   const [remoteSearch, setRemoteSearch] = useState<RemoteSearchState>({
     query: '',
     status: 'idle',
@@ -1363,6 +1362,7 @@ export function WorkspaceBrowser({
     hasMore: false,
   })
   const searchRoot = useRef<HTMLDivElement | null>(null)
+  const searchButton = useRef<HTMLButtonElement | null>(null)
   const searchInput = useRef<HTMLInputElement | null>(null)
   // The list area is this section's own vertical scroller; the sidebar hands wheel
   // scrolling over its viewport to it once the navigation has moved away.
@@ -1410,10 +1410,9 @@ export function WorkspaceBrowser({
       return
     }
     setRevealSessionId(sessionId)
-    setQuery('')
-    changeSearchExpanded(false)
+    closeSearch('remember')
     open(sessionId)
-  }, [archivedSessionIds, changeSearchExpanded, notifyArchivedNotOpenable, open])
+  }, [archivedSessionIds, closeSearch, notifyArchivedNotOpenable, open])
   const acknowledgeSessionReveal = useCallback((sessionId: SessionId): void => {
     setRevealSessionId(current => current === sessionId ? undefined : current)
   }, [])
@@ -1457,11 +1456,11 @@ export function WorkspaceBrowser({
       if (searchRoot.current?.contains(event.target as Node) === true) return
       searchInput.current?.blur()
       if (normalizedQuery !== '') return
-      changeSearchExpanded(false)
+      closeSearch('clear')
     }
     document.addEventListener('click', onClick)
     return () => { document.removeEventListener('click', onClick) }
-  }, [normalizedQuery, wide, searchExpanded, searchOnExpand])
+  }, [normalizedQuery, wide, searchExpanded, searchOnExpand, closeSearch])
 
   useEffect(() => {
     if (normalizedQuery === '') {
@@ -1534,20 +1533,18 @@ export function WorkspaceBrowser({
               className={clsx(css.search, searchExpanded && css.searchExpanded)}
               onClick={() => {
                 closeAddWorkspace()
-                changeSearchExpanded(true)
+                if (!searchExpanded) requestSearch()
                 focusSearch()
               }}
             >
               <Tooltip label={t('search')} shortcutKeys={searchShortcut?.keys} side="bottom" delayMs={500} disabled={searchExpanded} portal>
                 <button
+                  ref={searchButton}
                   type="button"
                   className={css.searchButton}
                   aria-label={t('search.sessions.aria')}
                   aria-keyshortcuts={searchShortcut?.aria}
                   aria-expanded={searchExpanded}
-                  onClick={() => {
-                    requestSearch()
-                  }}
                 >
                   <IconSearchOutlineRegular size={searchExpanded ? 11 : 14} />
                 </button>
@@ -1560,11 +1557,11 @@ export function WorkspaceBrowser({
                 maxLength={SEARCH_QUERY_MAX_CODE_UNITS}
                 value={query}
                 tabIndex={searchExpanded ? 0 : -1}
-                onChange={(e) => { setQuery(sanitizeSearchQuery(e.target.value)) }}
+                onChange={(e) => { setSearchQuery(sanitizeSearchQuery(e.target.value)) }}
                 onKeyDown={(e) => {
-                  if (e.key !== 'Escape') return
-                  setQuery('')
-                  changeSearchExpanded(false)
+                  if (e.key !== 'Escape' || e.nativeEvent.isComposing) return
+                  closeSearch('remember')
+                  searchButton.current?.focus({ preventScroll: true })
                 }}
               />
               {searchExpanded && (
@@ -1574,8 +1571,8 @@ export function WorkspaceBrowser({
                   aria-label={t('search.clear')}
                   onClick={(e) => {
                     e.stopPropagation()
-                    setQuery('')
-                    changeSearchExpanded(false)
+                    closeSearch('clear')
+                    searchButton.current?.focus({ preventScroll: true })
                   }}
                 >
                   <IconCloseFillRegular />
@@ -1661,6 +1658,7 @@ export function WorkspaceBrowser({
               useSessions={useSessions}
               useSessionStatus={useSessionStatus}
               open={openSearchResult}
+              renderSlot={renderSlot}
               onUnarchive={onSessionUnarchive}
               workspaces={workspaces}
               archivedSessionIds={archivedSessionIds}

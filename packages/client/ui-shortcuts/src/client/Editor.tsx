@@ -18,7 +18,7 @@ type EditorProps = InjectFace<EditorInjected> & PropsLocale<'shortcuts'> & {
 }
 
 /**
- * Save a released physical combination against the configuration the user reviewed.
+ * Save ordinary combinations on release. Explicit Tab/Escape recordings require confirmation.
  * @param props - command, accepted snapshots, and storage/feedback callbacks.
  * @returns inline command controls; failures retain the draft and allow another recording.
  */
@@ -31,6 +31,7 @@ EditorProps) {
   const [revision, setRevision] = useState<ShortcutRevision>(config.revision)
   const [candidate, setCandidate] = useState<ShortcutBinding | null>(null)
   const [captured, setCaptured] = useState(false)
+  const [mode, setMode] = useState<'quick' | 'special' | 'review'>('quick')
   const [busy, setBusy] = useState(false)
   const [nativeReady, setNativeReady] = useState(runtime === 'web')
   const [message, setMessage] = useState('')
@@ -70,8 +71,8 @@ EditorProps) {
     if (config.status !== 'ready') { report(config.status === 'loading' ? t('not-ready') : shortcutReadFailure(config, runtime, t)); return }
     void save({ type: 'set', id, binding })
   }
-  const handlers = useRef({ capture, report, onClose })
-  useLayoutEffect(() => { handlers.current = { capture, report, onClose } })
+  const handlers = useRef({ capture, report, onClose, mode })
+  useLayoutEffect(() => { handlers.current = { capture, report, onClose, mode } })
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
@@ -88,7 +89,8 @@ EditorProps) {
     restart.current = reset
     const down = (event: KeyboardEvent): void => {
       if (composition.guards(event) || event.getModifierState('AltGraph')) { if (desktopChords) reset(); return }
-      if ((!desktopChords || document.activeElement !== recorder.current) && event.key === 'Escape' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+      if (event.key === 'Escape' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+        reset()
         event.preventDefault(); event.stopPropagation()
         if (!event.repeat && !writing.current) handlers.current.onClose()
         return
@@ -99,8 +101,16 @@ EditorProps) {
       if (dead) { dead = false; return }
       const modifiers = (['control', 'alt', 'shift', 'meta'] as const).filter(value => ({ control: event.ctrlKey,
         alt: event.altKey, shift: event.shiftKey, meta: event.metaKey })[value])
-      const recordTab = desktopChords || (platform === 'macos' || platform === 'windows') && modifiers.length >= 3
-      if (document.activeElement !== recorder.current || (event.key === 'Tab' && !recordTab)) return
+      if (document.activeElement !== recorder.current) return
+      if (handlers.current.mode === 'review') return
+      const special = handlers.current.mode === 'special'
+      if (!special && (event.key === 'Tab' || event.key === 'Escape')) {
+        reset()
+        if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) return
+        event.preventDefault(); event.stopPropagation()
+        if (!writing.current && !event.repeat) handlers.current.report(t('special-help'))
+        return
+      }
       event.preventDefault(); event.stopPropagation()
       if (writing.current || event.repeat) return
       if (/^(Control|Alt|Shift|Meta)(Left|Right)$/u.test(event.code)) {
@@ -117,7 +127,8 @@ EditorProps) {
       try {
         const codes: [string, ...string[]] = [event.code, ...desktopChords ? [...held].filter(value => value !== event.code) : []]
         pending = describeBinding({ code: codes[0], ...(codes[1] === undefined ? {} : { secondCode: codes[1] }), modifiers }).binding
-        setCandidate(pending); setCaptured(desktopChords); setMessage(''); setRetry(null)
+        if (!special) setMode('quick')
+        setCandidate(pending); setCaptured(desktopChords || special); setMessage(''); setRetry(null)
       } catch (_error) { blocked = desktopChords; pending = null; handlers.current.report(t('unsupported-key')) }
     }
     const up = (event: KeyboardEvent): void => {
@@ -129,17 +140,25 @@ EditorProps) {
       // macOS can omit the character keyup while Command is held.
       if (desktopChords && (held.size === 0 || platform === 'macos' && /^Meta(Left|Right)$/u.test(event.code))) { held.clear(); blocked = false }
       if (binding === null) return
+      if (handlers.current.mode === 'special') {
+        setCandidate(binding)
+        setMode('review')
+        return
+      }
       handlers.current.capture(binding, targetId)
     }
-    const blur = (): void => { reset(); if (desktopChords) { setCandidate(null); setCaptured(false) } }
+    const blur = (): void => {
+      reset()
+      if (handlers.current.mode === 'review') return
+      setMode('quick')
+      if (desktopChords) { setCandidate(null); setCaptured(false) }
+    }
     const focus = (): void => { if (document.activeElement !== recorder.current) blur() }
     document.addEventListener('keydown', down, true)
     document.addEventListener('keyup', up, true)
     window.addEventListener('blur', blur)
-    if (desktopChords) {
-      document.addEventListener('focusin', focus, true)
-      document.addEventListener('compositionstart', blur, true)
-    }
+    document.addEventListener('focusin', focus, true)
+    document.addEventListener('compositionstart', blur, true)
     return () => {
       disposed = true
       composition.dispose()
@@ -156,6 +175,24 @@ EditorProps) {
     if (nativeReady && element !== null) focusWithoutRing(element)
   }, [nativeReady])
   const readonly = busy || stale || config.status !== 'ready'
+  const begin = (next: 'quick' | 'special'): void => {
+    if (writing.current) return
+    restart.current()
+    setMode(next)
+    setCandidate(null)
+    setCaptured(false)
+    setMessage('')
+    setRetry(null)
+    recorder.current?.focus()
+  }
+  const help = (): string => {
+    if (message !== '') return message
+    if (mode === 'review') return describeBinding(candidate).keys.join(' ')
+    if (mode === 'special') return t('special-help')
+    if (runtime === 'desktop') return t('record-help')
+    if (platform === 'linux') return t('web-help')
+    return t(platform === 'windows' ? 'windows-web-help' : 'macos-web-help')
+  }
   const review = stale && <div className={css.review}>
     <span>{t('stale')}</span><button type="button" className={css.inlineAction} disabled={busy}
       onClick={() => { setRevision(config.revision); setMessage('') }}>{t('review')}</button>
@@ -165,15 +202,23 @@ EditorProps) {
       <button type="button" className={css.inlineAction} disabled={readonly} onClick={() => { void save({ type: 'reset', id: target.id }) }}>{t('reset')}</button>
       {target.binding !== null && <button type="button" className={css.inlineAction} disabled={readonly}
         onClick={() => { void save({ type: 'set', id: target.id, binding: null }) }}>{t('clear')}</button>}
+      {platform !== 'linux' && mode !== 'review' && !stale && (
+        <button type="button" className={css.inlineAction} disabled={!nativeReady || readonly}
+          aria-label={t('special-help')} aria-pressed={mode === 'special'}
+          onClick={() => { begin('special') }}>{t('special')}</button>
+      )}
       <button ref={recorder} type="button" className={clsx(css.recorder, message && css.invalid)} disabled={!nativeReady} aria-disabled={busy || !nativeReady}
         onBlur={() => { restart.current() }}
         aria-label={t('record')} aria-invalid={message !== ''} aria-describedby={descriptionId}
-        onClick={() => { if (!writing.current) { restart.current(); setCaptured(false); setMessage(''); setRetry(null) } }}>
+        onClick={() => { begin('quick') }}>
         {captured && message === '' ? <ShortcutKeys keys={describeBinding(candidate).keys} className={css.recorded} /> : t('record')}
       </button>
+      {mode === 'review' && candidate !== null && (
+        <button type="button" className={css.inlineAction} disabled={readonly} aria-describedby={descriptionId}
+          onClick={() => { setMode('quick'); capture(candidate, target.id) }}>{t('confirm')}</button>
+      )}
     </div>
-    <span id={descriptionId} className={css.srOnly}>{message || (desktopChords ? '' : t(runtime === 'web'
-      ? platform === 'windows' ? 'windows-web-help' : platform === 'macos' ? 'macos-web-help' : 'web-help' : 'record-help'))}</span>
+    <span id={descriptionId} className={css.srOnly}>{help()}</span>
     {review}
     {retry !== null && !stale && <button type="button" className={css.inlineAction} disabled={readonly}
       onClick={() => { capture(retry, target.id) }}>{t('retry-save')}</button>}

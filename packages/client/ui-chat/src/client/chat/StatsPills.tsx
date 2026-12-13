@@ -181,7 +181,7 @@ const FULL_READING_TOOLTIP = { side: 'top', portal: true, delayMs: 200, onlyWhen
 /** A static reading: used when the pill has no dialog rows or the mode is Compact. */
 function PlainPill({ stat, icon, label, text }: PillContent) {
   return (
-    <span className={css.anchor} data-composer-stat={stat}>
+    <span className={css.anchor} data-composer-stat={stat} data-composer-auxiliary>
       {/* No dialog carries a static reading, so a tap also pins the full text. */}
       <Tooltip label={text} {...FULL_READING_TOOLTIP} openOnClick>
         <span className={css.pill}>
@@ -205,7 +205,7 @@ function DialogPill({ stat, icon, label, text, title, titleValue, children }: Pi
 }) {
   const { open, setOpen, rootRef, panelRef, anchorName } = useStatDialog()
   return (
-    <span ref={rootRef} style={{ anchorName }} className={css.anchor} data-composer-stat={stat}>
+    <span ref={rootRef} style={{ anchorName }} className={css.anchor} data-composer-stat={stat} data-composer-auxiliary>
       {/* The open dialog already shows every figure; a tooltip would cover it. */}
       <Tooltip label={text} {...FULL_READING_TOOLTIP} disabled={open}>
         <button

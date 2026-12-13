@@ -2,6 +2,7 @@
 export const zh = {
   'edit-label': '修改{command}快捷键',
   record: '按下快捷键', 'record-help': '松开组合键即保存。Tab 切换操作，Esc 退出录键。',
+  special: 'Tab / Esc', 'special-help': '录入 Tab 或带修饰键的 Esc', confirm: '确认',
   'web-help': '浏览器可用组合：Mod+/、Mod+Shift+,、Mod+Shift+.。Mod 在 Mac 上为 Command，其他系统为 Ctrl。',
   'unsupported-key': '暂不支持这个按键。', reserved: '此组合由系统或文本编辑操作保留。',
   'modifier-required': '请同时按下 Command、Ctrl 或 Alt 修饰键。',
@@ -37,6 +38,7 @@ export const zh = {
 export const en: Record<keyof typeof zh, string> = {
   'edit-label': 'Edit shortcut for {command}',
   record: 'Press a shortcut', 'record-help': 'Release the keys to save. Tab moves between actions; Esc cancels.',
+  special: 'Tab / Esc', 'special-help': 'Record Tab or modified Esc', confirm: 'Confirm',
   'web-help': 'Browser combinations: Mod+/, Mod+Shift+,, Mod+Shift+.. Mod is Command on Mac and Ctrl elsewhere.',
   'unsupported-key': 'This key is not supported.', reserved: 'This combination is reserved for system or text editing actions.',
   'modifier-required': 'Include Command, Ctrl, or Alt in the combination.',
@@ -74,6 +76,7 @@ export const ja = {
   'edit-label': '{command}のショートカットを編集',
   'record': 'ショートカットを押してください',
   'record-help': 'キーを離すと保存されます。Tab でアクション間を移動、Esc でキャンセルします。',
+  special: 'Tab / Esc', 'special-help': 'Tab または修飾キー付きの Esc を記録', confirm: '確認',
   'web-help': 'ブラウザの組み合わせ: Mod+/、Mod+Shift+,、Mod+Shift+.。Mod は Mac では Command、それ以外では Ctrl です。',
   'unsupported-key': 'このキーはサポートされていません。',
   'reserved': 'この組み合わせはシステム操作またはテキスト編集操作に予約されています。',
@@ -133,6 +136,7 @@ export const ja = {
 export const es = {
   'edit-label': 'Editar acceso directo para {command}',
   record: 'Presione un atajo', 'record-help': 'Suelta las teclas para guardar. La pestaña se mueve entre acciones; Esc se cancela.',
+  special: 'Tab / Esc', 'special-help': 'Grabar Tab o Esc con modificadores', confirm: 'Confirmar',
   'web-help': 'Combinaciones de navegador: Mod+/, Mod+Shift+, Mod+Shift+... Mod es Comando en Mac y Ctrl en otros lugares.',
   'unsupported-key': 'Esta clave no es compatible.', reserved: 'Esta combinación está reservada para acciones de edición de texto o del sistema.',
   'modifier-required': 'Incluya Comando, Ctrl o Alt en la combinación.',
@@ -169,6 +173,7 @@ export const es = {
 export const fr = {
   'edit-label': 'Modifier le raccourci pour {command}',
   record: 'Appuyez sur un raccourci', 'record-help': "Relâchez les touches pour enregistrer. L'onglet se déplace entre les actions ; Esc annule.",
+  special: 'Tab / Esc', 'special-help': 'Enregistrer Tab ou Échap avec modificateur', confirm: 'Confirmer',
   'web-help': 'Combinaisons de navigateur : Mod+/, Mod+Shift+,, Mod+Shift+.. Mod est Command sur Mac et Ctrl ailleurs.',
   'unsupported-key': "Cette clé n'est pas prise en charge.", reserved: "Cette combinaison est réservée aux actions système ou d'édition de texte.",
   'modifier-required': 'Incluez Commande, Ctrl ou Alt dans la combinaison.',
@@ -205,6 +210,7 @@ export const fr = {
 export const de = {
   'edit-label': 'Verknüpfung für {command} bearbeiten',
   record: 'Drücken Sie eine Verknüpfung', 'record-help': 'Lassen Sie die Tasten los, um zu speichern. Tab bewegt sich zwischen Aktionen; Esc bricht ab.',
+  special: 'Tab / Esc', 'special-help': 'Tab oder Esc mit Zusatztaste aufnehmen', confirm: 'Bestätigen',
   'web-help': 'Browserkombinationen: Mod+/, Mod+Umschalt+,, Mod+Umschalt+.. Mod ist Befehl auf dem Mac und Strg anderswo.',
   'unsupported-key': 'Dieser Schlüssel wird nicht unterstützt.', reserved: 'Diese Kombination ist für System- oder Textbearbeitungsaktionen reserviert.',
   'modifier-required': 'Fügen Sie Befehl, Strg oder Alt in die Kombination ein.',
@@ -241,6 +247,7 @@ export const de = {
 export const ru = {
   'edit-label': 'Изменить ярлык для {command}',
   record: 'Нажмите ярлык', 'record-help': 'Отпустите клавиши для сохранения. Tab перемещается между действиями; Esc отменяет.',
+  special: 'Tab / Esc', 'special-help': 'Записать Tab или Esc с модификатором', confirm: 'Подтвердить',
   'web-help': 'Комбинации браузера: Mod+/, Mod+Shift+, Mod+Shift+.. Mod — это команда на Mac, а в других местах — Ctrl.',
   'unsupported-key': 'Этот ключ не поддерживается.', reserved: 'Эта комбинация зарезервирована для системных действий или действий по редактированию текста.',
   'modifier-required': 'Включите в комбинацию Command, Ctrl или Alt.',
@@ -277,6 +284,7 @@ export const ru = {
 export const pt = {
   'edit-label': 'Editar atalho para {command}',
   record: 'Pressione um atalho', 'record-help': 'Solte as teclas para salvar. A guia se move entre as ações; Esc cancela.',
+  special: 'Tab / Esc', 'special-help': 'Gravar Tab ou Esc com modificador', confirm: 'Confirmar',
   'web-help': 'Combinações de navegador: Mod+/, Mod+Shift+,, Mod+Shift+.. Mod é Command no Mac e Ctrl em outros lugares.',
   'unsupported-key': 'Esta chave não é suportada.', reserved: 'Esta combinação é reservada para ações de sistema ou edição de texto.',
   'modifier-required': 'Inclua Command, Ctrl ou Alt na combinação.',

@@ -94,6 +94,8 @@ export type QueueAction =
   }
   | { readonly kind: 'remove' }
   | { readonly kind: 'steer' }
+  /** Move a queued occurrence only into the specified open turn. */
+  | { readonly kind: 'steer-in-turn'; readonly turn: number }
 
 /** One Session list entry. */
 export interface SessionSummary {
@@ -146,9 +148,15 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     }
     'session/attachment-invalid': { readonly reason: string }
     'session/queue-item-not-found': { readonly itemId: MessageId }
-    'session/steer-unavailable': { readonly itemId: MessageId }
+    'session/steer-unavailable': {
+      readonly itemId: MessageId
+      /** Next-turn occurrences at refusal, when the turn-bound request reached a live Agent. */
+      readonly queuedIds?: readonly MessageId[]
+    }
     'session/title-invalid': { readonly sessionId: SessionId }
     'session/fork-unavailable': { readonly sessionId: SessionId }
+    /** The child is available in the Session store or persistence, but Agent setup failed. */
+    'session/fork-start-failed': { readonly sessionId: SessionId }
     'session/migration-required': { readonly sessionId: SessionId }
     'subagent/not-found': {
       readonly parentSessionId: SessionId
@@ -307,9 +315,11 @@ export interface SessionUpdateQueueValue {
   readonly accepted: true
 }
 
-/** Active-turn cancellation request. */
+/** Interrupt a turn or stop the entire run, including queued inputs. */
 export interface SessionCancelRequest {
   readonly sessionId: SessionId
+  /** Keep pending messages by default. Explicit false also clears the inbox of an idle Agent. */
+  readonly keepInbox?: boolean
 }
 
 /** Receipt after cancellation is admitted to the live Agent. */

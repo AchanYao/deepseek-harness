@@ -142,10 +142,12 @@ it('cancels installation, retries and highlights the enabled plugin at 40% alpha
       await dialog.getByText('正在准备安装…', { exact: true }).waitFor()
       await compareOrRefreshGolden(fileURLToPath(new URL('./expected/plugin-install-cancel/preparing.expected.md', import.meta.url)),
         await captureStableAria(page, '[role="dialog"]', scaffold.workspaceCwd), webSnapshotMode())
-      await dialog.getByRole('button', { name: '取消安装并关闭', exact: true }).click()
+      await dialog.getByRole('button', { name: '收起安装进度', exact: true }).click()
       await dialog.waitFor({ state: 'hidden' })
-      await cancellationArrived.promise
       await panel.getByRole('button', { name: '查看安装任务', exact: true }).click()
+      await dialog.getByText('正在准备安装…', { exact: true }).waitFor()
+      await dialog.getByRole('button', { name: '取消安装', exact: true }).click()
+      await cancellationArrived.promise
       await dialog.getByText('正在停止安装…', { exact: true }).first().waitFor()
       await page.keyboard.press('Escape')
       await dialog.waitFor({ state: 'hidden' })

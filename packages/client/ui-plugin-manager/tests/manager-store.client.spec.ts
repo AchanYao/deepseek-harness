@@ -170,7 +170,7 @@ describe('sortPackages', () => {
 })
 
 describe('PluginManagerController', () => {
-  it.each(['before', 'after'] as const)('closes immediately and retries an early cancellation when acceptance arrives %s its reply', async (order) => {
+  it.each(['before', 'after'] as const)('hides without cancelling and retries an explicit early cancellation when acceptance arrives %s its reply', async (order) => {
     const install = deferred<ReturnType<typeof ok<ChangeResult>>>()
     const firstCancel = deferred<ReturnType<typeof ok<{ status: 'not-running' }>>>()
     const stopped = deferred<ReturnType<typeof ok<{ status: 'cancelled' }>>>()
@@ -183,9 +183,12 @@ describe('PluginManagerController', () => {
     face.runInstall()
     const requestId = await started()
     face.closeInstall()
-    expect(state().install).toMatchObject({ open: false, phase: 'cancelling', requestId })
-    expect(plugins.cancelInstall).toHaveBeenCalledExactlyOnceWith(requestId)
+    expect(state().install).toMatchObject({ open: false, phase: 'starting', requestId })
+    expect(plugins.cancelInstall).not.toHaveBeenCalled()
     face.openInstall()
+    face.cancelInstall()
+    expect(state().install).toMatchObject({ open: true, phase: 'cancelling', requestId })
+    expect(plugins.cancelInstall).toHaveBeenCalledExactlyOnceWith(requestId)
     face.runInstall()
     expect(state().install).toMatchObject({ open: true, requestId, spec: 'slow' })
     expect(plugins.installBundle).toHaveBeenCalledOnce()
@@ -591,7 +594,7 @@ describe('PluginManagerController', () => {
     face.confirm()
     expect(state().confirm).toBeNull()
     await vi.waitFor(() => { expect(plugins.removeBundle).toHaveBeenCalledExactlyOnceWith(BUNDLE.name) })
-    expect(track).toHaveBeenCalledExactlyOnceWith('confirm_uninstall_plugin', { plugin_name: BUNDLE.name })
+    expect(track).not.toHaveBeenCalled()
     await vi.waitFor(() => { expect(state().busy).toEqual([]) })
     // A refused removal names the action it was.
     plugins.removeBundle.mockResolvedValueOnce(ok({ ...failed(), stage: 'remove', error: { code: 'not-removable' } }) as never)
@@ -624,7 +627,7 @@ describe('PluginManagerController', () => {
     const { plugins, face, state, controller, started, track } = bench({ installBundle })
     await controller.load()
     face.installFrom({ spec: 'dsh-new@1.0.0', registry: 'https://r.example/', title: 'New', version: '1.0.0' })
-    expect(track).not.toHaveBeenCalledWith('plugin_add_button_click', {})
+    expect(track).not.toHaveBeenCalled()
     expect(state().install).toMatchObject({ open: true, spec: 'dsh-new@1.0.0', confirmed: { title: 'New', version: '1.0.0' }, registry: { kind: 'custom', url: 'https://r.example/' } })
     await started()
     expect(plugins.inspect).toHaveBeenCalledWith('dsh-new@1.0.0', { registry: 'https://r.example/' }, expect.any(AbortSignal))
@@ -632,7 +635,8 @@ describe('PluginManagerController', () => {
     face.installFrom({ spec: 'dsh-other@2.0.0', title: 'Other', version: '2.0.0' })
     expect(state().install).toMatchObject({ open: true, spec: 'dsh-new@1.0.0' })
     gate.resolve(ok({ ...APPLIED, bundle: 'dsh-new' }))
-    await vi.waitFor(() => { expect(state().install.requestId).toBeUndefined() })
+    await vi.waitFor(() => { expect(state().install).toMatchObject({ phase: 'done', installed: 'dsh-new' }) })
+    expect(plugins.cancelInstall).not.toHaveBeenCalled()
     face.closeInstall()
     face.installFrom({ spec: 'dsh-other@2.0.0', title: 'Other', version: '2.0.0' })
     expect(state().install).toMatchObject({ open: true, spec: 'dsh-other@2.0.0', registry: { kind: 'offered', registry: null } })
@@ -753,7 +757,7 @@ describe('PluginManagerController', () => {
     expect(plugins.setBundleEnabled).not.toHaveBeenCalled()
     face.closeInstall()
     expect(enabled).toBe(false)
-    expect(track).toHaveBeenCalledWith('install_plugin_result', expect.objectContaining({ error_reason: 'user_cancelled' }))
+    expect(track).not.toHaveBeenCalled()
     face.openInstall()
     face.editInstallSpec(shipped.name)
     face.runInstall()
@@ -765,7 +769,7 @@ describe('PluginManagerController', () => {
     expect(state().highlight).toBe(shipped.name)
     expect(plugins.inspect).not.toHaveBeenCalled()
     expect(plugins.installBundle).not.toHaveBeenCalled()
-    expect(track).toHaveBeenCalledWith('install_plugin_result', expect.objectContaining({ is_success: true, plugin_name: shipped.name }))
+    expect(track).not.toHaveBeenCalled()
     // The same name cannot start another activation after it is enabled.
     face.openInstall()
     face.editInstallSpec(shipped.name)
@@ -929,6 +933,11 @@ describe('PluginManagerController', () => {
     const requestId = await started()
     controller.installProgress({ requestId, phase: 'installing' })
     face.closeInstall()
+    expect(state().install).toMatchObject({ open: false, phase: 'running', requestId })
+    expect(plugins.cancelInstall).not.toHaveBeenCalled()
+    face.openInstall()
+    face.cancelInstall()
+    face.closeInstall()
     expect(state().install).toMatchObject({ open: false, phase: 'cancelling', requestId })
     if (status === 'cancelled') {
       await vi.waitFor(() => { expect(state().install).toMatchObject({ open: false, phase: 'idle', spec: 'slow' }) })
@@ -977,6 +986,7 @@ describe('PluginManagerController', () => {
     face.editInstallSpec('slow')
     face.runInstall()
     const requestId = await started()
+    face.cancelInstall()
     face.closeInstall()
     await vi.waitFor(() => { expect(state().install.failure?.uncertainty).toBe('acceptance') })
     controller.appendLog({ requestId, jobId: 'j1', argv: ['pnpm', 'add', 'slow'], cwd: '/p', stream: 'stdout', text: 'Waiting for download' })
@@ -997,6 +1007,7 @@ describe('PluginManagerController', () => {
     face.editInstallSpec('slow')
     face.runInstall()
     const requestId = await started()
+    face.cancelInstall()
     face.closeInstall()
     await vi.waitFor(() => { expect(state().install).toMatchObject({ open: false, phase: 'unconfirmed' }) })
     controller.installProgress({ requestId, phase: 'installing' })
@@ -1017,6 +1028,7 @@ describe('PluginManagerController', () => {
     face.editInstallSpec('slow')
     face.runInstall()
     const requestId = await started()
+    face.cancelInstall()
     face.closeInstall()
     pending.resolve(refused('gateway/internal', 'offline'))
     await vi.waitFor(() => { expect(state().install).toMatchObject({ open: false, phase: 'unconfirmed', requestId }) })
@@ -1044,6 +1056,7 @@ describe('PluginManagerController', () => {
     const requestId = await started()
     original.resolve(refused('gateway/internal', 'lost reply'))
     await vi.waitFor(() => { expect(state().install.failure?.reason).toBe('offline') })
+    face.cancelInstall()
     face.closeInstall()
     await vi.waitFor(() => { expect(plugins.waitForInstall).toHaveBeenCalledTimes(2) })
     expect(plugins.waitForInstall).toHaveBeenLastCalledWith(requestId)
@@ -1647,9 +1660,7 @@ describe('PluginManagerController', () => {
       face.runInstall()
       expect(state().install).toMatchObject({ phase: 'idle', registryError: true, registryOpen: true })
       expect(plugins.inspect).not.toHaveBeenCalled()
-      expect(track.mock.calls.filter(([event]) => event === 'install_plugin_result')).toEqual([
-        ['install_plugin_result', expect.objectContaining({ input_value: 'dsh-new', is_success: false, error_reason: 'invalid-registry' })],
-      ])
+      expect(plugins.installBundle).not.toHaveBeenCalled()
       // Typing again clears the refusal; a URL is asked as typed, trimmed.
       face.chooseRegistry({ kind: 'custom', url: ' https://npm.corp.example ' })
       expect(state().install.registryError).toBe(false)
@@ -1657,9 +1668,8 @@ describe('PluginManagerController', () => {
       expect(plugins.inspect).toHaveBeenCalledWith('dsh-new', { registry: 'https://npm.corp.example' }, expect.any(AbortSignal))
       await vi.waitFor(() => { expect(state().install.phase).toBe('done') })
       expect(plugins.installBundle).toHaveBeenCalledWith('dsh-new', expect.objectContaining({ registry: 'https://npm.corp.example/' }))
-      const results = track.mock.calls.filter(([event]) => event === 'install_plugin_result')
-      expect(results).toHaveLength(2)
-      expect(results[1]).toEqual(['install_plugin_result', expect.objectContaining({ is_success: true, plugin_name: 'dsh-new' })])
+      expect(plugins.installBundle).toHaveBeenCalledOnce()
+      expect(track).not.toHaveBeenCalled()
       // A dialog opened later, by another controller, starts from the registry last used.
       const later = bench()
       later.face.openInstall()
@@ -1906,15 +1916,14 @@ it('recognizes the official registry without a trailing slash and with uppercase
 })
 
 
-describe('desktop analytics outcomes', () => {
-  it('redacts authenticated installer URLs from click and failed-result events', async () => {
+describe('local outcomes without analytics', () => {
+  it('keeps authenticated installer URLs out of tracking calls', async () => {
     const b = bench({ inspect: vi.fn(async () => ok({ status: 'refused', problem: 'not-bundle', reason: 'refused' })) })
     b.face.openInstall()
     b.face.editInstallSpec('git+https://user:private-token@example.invalid/repo.git?token=private-token')
     b.face.runInstall()
-    await vi.waitFor(() => { expect(b.track).toHaveBeenCalledWith('install_plugin_result', expect.objectContaining({ input_value: '[git]' })) })
-    expect(b.track).toHaveBeenCalledWith('plugin_install_click', { input_value: '[git]' })
-    expect(JSON.stringify(b.track.mock.calls)).not.toContain('private-token')
+    await vi.waitFor(() => { expect(b.state().install.inputError?.problem).toBe('not-bundle') })
+    expect(b.track).not.toHaveBeenCalled()
   })
 
   it('reports input inspection failure separately from cancellation', async () => {
@@ -1922,8 +1931,9 @@ describe('desktop analytics outcomes', () => {
     b.face.openInstall()
     b.face.editInstallSpec('dsh-new')
     b.face.runInstall()
-    await vi.waitFor(() => { expect(b.track).toHaveBeenCalledWith('install_plugin_result', expect.objectContaining({ input_value: 'dsh-new', is_success: false, error_reason: 'not-bundle', duration: expect.any(Number) as number })) })
-    expect(b.track).toHaveBeenCalledWith('plugin_install_click', { input_value: 'dsh-new' })
+    await vi.waitFor(() => { expect(b.state().install.inputError).toEqual({ problem: 'not-bundle', reason: 'not a bundle' }) })
+    expect(b.plugins.installBundle).not.toHaveBeenCalled()
+    expect(b.state().notice).toBeNull()
   })
 
   it('reports unknown only after recovery confirms the result is absent', async () => {
@@ -1933,14 +1943,14 @@ describe('desktop analytics outcomes', () => {
     b.face.editInstallSpec('dsh-new')
     b.face.runInstall()
     await vi.waitFor(() => { expect(b.plugins.waitForInstall).toHaveBeenCalledTimes(1) })
-    expect(b.track.mock.calls.filter(call => call[0] === 'install_plugin_result')).toEqual([])
+    expect(b.state().install.phase).toBe('unconfirmed')
     lost.resolve(ok(null))
-    await vi.waitFor(() => { expect(b.track).toHaveBeenCalledWith('install_plugin_result', expect.objectContaining({ error_reason: 'unknown_result', is_success: false })) })
+    await vi.waitFor(() => { expect(b.state().install.phase).toBe('unknown') })
     b.face.reconcileInstall()
-    expect(b.track.mock.calls.filter(call => call[0] === 'install_plugin_result')).toHaveLength(1)
+    expect(b.plugins.waitForInstall).toHaveBeenCalledOnce()
   })
 
-  it('closing during inspection reports user_cancelled once', async () => {
+  it('ignores a late inspection result after closing', async () => {
     const inspecting = deferred<ReturnType<typeof ok<typeof INSPECTED>>>()
     const b = bench({ inspect: vi.fn(() => inspecting.promise) })
     b.face.openInstall()
@@ -1950,25 +1960,25 @@ describe('desktop analytics outcomes', () => {
     b.face.closeInstall()
     inspecting.resolve(ok(INSPECTED))
     await Promise.resolve()
-    const results = b.track.mock.calls.filter(call => call[0] === 'install_plugin_result')
-    expect(results).toHaveLength(1)
-    expect(results[0]?.[1]).toMatchObject({ error_reason: 'user_cancelled', is_success: false })
-    expect(results[0]?.[1]).not.toHaveProperty('result_status')
-    expect(results[0]?.[1]).not.toHaveProperty('plugin_type')
+    expect(b.state().install.open).toBe(false)
+    expect(b.track).not.toHaveBeenCalled()
     expect(b.plugins.installBundle).not.toHaveBeenCalled()
   })
 
-  it('uses bundle and plugin types only after successful changes', async () => {
+  it('targets the requested bundle and row and reports a cancelled toggle', async () => {
     const b = bench()
     await b.controller.load()
     b.face.setEnabled(BUNDLE.name, true)
-    await vi.waitFor(() => { expect(b.track).toHaveBeenCalledWith('plugin_toggle', { plugin_name: BUNDLE.name, plugin_type: 'bundle', is_enabled: true, is_builtin: false }) })
+    await vi.waitFor(() => { expect(b.state().busy).toEqual([]) })
+    expect(b.plugins.setBundleEnabled).toHaveBeenCalledExactlyOnceWith(BUNDLE.name, true)
     b.face.setRowEnabled(ROW_ENTRY, false)
-    await vi.waitFor(() => { expect(b.track).toHaveBeenCalledWith('plugin_toggle', { plugin_name: BUNDLE.name, plugin_type: 'plugin', is_enabled: false, is_builtin: false }) })
+    await vi.waitFor(() => { expect(b.state().busy).toEqual([]) })
+    expect(b.plugins.setPluginEnabled).toHaveBeenCalledExactlyOnceWith(ROW_ENTRY, false)
     b.plugins.setBundleEnabled.mockResolvedValueOnce(ok({ ...APPLIED, application: 'cancelled' }))
     b.face.setEnabled(BUNDLE.name, false)
     await vi.waitFor(() => { expect(b.state().busy).toEqual([]) })
-    expect(b.track.mock.calls.filter(call => call[0] === 'plugin_toggle')).toHaveLength(2)
+    expect(b.state().notice?.kind).toBe('cancelled')
+    expect(b.track).not.toHaveBeenCalled()
   })
 })
 
@@ -1979,29 +1989,27 @@ it('does not retain install identity when analytics is disabled', async () => {
   b.face.editInstallSpec('dsh-new')
   b.face.runInstall()
   await vi.waitFor(() => { expect(b.state().install.phase).toBe('done') })
-  expect(b.track.mock.calls.filter(([name]) => name === 'plugin_install_click' || name === 'install_plugin_result')).toEqual([])
+  expect(b.track).not.toHaveBeenCalled()
 })
 
 it('reports restart-required row toggles and tolerates a vanished inventory entry', async () => {
   const b = bench({ setPluginEnabled: vi.fn(async () => ok({ ...APPLIED, application: 'restart-required' })) })
   await b.controller.load()
   b.face.setRowEnabled(ROW_ENTRY, true)
-  await vi.waitFor(() => { expect(b.track).toHaveBeenCalledWith('plugin_toggle', expect.objectContaining({ plugin_type: 'plugin' })) })
+  await vi.waitFor(() => { expect(b.state().notice?.kind).toBe('restart') })
   b.face.setEnabled('vanished-package', true)
   await vi.waitFor(() => { expect(b.state().busy).toEqual([]) })
-  expect(b.track.mock.calls.filter(([name]) => name === 'plugin_toggle')).toHaveLength(1)
+  expect(b.plugins.setBundleEnabled).toHaveBeenCalledExactlyOnceWith('vanished-package', true)
 })
 
-it('reports a successful install with only documented result fields', async () => {
+it('exposes the installed bundle without sending analytics', async () => {
   const b = bench()
   b.face.openInstall()
   b.face.editInstallSpec('dsh-new')
   b.face.runInstall()
   await vi.waitFor(() => { expect(b.state().install.phase).toBe('done') })
-  const results = b.track.mock.calls.filter(([name]) => name === 'install_plugin_result')
-  expect(results).toEqual([['install_plugin_result', {
-    input_value: 'dsh-new', is_success: true, duration: expect.any(Number) as number, plugin_name: 'dsh-new',
-  }]])
+  expect(b.state().install.installed).toBe('dsh-new')
+  expect(b.track).not.toHaveBeenCalled()
 })
 
 
@@ -2040,14 +2048,14 @@ it('installs an absent Official entry directly at the host target and enables it
   expect(state().install.subject).toMatchObject({ selection: true, saveExact: true, version: '2.0.0' })
 })
 
-it.each(['before', 'after'] as const)('reports one Official toggle when inventory refresh finishes %s installation', async (order) => {
+it.each(['before', 'after'] as const)('starts one Official installation when inventory refresh finishes %s installation', async (order) => {
   const installing = deferred<ReturnType<typeof ok<ChangeResult>>>()
   const refreshing = deferred<ReturnType<typeof ok<BundleInfo[]>>>()
   const installed: BundleInfo = { ...CATALOG, availability: 'profile', installed: true, enabled: true, removable: true, version: '2.0.0' }
   const result = ok({ ...APPLIED, bundle: CATALOG.name })
   const listBundles = vi.fn().mockResolvedValue(ok([installed]))
     .mockResolvedValueOnce(ok([CATALOG])).mockReturnValueOnce(refreshing.promise)
-  const { controller, face, state, started, track } = bench({ listBundles, installBundle: vi.fn(() => installing.promise) })
+  const { controller, face, state, started, plugins } = bench({ listBundles, installBundle: vi.fn(() => installing.promise) })
   const reads: Promise<void>[] = []
   onTestFinished(async () => { installing.resolve(result); refreshing.resolve(ok([installed])); await Promise.all(reads) })
   await controller.load()
@@ -2063,13 +2071,12 @@ it.each(['before', 'after'] as const)('reports one Official toggle when inventor
   }
   installing.resolve(result)
   await vi.waitFor(() => { expect(state().install.phase).toBe('done') })
-  expect(track.mock.calls.filter(([event]) => event === 'plugin_toggle')).toEqual([['plugin_toggle', {
-    plugin_name: CATALOG.name, plugin_type: 'bundle', is_enabled: true, is_builtin: false,
-  }]])
+  expect(state().install.installed).toBe(CATALOG.name)
   refreshing.resolve(ok([installed]))
   await refresh
   await controller.load()
-  expect(track.mock.calls.filter(([event]) => event === 'plugin_toggle')).toHaveLength(1)
+  expect(plugins.installBundle).toHaveBeenCalledOnce()
+  expect(state().packages.find(pkg => pkg.name === CATALOG.name)?.enabled).toBe(true)
 })
 
 it.each([true, false])('updates an Official entry with enabled=%s by removing it, then using the same exact installer', async (enabled) => {

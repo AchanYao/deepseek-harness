@@ -61,7 +61,8 @@ async function bench(maxConcurrentFileUploads: number | 'absent' = 2) {
   await reference.ready
   // config.input is required (the apply shares its hub with the inject
   // factories); the bench passes its own instance explicitly.
-  const hub = new InputHub(runtime.ctx, makeTranslate(zh, {}))
+  const openTurn = vi.fn((): number | undefined => 1)
+  const hub = new InputHub(runtime.ctx, makeTranslate(zh, {}), openTurn)
   const uploadLimit = createSnapshotStore<number | undefined>(maxConcurrentFileUploads === 'absent' ? undefined : maxConcurrentFileUploads)
   const fiber = runtime.ctx.plugin(ConversationController, {
     input: hub,
@@ -72,7 +73,7 @@ async function bench(maxConcurrentFileUploads: number | 'absent' = 2) {
   const root = runtime.ctx.get('conversation') as ConversationController
   const scoped = runtime.sessions.scope('s1')!.get('conversation') as ConversationController
   const shell = hub.shellFor(runtime.sessions.binding('s1')!)
-  return { runtime, fiber, root, scoped, hub, shell, prompt, updateQueue, cancel, loadOlder, reference, uploadLimit }
+  return { runtime, fiber, root, scoped, hub, shell, prompt, updateQueue, cancel, loadOlder, reference, uploadLimit, openTurn }
 }
 
 describe('ConversationController', () => {
@@ -1021,52 +1022,77 @@ describe('InputHub queue steering (empty-draft accelerated Enter)', () => {
     content: [{ type: 'text', text: id }],
   })
 
-  it('steers every queued row in FIFO order and leaves steering rows alone', async () => {
+  async function runningQueue(...ids: string[]) {
     const b = await bench()
-    await b.runtime.sessions.setProjection('s1', 'inbox', { 'next-turn': [row('q-1'), row('q-3')], 'next-step': [row('q-2')] })
-    b.shell.steerQueue()
-    await vi.waitFor(() => {
-      expect(b.updateQueue).toHaveBeenCalledTimes(2)
-    })
-    expect(b.updateQueue).toHaveBeenNthCalledWith(1, 'q-1', { kind: 'steer' })
-    expect(b.updateQueue).toHaveBeenNthCalledWith(2, 'q-3', { kind: 'steer' })
-    expect(b.shell.notices.getSnapshot()).toBeNull()
-    await b.runtime.dispose()
-  })
+    await b.runtime.sessions.updateSessionSnapshot('s1', (draft) => { draft.running = true })
+    await b.runtime.sessions.setProjection('s1', 'inbox', { 'next-turn': ids.map(row), 'next-step': [row('steering')] })
+    return b
+  }
 
-  it('converges silently when the turn closes or a row is claimed mid-steer', async () => {
-    const b = await bench()
-    await b.runtime.sessions.setProjection('s1', 'inbox', { 'next-turn': [row('q-1'), row('q-2')], 'next-step': [] })
-    // The turn closes before the second row: the flush stops, silently.
-    b.updateQueue.mockResolvedValueOnce({
-      ok: false, error: new RemoteError('session/steer-unavailable', 'closed', { itemId: 'item-1' as MessageId }),
-    } as never)
+  it('steers the FIFO snapshot once into the observed turn and leaves steering rows alone', async () => {
+    const b = await runningQueue('q-1', 'q-3')
     b.shell.steerQueue()
-    await vi.waitFor(() => { expect(b.updateQueue).toHaveBeenCalledTimes(1) })
-    expect(b.shell.notices.getSnapshot()).toBeNull()
-
-    // A row the host already claimed (e.g. a repeated empty-draft chord):
-    // the duplicate Steer is a silent no-op.
-    await b.runtime.sessions.setProjection('s1', 'inbox', { 'next-turn': [row('q-3')], 'next-step': [] })
-    b.updateQueue.mockResolvedValueOnce({
-      ok: false, error: new RemoteError('session/queue-item-not-found', 'claimed', { itemId: 'item-1' as MessageId }),
-    } as never)
     b.shell.steerQueue()
     await vi.waitFor(() => { expect(b.updateQueue).toHaveBeenCalledTimes(2) })
+    expect(b.updateQueue).toHaveBeenNthCalledWith(1, 'q-1', { kind: 'steer-in-turn', turn: 1 })
+    expect(b.updateQueue).toHaveBeenNthCalledWith(2, 'q-3', { kind: 'steer-in-turn', turn: 1 })
     expect(b.shell.notices.getSnapshot()).toBeNull()
     await b.runtime.dispose()
   })
 
-  it('surfaces one notice on a genuine steer failure and stops', async () => {
-    const b = await bench()
-    await b.runtime.sessions.setProjection('s1', 'inbox', { 'next-turn': [row('q-1'), row('q-2')], 'next-step': [] })
-    b.updateQueue.mockResolvedValueOnce({
+  it('skips a removed middle row and continues only with the original remaining rows', async () => {
+    const b = await runningQueue('q-1', 'q-2', 'q-3')
+    b.updateQueue.mockResolvedValueOnce({ ok: true, value: { accepted: true } }).mockResolvedValueOnce({
+      ok: false, error: new RemoteError('session/queue-item-not-found', 'claimed', { itemId: row('q-2').id }),
+    } as never)
+    b.shell.steerQueue()
+    await vi.waitFor(() => {
+      expect(b.shell.notices.getSnapshot()?.text).toBe('已发 2 条，跳过 1 条，仍排队 0 条')
+    })
+    expect(b.updateQueue).toHaveBeenCalledTimes(3)
+    expect(b.updateQueue).toHaveBeenNthCalledWith(3, 'q-3', { kind: 'steer-in-turn', turn: 1 })
+    await b.runtime.dispose()
+  })
+
+  it('reports only the original rows still pending on the host when steering closes', async () => {
+    const b = await runningQueue('q-1', 'q-2', 'q-3')
+    b.updateQueue.mockResolvedValueOnce({ ok: true, value: { accepted: true } }).mockResolvedValueOnce({
+      ok: false, error: new RemoteError('session/steer-unavailable', 'closed', {
+        itemId: row('q-2').id, queuedIds: [row('q-3').id, row('later').id],
+      }),
+    } as never)
+    b.shell.steerQueue()
+    await vi.waitFor(() => {
+      expect(b.shell.notices.getSnapshot()?.text).toBe('当前回合无法继续插话。已发 1 条，跳过 1 条，仍排队 1 条')
+    })
+    expect(b.updateQueue).toHaveBeenCalledTimes(2)
+    await b.runtime.dispose()
+  })
+
+  it('does not send the next row after a local turn change, even while running', async () => {
+    const b = await runningQueue('q-1', 'q-2')
+    b.updateQueue.mockImplementationOnce(async () => {
+      b.openTurn.mockReturnValue(2)
+      return { ok: true, value: { accepted: true } }
+    })
+    b.shell.steerQueue()
+    await vi.waitFor(() => {
+      expect(b.shell.notices.getSnapshot()?.text).toBe('当前回合无法继续插话。已发 1 条，跳过 0 条，仍排队 1 条')
+    })
+    expect(b.updateQueue).toHaveBeenCalledTimes(1)
+    await b.runtime.dispose()
+  })
+
+  it.each(['refused', 'disconnected'])('stops without suggesting replay when steering is %s', async (failure) => {
+    const b = await runningQueue('q-1', 'q-2')
+    if (failure === 'disconnected') b.updateQueue.mockRejectedValueOnce(new Error('unmounted'))
+    else b.updateQueue.mockResolvedValueOnce({
       ok: false, error: new RemoteError('gateway/internal', 'broken', {}),
     } as never)
     b.shell.steerQueue()
     await vi.waitFor(() => {
       expect(b.shell.notices.getSnapshot()).toEqual(
-        expect.objectContaining({ level: 'error', text: '插话发送失败，请重试。' }),
+        expect.objectContaining({ level: 'error', text: '已发 0 条，跳过 0 条，另有 2 条待核对，请先查看队列' }),
       )
     })
     expect(b.updateQueue).toHaveBeenCalledTimes(1)

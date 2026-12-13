@@ -133,8 +133,16 @@ it.each([
   const f = await mount({ platform })
   const recorder = screen.getByRole('button', { name: 'Press a shortcut' })
   recorder.focus()
+  if (input.code === 'Tab') fireEvent.click(screen.getByRole('button', { name: en['special-help'] }))
   expect(fireEvent.keyDown(recorder, input)).toBe(false)
   fireEvent.keyUp(recorder, input)
+  if (input.code === 'Tab') {
+    expect(f.storage.write).not.toHaveBeenCalled()
+    const confirm = screen.getByRole('button', { name: en.confirm })
+    act(() => { confirm.focus() })
+    expect(recorder.textContent).toBe(keys.join(''))
+    fireEvent.click(confirm)
+  }
   await waitFor(() => { expect(f.onSaved).toHaveBeenCalledOnce() })
   expect(f.registry.catalog.getSnapshot()[0]?.keys).toEqual(keys)
 })
@@ -155,7 +163,12 @@ it.each(([
   { runtime: 'desktop', platform: 'macos' }, { runtime: 'desktop', platform: 'windows' },
 ] as const).flatMap(environment => ['KeyX', 'Tab'].map(code => ({ ...environment, code }))))('records four-modifier $code in $runtime on $platform', async ({ code, ...environment }) => {
   const f = await mount(environment)
+  if (code === 'Tab') fireEvent.click(screen.getByRole('button', { name: en['special-help'] }))
   press(code, { ctrlKey: true, altKey: true, shiftKey: true })
+  if (code === 'Tab') {
+    expect(f.storage.write).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: en.confirm }))
+  }
   await waitFor(() => { expect(f.onSaved).toHaveBeenCalledOnce() })
   expect(f.registry.catalog.getSnapshot()[0]?.binding).toEqual({ code, modifiers: ['control', 'alt', 'shift', 'meta'] })
 })
@@ -276,8 +289,14 @@ it('reports unsupported codes, abandons unreleased keys on blur, and previews Ta
   fireEvent.keyDown(recorder, { code: 'KeyJ', key: 'j', metaKey: true })
   fireEvent.blur(window); fireEvent.keyUp(recorder, { code: 'KeyJ' })
   expect(f.storage.write).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: en['special-help'] }))
   fireEvent.keyDown(recorder, { code: 'Tab', key: 'Tab' })
   expect(recorder.textContent).toBe('Tab')
+  fireEvent.keyUp(recorder, { code: 'Tab', key: 'Tab' })
+  expect(screen.getByRole('button', { name: en.confirm })).toBeTruthy()
+  fireEvent.keyDown(recorder, { code: 'Escape', key: 'Escape' })
+  expect(f.onClose).toHaveBeenCalledOnce()
+  expect(f.storage.write).not.toHaveBeenCalled()
 })
 
 it('shows conflicting command labels and preserves a blocked draft', async () => {
@@ -380,14 +399,48 @@ it.each((['macos', 'windows'] as const).flatMap(platform =>
     const f = await mount({ platform })
     const recorder = screen.getByRole('button', { name: en.record }); recorder.focus()
     const key = { code, key: code.replace('Key', '') }
+    if (code === 'Tab') fireEvent.click(screen.getByRole('button', { name: en['special-help'] }))
     expect(fireEvent.keyDown(recorder, key)).toBe(false)
     expect(document.activeElement).toBe(recorder)
     expect(f.storage.write).not.toHaveBeenCalled()
     expect(fireEvent.keyUp(recorder, key)).toBe(false)
+    if (code === 'Tab') {
+      expect(f.storage.write).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: en.confirm }))
+    }
     await waitFor(() => { expect(f.onSaved).toHaveBeenCalledOnce() })
     expect(f.onClose).not.toHaveBeenCalled()
     expect(f.registry.catalog.getSnapshot()[0]?.binding).toEqual({ code, modifiers: [] })
   })
+
+it.each(['macos', 'windows'] as const)('keeps %s Tab navigation and Escape cancellation out of the draft', async (platform) => {
+  const f = await mount({ platform })
+  const recorder = screen.getByRole('button', { name: en.record })
+  for (const shiftKey of [true, false]) {
+    fireEvent.keyDown(recorder, { code: 'KeyJ', key: 'j' })
+    expect(fireEvent.keyDown(recorder, { code: 'Tab', key: 'Tab', shiftKey })).toBe(true)
+    fireEvent.keyUp(recorder, { code: 'Tab' })
+    fireEvent.keyUp(recorder, { code: 'KeyJ' })
+  }
+  fireEvent.keyDown(recorder, { code: 'Escape', key: 'Escape' })
+  expect(f.onClose).toHaveBeenCalledOnce()
+  expect(f.onError).not.toHaveBeenCalled()
+  expect(f.storage.write).not.toHaveBeenCalled()
+})
+
+it('requires explicit recording and confirmation for modified Escape', async () => {
+  const f = await mount()
+  const recorder = screen.getByRole('button', { name: en.record })
+  press('Escape', { shiftKey: true, metaKey: false })
+  expect(f.onError).toHaveBeenCalledWith(en['special-help'])
+  fireEvent.click(screen.getByRole('button', { name: en['special-help'] }))
+  press('Escape', { shiftKey: true, metaKey: false })
+  expect(recorder.textContent).toBe('⇧Esc')
+  expect(f.storage.write).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: en.confirm }))
+  await waitFor(() => { expect(f.onSaved).toHaveBeenCalledOnce() })
+  expect(f.registry.catalog.getSnapshot()[0]?.binding).toEqual({ code: 'Escape', modifiers: ['shift'] })
+})
 
 it.each(['macos', 'windows'] as const)('records %s overlapping keys in either order, including all four modifiers', async (platform) => {
   const f = await mount({ platform })
@@ -409,9 +462,11 @@ it.each(['macos', 'windows'] as const)('rejects %s fixed-action keys and their o
   const recorder = screen.getByRole('button', { name: en.record })
   expect(screen.queryByRole('button', { name: 'Cancel recording' })).toBeNull()
   expect(recorder.getAttribute('aria-describedby')).toBeTruthy()
-  expect(document.getElementById(recorder.getAttribute('aria-describedby')!)?.textContent).toBe('')
+  expect(document.getElementById(recorder.getAttribute('aria-describedby')!)?.textContent).toBe(en['record-help'])
+  expect(f.registry.fixedCatalog.getSnapshot().find(row => row.label === en.dismiss)?.bindings)
+    .toEqual([{ code: 'Escape', modifiers: [] }])
   for (const input of [
-    { code: 'Escape', key: 'Escape' }, { code: 'Enter', key: 'Enter' },
+    { code: 'Enter', key: 'Enter' },
     { code: 'Enter', key: 'Enter', shiftKey: true }, { code: 'Enter', key: 'Enter', ctrlKey: true },
     { code: 'Enter', key: 'Enter', metaKey: true }, { code: 'ArrowUp', key: 'ArrowUp' },
     { code: 'ArrowDown', key: 'ArrowDown' }, { code: 'Slash', key: '/' }, { code: 'Digit2', key: '@', shiftKey: true },
@@ -424,8 +479,8 @@ it.each(['macos', 'windows'] as const)('rejects %s fixed-action keys and their o
     expect(f.onError).toHaveBeenLastCalledWith(expect.stringContaining('Already used by'))
   }
   fireEvent.keyDown(recorder, { code: 'KeyA', key: 'a' })
-  fireEvent.keyDown(recorder, { code: 'Escape', key: 'Escape' })
-  fireEvent.keyUp(recorder, { code: 'Escape' })
+  fireEvent.keyDown(recorder, { code: 'Enter', key: 'Enter' })
+  fireEvent.keyUp(recorder, { code: 'Enter' })
   expect(recorder.getAttribute('aria-invalid')).toBe('true')
   expect(f.storage.write).not.toHaveBeenCalled()
   expect(f.onSaved).not.toHaveBeenCalled()
@@ -484,8 +539,8 @@ it.each(['macos', 'windows'] as const)('waits for the remaining %s chord keys be
   const f = await mount({ platform })
   const recorder = screen.getByRole('button', { name: en.record })
   fireEvent.keyDown(recorder, { code: 'KeyA', key: 'a' })
-  fireEvent.keyDown(recorder, { code: 'Escape', key: 'Escape' })
-  fireEvent.keyUp(recorder, { code: 'Escape' })
+  fireEvent.keyDown(recorder, { code: 'Enter', key: 'Enter' })
+  fireEvent.keyUp(recorder, { code: 'Enter' })
   expect(f.onError).toHaveBeenCalledOnce()
   fireEvent.keyDown(recorder, { code: 'KeyA', key: 'a', repeat: true })
   fireEvent.keyDown(recorder, { code: 'KeyJ', key: 'j' })
