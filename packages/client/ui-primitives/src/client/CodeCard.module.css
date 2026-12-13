@@ -22,6 +22,7 @@
 
 .heading {
   display: flex;
+  flex: 1 1 auto;
   align-items: baseline;
   gap: 12px;
   min-width: 0;
@@ -34,6 +35,7 @@
 }
 
 .title {
+  min-width: 0;
   color: var(--dsw-alias-label-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;

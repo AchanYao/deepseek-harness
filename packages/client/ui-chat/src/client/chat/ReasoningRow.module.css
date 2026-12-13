@@ -1,6 +1,7 @@
 .root {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .root:not([data-expanded]) {

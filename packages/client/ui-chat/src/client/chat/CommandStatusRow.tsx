@@ -28,7 +28,7 @@ export const CommandStatusRow = memo(function CommandStatusRow({ title, state, s
   const collapsedContent = useMemo(() => (
     <>
       <span className={css.separator} data-shimmer-decoration aria-hidden />
-      <span className={css.summary} data-error={state === 'error' || undefined}>
+      <span className={css.summary} title={summary} data-error={state === 'error' || undefined}>
         <TextShimmer>{summary}</TextShimmer>
       </span>
     </>

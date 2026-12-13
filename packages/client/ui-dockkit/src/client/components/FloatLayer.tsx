@@ -324,7 +324,7 @@ export function FloatHeader({ paneId, tab, labels, intents, renderTabTitle, canC
     <header className={clsx(css.tabStrip, css.floatHeader)} data-dockkit-float-grip={paneId}
       onPointerDown={(event) => { drag('move', paneId, event) }}>
       <div className={clsx(css.tab, css.floatTitle)} data-dockkit-float-title>
-        <TabTitle>{renderTabTitle?.(tab) ?? tab.title}</TabTitle>
+        <TabTitle title={tab.title}>{renderTabTitle?.(tab) ?? tab.title}</TabTitle>
       </div>
       <div className={css.stripFill} />
       <Tooltip label={labels.dockFloat} side="bottom" delayMs={500}>

@@ -240,10 +240,12 @@ export function SearchBlock(props: SearchBlockProps) {
     )
   }
 
+  const summary = summaryText(props, shown, truncated, total)
+
   return (
     <div className={clsx(css.block, className)} data-search={props.kind}>
       <div className={css.header}>
-        <span className={css.summary}>{summaryText(props, shown, truncated, total)}</span>
+        <span className={css.summary} title={summary}>{summary}</span>
         {!empty && (
           <button type="button" className={css.copyButton} onClick={onCopy}>
             {copied ? props.labels.copied : props.labels.copy}

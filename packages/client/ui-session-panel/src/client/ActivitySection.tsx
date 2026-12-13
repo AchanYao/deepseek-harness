@@ -361,7 +361,7 @@ function ActivityItemRow({
   const bodyContent = (
     <>
       <span className={css.statusSlot} role="img" aria-label={statusLabel} data-activity-status-slot="">{statusNode}</span>
-      <span className={css.text} data-activity-text="">{item.text}</span>
+      <span className={css.text} title={expanded || item.details?.title === null ? item.text : undefined} data-activity-text="">{item.text}</span>
       {trailingTime !== undefined && <span className={css.time} data-activity-time="">{trailingTime}</span>}
     </>
   )

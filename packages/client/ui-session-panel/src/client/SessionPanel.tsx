@@ -326,7 +326,7 @@ export function SessionPanel({
                       aria-expanded={!sectionCollapsed}
                       onClick={() => { toggleSectionCollapsed(section.id) }}
                     >
-                      <span className={css.title}>{section.label}</span>
+                      <span className={css.title} title={section.label}>{section.label}</span>
                     </button>
                   </h2>
                   {section.kind === 'activity' && (

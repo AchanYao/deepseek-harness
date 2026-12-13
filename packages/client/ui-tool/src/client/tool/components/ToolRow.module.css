@@ -9,6 +9,7 @@
 .root {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .leading {
@@ -176,6 +177,7 @@
 .bodyWrap {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .detailsBodyWrap {

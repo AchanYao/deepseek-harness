@@ -151,12 +151,17 @@
 
 .section {
   position: relative;
+  min-width: 0;
   padding: 4px 0 6px;
   /* What its drag handle offers: nothing, unless the reader can move the section (see the rule before `.titleHeading`). */
   --section-grip-cursor: auto;
   --section-grip-opacity: 0;
   --section-grip-pointer-events: none;
   --section-trailing-visibility: visible;
+}
+
+.body {
+  min-width: 0;
 }
 
 .section[data-section-collapsed] > .body {

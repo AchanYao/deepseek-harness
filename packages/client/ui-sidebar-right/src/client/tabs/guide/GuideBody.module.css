@@ -49,6 +49,7 @@
   align-items: center;
   box-sizing: border-box;
   width: 380px;
+  min-width: 0;
   max-width: 100%;
   min-height: 56px;
   padding: 14px 20px;
@@ -121,7 +122,7 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-.entryCell { width: 380px; max-width: 100%; }
+.entryCell { width: 380px; min-width: 0; max-width: 100%; }
 
 /* The More card keeps the capsule width inside the menu's anchor wrapper. */
 .moreAnchor { display: flex; width: 380px; max-width: 100%; }

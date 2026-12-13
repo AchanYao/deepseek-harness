@@ -67,8 +67,8 @@ export function PlanReviewPanel({ pending, review, t, renderSlot }: PlanReviewPa
           </div>
         </div>
         <div className={css.summary}>
-          <h3 className={css.title}>{summary.title}</h3>
-          {summary.description !== '' && <p className={css.description}>{summary.description}</p>}
+          <h3 className={css.title} title={summary.title}>{summary.title}</h3>
+          {summary.description !== '' && <p className={css.description} title={summary.description}>{summary.description}</p>}
         </div>
         <div className={css.footer}>
           <div className={css.feedback} role="status">{error}</div>

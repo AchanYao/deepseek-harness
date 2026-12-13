@@ -96,7 +96,7 @@ export const CompactionItem = memo(function CompactionItem({
           </span>
           <span className={css.compactionTitle}>{title ?? t('message.compaction')}</span>
           <span className={css.compactionSep} aria-hidden />
-          <span className={css.compactionSummary}>{summary}</span>
+          <span className={css.compactionSummary} title={available ? undefined : summary}>{summary}</span>
           {available && <span className={a11yCss.visuallyHidden}>{action}</span>}
         </button>
       </Tooltip>

@@ -70,6 +70,7 @@ function EntryBox({ entry, described, onPick, shortcut }: {
   onPick: (entry: SidebarRightGuideBox) => void
 }): ReactNode {
   const Icon = entry.icon ?? CubeGlyph
+  const title = entry.title()
   const description = described ? entry.description?.() : undefined
   return (
     <button
@@ -84,8 +85,8 @@ function EntryBox({ entry, described, onPick, shortcut }: {
         <Icon size={description === undefined ? 22 : 26} className={entry.icon === undefined ? css.placeholderInk : undefined} />
       </span>
       <span className={css.entryText}>
-        <span className={css.entryTitle}>{entry.title()}</span>
-        {description !== undefined && <span className={css.entryDescription}>{description}</span>}
+        <span className={css.entryTitle} title={title}>{title}</span>
+        {description !== undefined && <span className={css.entryDescription} title={description}>{description}</span>}
       </span>
       {shortcut !== undefined && shortcut.keys.length > 0 && <ShortcutKeys keys={shortcut.keys} />}
     </button>

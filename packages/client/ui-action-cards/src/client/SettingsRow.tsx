@@ -38,7 +38,7 @@ export function SettingsRow({ useCardSettings, setEnabled, t }:
       .finally(() => { setBusy(false) })
   }, [setEnabled])
   return <div className={css.row}>
-    <div>
+    <div className={css.copy}>
       <div className={css.title}>{t('settings.title')}</div>
       <div className={css.description}>
         <span>{t('settings.description')}</span>
@@ -48,7 +48,7 @@ export function SettingsRow({ useCardSettings, setEnabled, t }:
           </Button>
         </Tooltip>
       </div>
-      {failed && <div role="alert">{t('settings.error')}</div>}
+      {failed && <div role="alert" className={css.error}>{t('settings.error')}</div>}
     </div>
     <Switch checked={settings.value?.enabled === true} label={t('settings.title')}
       disabled={busy || settings.status !== 'ready' || !settings.writable}

@@ -349,7 +349,7 @@ export function TabStrip({ state, pane, callbacks, offsets }: TabStripProps): Re
                   },
                 }}
               >
-                <TabTitle>{callbacks.renderTabTitle?.(tab) ?? tab.title}</TabTitle>
+                <TabTitle title={tab.title}>{callbacks.renderTabTitle?.(tab) ?? tab.title}</TabTitle>
                 {closable && (
                   <Tooltip disabled={menu !== undefined || callbacks.tabMenuOpen === true} label={callbacks.labels.closeTab} shortcutKeys={callbacks.labels.closeTabKeys} side="bottom" delayMs={500}>
                     <button

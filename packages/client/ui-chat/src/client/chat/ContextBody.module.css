@@ -89,7 +89,11 @@
 
 .entryName {
   flex: none;
+  max-width: 45%;
+  overflow: hidden;
   color: var(--dsw-alias-label-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .entryDescription {

@@ -131,6 +131,7 @@ function FileTargetLink({ label, path, onOpenFile, contextMenuProps, onLinkKeyDo
     <button
       type="button"
       className={css.fileTargetLink}
+      title={path}
       {...contextMenuProps}
       onClick={(event) => {
         event.stopPropagation()
@@ -287,6 +288,7 @@ export const ToolRow = memo(function ToolRow({
         <button
           type="button"
           className={css.fileLink}
+          title={filePath ?? summaryText}
           {...fileContextMenuProps}
           onClick={openFile}
           onKeyDown={(event) => {
@@ -300,6 +302,7 @@ export const ToolRow = memo(function ToolRow({
         <a
           className={css.fileLink}
           href={linkHref}
+          title={linkHref}
           {...urlContextMenuProps}
           target="_blank"
           rel="noopener noreferrer"
@@ -318,6 +321,7 @@ export const ToolRow = memo(function ToolRow({
             exitLabel === null && state === 'error' && css.errorSummary,
             exitLabel === null && state === 'stopped' && css.stoppedSummary,
           )}
+          title={summaryText}
         >
           <TextShimmer>{summaryText}</TextShimmer>
         </span>
@@ -332,7 +336,7 @@ export const ToolRow = memo(function ToolRow({
         </TextShimmer>
       )}
     </>
-  ), [summaryLinkKeyDown, fileContextMenuProps, urlContextMenuProps, linkHref, openFile, fileTargets, openTarget,
+  ), [summaryLinkKeyDown, fileContextMenuProps, urlContextMenuProps, filePath, linkHref, openFile, fileTargets, openTarget,
     fileTargetContextMenuProps, state, suffix, totals, summaryText, exitLabel])
   const expandedContent = useMemo(() => open ? (
     <div className={clsx(css.bodyWrap, detailsBody !== null && css.detailsBodyWrap)}>

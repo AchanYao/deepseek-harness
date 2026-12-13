@@ -65,6 +65,6 @@ export function TerminalTitle({ useTabInfo, useTerminal, view, t }: PropsRuntime
           event.currentTarget.blur()
         } else if (event.key === 'Enter') event.currentTarget.blur()
       }} />
-      : <span ref={label} className={css.title}>{title}</span>}
+      : <span ref={label} className={css.title} title={title}>{title}</span>}
   </>
 }

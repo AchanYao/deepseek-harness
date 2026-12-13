@@ -66,7 +66,7 @@ function PanelRow({
   const trailing = useId()
   return (
     <div className={clsx(css.panelEntry, wide && css.panelEntryWide, active && css.panelEntryActive)}>
-      <Tooltip label={label} delayMs={500} disabled={wide}>
+      <Tooltip label={label} delayMs={500} onlyWhenClipped={wide}>
         <button
           type="button"
           className={css.panelRow}
@@ -114,7 +114,7 @@ function PanelMoreMenu({ wide, label, entries, onOpen, onPinnedChange, renderSlo
   return (
     <Menu open={open} onClose={onDismiss} portal autoFocus className={css.moreAnchor} listClassName={css.moreMenu}
       anchor={(
-        <Tooltip label={label} delayMs={500} disabled={wide}>
+        <Tooltip label={label} delayMs={500} onlyWhenClipped={wide}>
           <button type="button" className={css.panelRow} aria-label={label} aria-haspopup="menu" aria-expanded={open}
             onClick={() => { setOpen(value => !value) }}>
             <span className={css.panelGlyph} aria-hidden="true"><IconAppsAddOutlineRegular size={wide ? 16 : 18} /></span>

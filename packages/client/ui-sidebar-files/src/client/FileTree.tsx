@@ -228,7 +228,7 @@ function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode
     return (
       <li className={css.item} data-files-entry="directory" data-files-path={entry.path}>
         <div className={clsx(css.row, current && css.current)}>
-          <button type="button" className={clsx(css.action, hidden)} aria-expanded={expanded} aria-current={current || undefined}
+          <button type="button" className={clsx(css.action, hidden)} title={entry.name} aria-expanded={expanded} aria-current={current || undefined}
             ref={current ? input.currentRef : undefined}
             onClick={() => { input.onToggle(entry, !expanded) }}
             {...input.rowTriggerProps?.(entry, 'directory')}>
@@ -246,7 +246,7 @@ function Entry({ node, tree }: { node: TreeNode; tree: TreeContext }): ReactNode
     return (
       <li className={css.item} data-files-entry="file" data-files-path={entry.path}>
         <div className={clsx(css.row, current && css.current)}>
-          <button type="button" className={clsx(css.action, hidden)} aria-current={current || undefined}
+          <button type="button" className={clsx(css.action, hidden)} title={entry.name} aria-current={current || undefined}
             ref={current ? input.currentRef : undefined}
             {...input.rowTriggerProps?.(entry, 'file')}
             onClick={() => { input.onOpen(entry) }}>

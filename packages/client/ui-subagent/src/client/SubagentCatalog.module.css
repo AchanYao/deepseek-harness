@@ -381,6 +381,11 @@
   color: var(--dsw-alias-state-error-primary);
 }
 
+.error > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .refresh {
   display: inline-flex;
   flex: none;

@@ -6,19 +6,19 @@
 .info p + p { margin-top: 4px; }
 .info strong { font-weight: 500; }
 .phase { color: var(--dsw-alias-label-primary); }
-.body { padding: 12px 20px 20px; }
+.body { min-width: 0; padding: 12px 20px 20px; }
 .content { margin-top: 12px; }
 .contentLabel { display: block; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
-.placement { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; padding-top: 12px; border-top: 0.5px solid var(--dsw-alias-border-l1); }
+.placement { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-top: 16px; padding-top: 12px; border-top: 0.5px solid var(--dsw-alias-border-l1); }
 .description { margin: 0; min-width: 0; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
-.actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
-.status { margin: 12px 0 0; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
+.status { margin: 12px 0 0; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; color: var(--dsw-alias-label-secondary); }
 .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 16px; padding-top: 16px; border-top: 0.5px solid var(--dsw-alias-border-l1); }
 .controls .footer { margin: 0 0 0 auto; }
-.locationRow { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.locationLabel { font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
-.locationButton { gap: 8px; font-size: 13px; }
+.locationRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.locationLabel { flex: none; font-size: 12px; line-height: 1.6; color: var(--dsw-alias-label-secondary); }
+.locationButton { max-width: 100%; gap: 8px; font-size: 13px; }
 .locationMenu { width: 264px; max-width: calc(100vw - 24px); }
 .locationOption { display: flex; flex-direction: column; gap: 2px; white-space: normal; line-height: 1.5; }
 .locationOption > span + span { color: var(--dsw-alias-label-secondary); font-size: 12px; }

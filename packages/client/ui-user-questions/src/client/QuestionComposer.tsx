@@ -640,7 +640,7 @@ function QuestionFlow({ pending, t, useStore, useQuestionCard, actions, appendTo
             <div className={css.headingBlock}>
               {question.header !== undefined && <div className={css.eyebrow}>{question.header}</div>}
               {minimized && (
-                <h2 className={css.title} id={`question-${pending.key}-${String(index)}`}>
+                <h2 className={css.title} id={`question-${pending.key}-${String(index)}`} title={question.question}>
                   {question.question}
                 </h2>
               )}

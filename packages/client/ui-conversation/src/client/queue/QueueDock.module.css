@@ -123,6 +123,7 @@
   align-items: center;
   gap: 10px;
   width: 100%;
+  min-width: 0;
   /* Grows with the inline editor's content; the other rows stay 36px. */
   min-height: 36px;
   padding: 4px 5px 4px 12px;
