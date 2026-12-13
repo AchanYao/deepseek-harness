@@ -35,6 +35,11 @@ export type { TranscriptViewRowInjected, TranscriptViewRowProps } from './settin
 export type { TranscriptViewMode } from '../chat-settings.ts'
 export type { ChatPresentationPolicy } from './presentation-policy.ts'
 export type {
+  EventNoticeAction, EventNoticeChainOwnerProps, EventNoticeDisclosure, EventNoticeHostInput, EventNoticeIcon,
+  EventNoticeMetadataItem, EventNoticeModel, EventNoticeNavigationInjected, EventNoticeRole,
+  EventNoticeShellInput, EventNoticeTarget,
+} from './contract/event-notice.ts'
+export type {
   AssistantActionOwnerProps, UserActionOwnerProps, ChatFileMentions, ChatNodeHookContext, ChatNodeInjected, ChatNodeOwnerProps,
   ChatNodeViewProps, ChatScrollPosition, ChatStore, ChatViewInjected, ChatViewSlotProps,
   ChatFlowDataInjected, ChatFlowHookContext, ChatFlowInjected, ChatFlowOwnerProps, ChatFlowSlotProps, UseGroupHeaderAction,

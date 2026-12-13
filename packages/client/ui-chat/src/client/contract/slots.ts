@@ -32,6 +32,9 @@ import type { ChatConversationViewNode, ChatNode, ChatNodeKind } from './chat-no
 import type {
   ChatNodeProcessSource, ChatNodeSource, ChatSnapshot, ChatTurnProcessPresentation,
 } from './snapshot.ts'
+import type {
+  EventNoticeChainOwnerProps, EventNoticeHostInput, EventNoticeNavigationInjected, EventNoticeShellInput,
+} from './event-notice.ts'
 import type { TurnProcessSpec } from './turn-process.ts'
 import type { PerformanceUsageMode } from '../../chat-settings.ts'
 
@@ -453,6 +456,27 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
       props: ReasoningContentInput
       locale: 'chat'
     }
+    /** Unified host dispatcher for `turn-trigger` and `context` notices, owning the extension chain. */
+    'conversation.chat.event-notice.host': {
+      scope: 'session'
+      props: EventNoticeHostInput
+      locale: 'chat'
+      inject: EventNoticeNavigationInjected
+      children: { 'conversation.chat.event-notice': { kind: 'chain'; scope: 'session' } }
+    }
+    /**
+     * Reusable host event-notice chrome (lightweight bar, HoverCard preview, in-place
+     * disclosure, copy, fullscreen Modal, raw/reading toggle, and session/sidebar navigation).
+     * Plugins elected in `'conversation.chat.event-notice'` invoke this Factory via
+     * `renderFactorySlot` to customize parsed fields, expanded body, or actions without
+     * importing `ui-chat` runtime code.
+     */
+    'conversation.chat.event-notice.shell': {
+      scope: 'session'
+      props: EventNoticeShellInput
+      locale: 'chat'
+      inject: EventNoticeNavigationInjected
+    }
   }
 
   interface SlotMap {
@@ -508,6 +532,21 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
       kind: 'chain'
       scope: 'session'
       owner: UserBeforeOwnerProps
+    }
+    /**
+     * Unified event-notice extension chain for both `turn-trigger` and `context` rows,
+     * owned by the `'conversation.chat.event-notice.host'` Factory.
+     * Selectors inspect `owner.node.source` (such as `source.kind`) and `owner.role` purely;
+     * the first non-null match renders with its match value as `matched` and may invoke
+     * `renderFactorySlot('conversation.chat.event-notice.shell', { role, node, model, disclosure, ... })`
+     * to provide custom parsing, expanded content, hover preview, or action buttons while
+     * reusing the host's lightweight event bar shell. When all entries decline, the host renders
+     * its built-in first-class parser view.
+     */
+    'conversation.chat.event-notice': {
+      kind: 'chain'
+      scope: 'session'
+      owner: EventNoticeChainOwnerProps
     }
     /**
      * Renderer for one consecutive group of durable message images. The owner

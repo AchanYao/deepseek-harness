@@ -1,9 +1,12 @@
-import { useCallback, useState } from 'react'
+/** Logged non-user context presentation unified onto the shared Scheme-1 `EventNoticeView` chrome. */
+import { useMemo } from 'react'
+import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { EventNoticeDisclosure, EventNoticeNavigationInjected } from '../contract/event-notice.ts'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
-import { DisclosureRow, IconBrowseOutlineRegular, IconContextInjectionOutlineRegular, ReferenceIconRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ContextMessageNode } from '../contract/snapshot.ts'
-import { contextBody } from './ContextBody.tsx'
-import css from './ContextInjectionRow.module.css'
+import { EventNoticeView } from './EventNoticeView.tsx'
+import { buildEventNoticeModel } from './event-notice-parser.ts'
 
 /** Props for the logged non-user message presentation. */
 export interface ContextInjectionRowProps {
@@ -13,83 +16,63 @@ export interface ContextInjectionRowProps {
   producer: ContextMessageNode['producer']
   /** Producer-declared information form; null renders the opaque body. */
   form: ContextMessageNode['form']
+  /** Optional event timestamp (epoch ms). */
+  time?: number | undefined
+  /** Optional Turn-resettable disclosure handle from the owning Chat seat. */
+  disclosure?: EventNoticeDisclosure | undefined
+  /** Optional current Session identity for subagent/session lookup. */
+  currentSessionId?: SessionId | undefined
+  /** Optional live Session list state for resolving sender titles and subagent modes. */
+  sessions?: SessionListState | undefined
+  /** Optional host navigation callbacks for session/sidebar links. */
+  navigation?: Partial<EventNoticeNavigationInjected> | undefined
   /** The owning view's locale seat, passed down as a plain prop. */
   t: ChatViewSlotProps['t']
 }
 
 /**
- * Render logged context with the Tool calls disclosure chrome from Figma.
- *
- * The header names the role the context plays and, beside it, the producer the
- * durable source identifies, so a reader can tell an injected skill catalog
- * from a workspace instruction file or a recalled session without expanding.
- * The expanded body follows the producer-declared form; an absent or unknown
- * form renders the opaque body.
- * @param props - Durable content, its projected producer role/name and form, and the locale seat.
- * @returns A collapsed context row with a bounded, form-specific body.
+ * Render logged context with the unified Scheme-1 lightweight event-notice bar,
+ * desktop HoverCard preview, bounded reading/raw disclosure, and form-specific body.
+ * @param props - Durable content, projected producer role/name and form, and locale seat.
+ * @returns A collapsed context event-notice bar with a bounded, form-specific reading/raw body.
  */
-export function ContextInjectionRow({ content, source, producer, form, t }: ContextInjectionRowProps) {
-  const [open, setOpen] = useState(false)
-  const toggleOpen = useCallback(() => { setOpen(value => !value) }, [])
-  // Resolved rather than declared: a form whose fields are unreadable renders
-  // the opaque body, and the marker must say what the row actually shows.
-  const { rendered, summary, body } = contextBody(form, { content, source, t })
+export function ContextInjectionRow({
+  content,
+  source,
+  producer,
+  form,
+  time = 0,
+  disclosure,
+  currentSessionId,
+  sessions,
+  navigation,
+  t,
+}: ContextInjectionRowProps) {
+  const node = useMemo<ContextMessageNode>(() => ({
+    kind: 'context',
+    seq: 0,
+    time,
+    content,
+    source,
+    producer,
+    form,
+  }), [content, source, producer, form, time])
 
-  const toolBlocks = content.length > 0
-    && content.every(block => block.type === 'tool-addition' || block.type === 'tool-removal')
-    ? content : undefined
-  const added = toolBlocks?.flatMap(block => block.type === 'tool-addition' ? [block.toolName] : []) ?? []
-  const removed = toolBlocks?.flatMap(block => block.type === 'tool-removal' ? [block.toolName] : []) ?? []
-  const single = toolBlocks?.length === 1 ? toolBlocks[0] : undefined
-  const toolSummary = toolBlocks === undefined || single !== undefined ? null
-    : added.length > 0 && removed.length > 0
-      ? t('message.toolsChanged', { added: added.length, removed: removed.length })
-      : added.length > 0
-        ? t('message.toolsAddedCount', { count: added.length })
-        : t('message.toolsRemovedCount', { count: removed.length })
+  const model = useMemo(
+    () => buildEventNoticeModel({ role: 'context', node, t, currentSessionId, sessions }),
+    [node, t, currentSessionId, sessions],
+  )
 
   return (
-    <DisclosureRow
-      className={css.root}
-      icon={toolBlocks !== undefined ? <IconBrowseOutlineRegular size={14} /> : producer.role === 'recall'
-        ? <span data-context-recall-icon><ReferenceIconRegular kind="session" /></span>
-        : <IconContextInjectionOutlineRegular size={14} />}
-      chevronClassName={css.chevron}
-      title={single !== undefined ? t(single.type === 'tool-addition' ? 'message.toolAdded' : 'message.toolRemoved', { name: single.toolName }) : t(toolBlocks !== undefined ? 'message.toolsUpdated' : producer.role === 'recall' ? 'message.contextRecall' : 'message.contextInjection')}
-      collapsedContent={toolSummary !== null ? (
-        <>
-          <span className={css.sep} aria-hidden />
-          <span className={css.summary}>{toolSummary}</span>
-        </>
-      ) : toolBlocks !== undefined || producer.label === null ? undefined : (
-        /* ToolRow's separator shape: an aria-hidden dot, so the accessible name
-           stays the two readable parts and the two disclosure rows expose one
-           name shape. A source that names no producer drops the dot with it. */
-        <>
-          <span className={css.sep} aria-hidden />
-          <span className={css.source} data-context-source>{producer.label}</span>
-          {summary !== null && (
-            <>
-              <span className={css.sep} aria-hidden />
-              <span className={css.summary} data-context-summary>{summary}</span>
-            </>
-          )}
-        </>
-      )}
-      keepContentWhenOpen
-      open={open && single === undefined}
-      expandable={single === undefined}
-      expandOnRowClick
-      onToggle={toggleOpen}
-    >
-      <div className={css.body} data-context-injection-body data-context-form={rendered ?? undefined}>
-        {toolBlocks === undefined ? body : (
-          <div className={css.toolChanges}>
-            {added.length > 0 && <div>{t('message.toolsAdded', { names: added.join(', ') })}</div>}
-            {removed.length > 0 && <div>{t('message.toolsRemoved', { names: removed.join(', ') })}</div>}
-          </div>
-        )}
-      </div>
-    </DisclosureRow>
+    <EventNoticeView
+      role="context"
+      node={node}
+      model={model}
+      disclosure={disclosure}
+      currentSessionId={currentSessionId}
+      sessions={sessions}
+      navigation={navigation}
+      t={t}
+    />
   )
 }

@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
-import { IconAgentsOutlineRegular, IconClockOutlineRegular, IconTerminalOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { IconClockOutlineRegular, IconTerminalOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ChatNode } from '../src/client/contract/chat-nodes.ts'
 import { TurnTriggerNodeView } from '../src/client/chat/TurnTriggerNodeView.tsx'
 import { turnTriggerDetails } from '../src/client/chat/turn-trigger.ts'
@@ -62,15 +62,20 @@ describe('Turn trigger notices', () => {
   })
 
   it.each([
-    [en, 'Task message received'],
-    [zh, '收到任务消息'],
-  ])('presents Team relays as Agent messages while retaining the sender name', (locale, title) => {
+    [en, 'Task message'],
+    [zh, '任务消息'],
+  ])('presents Team relays as Agent messages while retaining the sender name', (locale, tag) => {
     const node = trigger({ kind: 'agent-message', form: 'relay', senderSessionId: 'sender' })
     node.data.content = [{ type: 'text', text: 'Team message from reviewer-2:' }, { type: 'text', text: 'Ready.' }]
     expect(turnTriggerDetails(node.data)).toEqual({ title: 'message.trigger.agent', icon: 'agent' })
     const view = render(<TurnTriggerNodeView node={node} t={makeTranslate(locale)} />)
-    expect(view.getByRole('button').textContent).toContain(title)
-    fireEvent.click(view.getByRole('button'))
+    const toggleBtn = view.getByRole('button')
+    expect(toggleBtn.textContent).toContain('reviewer-2')
+    expect(toggleBtn.textContent).toContain(tag)
+    expect(toggleBtn.textContent).toContain('Ready.')
+    fireEvent.click(toggleBtn)
+    expect(view.container.querySelector('[data-event-notice-body]')?.textContent).toContain('Ready.')
+    fireEvent.click(view.container.querySelector('[data-event-notice-toggle-raw]')!)
     expect(view.container.querySelector('[data-context-text]')?.textContent).toContain('Team message from reviewer-2:')
   })
 
@@ -100,25 +105,27 @@ describe('Turn trigger notices', () => {
   })
 
   it.each([
-    ['completed', 'Subagent run completed', '子智能体已完成任务'],
-    ['aborted', 'Subagent run stopped', '子智能体任务已停止'],
-    ['error', 'Subagent run failed', '子智能体执行失败'],
-    ['max-tokens', 'Subagent reached the token limit', '子智能体已达 token 上限'],
-    ['refusal', 'Subagent declined the task', '子智能体拒绝执行'],
-    ['backend-specific', 'Subagent run ended unexpectedly', '子智能体异常结束'],
-  ])('presents only the recorded %s outcome in both locales', (stopReason, english, chinese) => {
+    ['completed', 'done', 'Completed', '已完成'],
+    ['aborted', 'warning', 'Stopped', '已中止'],
+    ['error', 'error', 'Failed', '执行失败'],
+    ['max-tokens', 'warning', 'Token limit', '达上限'],
+    ['refusal', 'warning', 'Declined', '已拒绝'],
+    ['backend-specific', 'error', 'Abnormal', '异常结束'],
+  ])('presents only the recorded %s outcome in both locales', (stopReason, dotState, english, chinese) => {
     const source = { kind: 'subagent-settled', stopReason, senderSessionId: 'child-1' }
     const node = trigger(source)
     const view = render(<TurnTriggerNodeView node={node} t={makeTranslate(en)} />)
-    expect(view.getByRole('button').textContent).toContain(english)
-    expect(view.getByRole('button').textContent).not.toContain(' · ')
-    const reference = render(<IconAgentsOutlineRegular size={14} />)
-    expect(view.getByRole('button').querySelector('svg')?.outerHTML)
-      .toBe(reference.container.querySelector('svg')?.outerHTML)
+    const toggleBtn = view.getByRole('button')
+    expect(toggleBtn.textContent).toContain('Subagent')
+    expect(toggleBtn.textContent).toContain(english)
+    expect(toggleBtn.querySelector(`[data-state="${dotState}"]`)).not.toBeNull()
     view.rerender(<TurnTriggerNodeView node={node} t={makeTranslate(zh)} />)
+    expect(view.getByRole('button').textContent).toContain('子智能体')
     expect(view.getByRole('button').textContent).toContain(chinese)
-    expect(view.getByRole('button').textContent).not.toContain(' · ')
     fireEvent.click(view.getByRole('button'))
+    expect(view.container.querySelector('[data-event-notice-body]')?.textContent)
+      .toContain('Recorded notification')
+    fireEvent.click(view.container.querySelector('[data-event-notice-toggle-raw]')!)
     expect(view.container.querySelector('[data-context-text]')?.textContent)
       .toBe('Recorded notification\nwith its original body.')
     expect(node.data.source).toEqual(source)
@@ -134,15 +141,18 @@ describe('Turn trigger notices', () => {
     const view = render(<TurnTriggerNodeView node={trigger({ kind: 'schedule' })} t={makeTranslate(en)} />)
     const button = view.getByRole('button')
     expect(button.getAttribute('aria-expanded')).toBe('false')
-    expect(view.container.querySelector('[data-context-text]')).toBeNull()
+    expect(view.container.querySelector('[data-event-notice-body]')).toBeNull()
     fireEvent.click(button)
     expect(button.getAttribute('aria-expanded')).toBe('true')
     expect(document.getElementById(button.getAttribute('aria-controls')!)).not.toBeNull()
+    expect(view.container.querySelector('[data-event-notice-body]')?.textContent)
+      .toContain('Recorded notification')
+    fireEvent.click(view.container.querySelector('[data-event-notice-toggle-raw]')!)
     expect(view.container.querySelector('[data-context-text]')?.textContent)
       .toBe('Recorded notification\nwith its original body.')
     fireEvent.click(button)
     expect(button.getAttribute('aria-expanded')).toBe('false')
-    expect(view.container.querySelector('[data-context-text]')).toBeNull()
+    expect(view.container.querySelector('[data-event-notice-body]')).toBeNull()
   })
 
   it.each([null, [], 'external-source', {}, { kind: 5 }, { kind: 'webhook', provider: 5 }])(

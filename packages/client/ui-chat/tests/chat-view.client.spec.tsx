@@ -11,9 +11,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useEffect, useMemo } from 'react'
 import { useMarkdownDelegate, type MarkdownDelegateFenceInfo, type MarkdownMenuTarget } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { EventNoticeHost, EventNoticeShell } from '../src/client/chat/EventNoticeView.tsx'
 import type {
   AssistantMessageNode, ChatFlowHookContext, ChatFlowOwnerProps, ChatFlowSlotProps,
-  ChatNode, ChatNodeHookContext, ChatNodeOwnerProps, ChatSnapshot, UserActionOwnerProps, UserBeforeOwnerProps,
+  ChatNode, ChatNodeHookContext, ChatNodeOwnerProps, ChatSnapshot, EventNoticeHostInput, EventNoticeShellInput,
+  UserActionOwnerProps, UserBeforeOwnerProps,
   ChatViewSlotProps, CommandNode, CompactionSummaryNode, ContextMessageNode, ConversationNode,
   LegacyConversationSlice, ModelRetryNode, StartedToolCall, SteeringMessageNode,
   ToolCallBlock, ToolResultNode, TurnErrorNode, TurnMaxTokensNode,
@@ -509,8 +511,39 @@ function makeHarness(
     return <HarnessUserOrigin useRenderer={useOriginRenderer} owner={owner as UserBeforeOwnerProps} options={opts} />
   }
   const renderFactorySlot: PropsRenderFactories['renderFactorySlot'] = (name, owner) => {
-    if (name !== 'conversation.chat.user.content') throw new Error(`Unexpected Chat Factory: ${name}`)
-    return renderUserContent(owner as UserContentInput, renderImages, props.t)
+    if (name === 'conversation.chat.user.content') {
+      return renderUserContent(owner as UserContentInput, renderImages, props.t)
+    }
+    if (name === 'conversation.chat.event-notice.host') {
+      const hostProps = {
+        ...(owner as EventNoticeHostInput),
+        sessionId: SID,
+        useSessions: props.useSessions,
+        openSession: vi.fn(),
+        openChildAside: vi.fn(),
+        openSessionAside: vi.fn(),
+        renderSlot: () => null,
+        renderSlotChain: (_key: string, _owner: unknown, opts?: { fallback?: React.ReactNode }) => opts?.fallback ?? null,
+        SessionProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+        renderFactorySlot: renderFactorySlot,
+        t: props.t,
+      } as React.ComponentProps<typeof EventNoticeHost>
+      return <EventNoticeHost {...hostProps} />
+    }
+    if (name === 'conversation.chat.event-notice.shell') {
+      const shellProps = {
+        ...(owner as EventNoticeShellInput),
+        sessionId: SID,
+        useSessions: props.useSessions,
+        openSession: vi.fn(),
+        openChildAside: vi.fn(),
+        openSessionAside: vi.fn(),
+        renderFactorySlot: renderFactorySlot,
+        t: props.t,
+      } as React.ComponentProps<typeof EventNoticeShell>
+      return <EventNoticeShell {...shellProps} />
+    }
+    throw new Error(`Unexpected Chat Factory: ${name}`)
   }
   const fenceCalls: { owner: MarkdownDelegateFenceInfo; entryKey: string | undefined }[] = []
   const asideRenders = { count: 0 }

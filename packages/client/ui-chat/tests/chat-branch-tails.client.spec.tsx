@@ -6,8 +6,11 @@ import { bindSnapshotSelector, makeTranslate } from '@deepseek-ai/dsh-client-tes
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type {
-  ChatConversationViewNode, ConversationNode,
+  ChatConversationViewNode, ConversationNode, EventNoticeHostInput, EventNoticeShellInput,
 } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { EventNoticeHost, EventNoticeShell } from '../src/client/chat/EventNoticeView.tsx'
 import type { ChatNodeViewProps, UserContentInput } from '../src/client/contract/slots.ts'
 import {
   formatMessageClock, msUntilNextLocalMidnight, startOfLocalDay,
@@ -87,9 +90,43 @@ function MessageItem({
         }
         : node,
   }
+  const emptySessions: SessionListState = {
+    byId: {}, order: [], current: null, status: 'idle', projectionsBySession: {},
+  } as never
   const renderUserFactory: ChatNodeViewProps['renderFactorySlot'] = (name, input) => {
-    if (name !== 'conversation.chat.user.content') throw new Error(`Unexpected user Factory: ${name}`)
-    return renderUserContent(input as UserContentInput, renderUserImages, translate)
+    if (name === 'conversation.chat.user.content') {
+      return renderUserContent(input as UserContentInput, renderUserImages, translate)
+    }
+    if (name === 'conversation.chat.event-notice.host') {
+      const hostProps = {
+        ...(input as EventNoticeHostInput),
+        sessionId: 'fixture-session' as SessionId,
+        useSessions: <S,>(selector: (state: SessionListState) => S) => selector(emptySessions),
+        openSession: vi.fn(),
+        openChildAside: vi.fn(),
+        openSessionAside: vi.fn(),
+        renderSlot: () => null,
+        renderSlotChain: (_key: string, _owner: unknown, opts?: { fallback?: React.ReactNode }) => opts?.fallback ?? null,
+        SessionProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+        renderFactorySlot: renderUserFactory,
+        t: translate,
+      } as React.ComponentProps<typeof EventNoticeHost>
+      return <EventNoticeHost {...hostProps} />
+    }
+    if (name === 'conversation.chat.event-notice.shell') {
+      const shellProps = {
+        ...(input as EventNoticeShellInput),
+        sessionId: 'fixture-session' as SessionId,
+        useSessions: <S,>(selector: (state: SessionListState) => S) => selector(emptySessions),
+        openSession: vi.fn(),
+        openChildAside: vi.fn(),
+        openSessionAside: vi.fn(),
+        renderFactorySlot: renderUserFactory,
+        t: translate,
+      } as React.ComponentProps<typeof EventNoticeShell>
+      return <EventNoticeShell {...shellProps} />
+    }
+    throw new Error(`Unexpected user Factory: ${name}`)
   }
   const props: Partial<Omit<ChatNodeViewProps, 'node'>> & { node: ChatConversationViewNode } = {
     node: viewNode, t: translate, loadImage: unusedImageLoader, renderFactorySlot: renderUserFactory,
@@ -393,7 +430,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    const disclosure = ctxView.getByRole('button', { name: /^上下文注入\s*fixture$/ })
+    const disclosure = ctxView.getByRole('button', { name: /fixture.*line one/ })
     expect(disclosure.getAttribute('aria-expanded')).toBe('false')
     expect(ctxView.container.querySelector('[data-context-injection-body]')).toBeNull()
     expect(ctxView.container.querySelector('svg')).not.toBeNull()
@@ -409,7 +446,7 @@ describe('MessageItem arms', () => {
     const fields = [...ctxView.container.querySelectorAll('[data-context-fields] dt')].map(node => node.textContent)
     expect(fields).toEqual(['empty', 'list'])
 
-    fireEvent.keyDown(disclosure, { key: ' ' })
+    fireEvent.click(disclosure)
     expect(disclosure.getAttribute('aria-expanded')).toBe('false')
   })
 
@@ -434,11 +471,13 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*AGENTS\.md, sub\/AGENTS\.md$/ }))
+    fireEvent.click(view.getByRole('button', { name: /工作区指令.*AGENTS\.md, sub\/AGENTS\.md/ }))
     const files = [...view.container.querySelectorAll('[data-context-files] li')].map(node => node.textContent)
     expect(files).toEqual(['AGENTS.md已载入', 'sub/AGENTS.md已移除'])
-    // The `<system-reminder>` framing is part of what the model read, so the
-    // body keeps it verbatim rather than presenting a cleaned-up excerpt.
+    // Reading view strips the outer `<system-reminder>` wrapper while Raw view keeps it verbatim.
+    expect(view.container.querySelector('[data-context-text]')?.textContent)
+      .toBe('Instructions from: AGENTS.md')
+    fireEvent.click(view.container.querySelector('[data-event-notice-toggle-raw]')!)
     expect(view.container.querySelector('[data-context-text]')?.textContent)
       .toContain('<system-reminder>')
   })
@@ -462,7 +501,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*new\/AGENTS\.md, old\/AGENTS\.md$/ }))
+    fireEvent.click(view.getByRole('button', { name: /工作区指令.*new\/AGENTS\.md, old\/AGENTS\.md/ }))
     const files = [...view.container.querySelectorAll('[data-context-files] li')].map(node => node.textContent)
     expect(files).toEqual(['new/AGENTS.md已新增', 'old/AGENTS.md已更新'])
   })
@@ -483,7 +522,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: '上下文注入' }))
+    fireEvent.click(view.getByRole('button', { name: /上下文注入/ }))
     const texts = [...view.container.querySelectorAll('[data-context-text]')].map(node => node.textContent)
     expect(texts).toEqual(['before', 'after'])
     expect(view.getByText(/未知内容块/)).toBeTruthy()
@@ -505,7 +544,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*skill-catalog$/ }))
+    fireEvent.click(view.getByRole('button', { name: /技能目录/ }))
     const entries = [...view.container.querySelectorAll('[data-context-entries] li')].map(node => node.textContent)
     expect(entries).toEqual(['a-skillDoes A', 'b-skillDoes B'])
     expect(view.container.querySelector('[data-context-text]')).toBeNull()
@@ -529,7 +568,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*skill-catalog$/ }))
+    fireEvent.click(view.getByRole('button', { name: /技能目录/ }))
     expect(view.container.querySelector('[data-context-catalog-update]')?.textContent).toBe('替换目录')
   })
 
@@ -551,7 +590,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*skill-catalog$/ }))
+    fireEvent.click(view.getByRole('button', { name: /技能目录/ }))
     expect(view.container.querySelector('[data-context-entries]')).toBeNull()
     expect(view.container.querySelector('[data-context-text]')?.textContent).toBe('catalog prose')
     // The marker reports what rendered, not what was declared.
@@ -571,7 +610,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*agent-instructions$/ }))
+    fireEvent.click(view.getByRole('button', { name: /工作区指令/ }))
     expect(view.container.querySelector('[data-context-files]')).toBeNull()
     expect(view.container.querySelector('[data-context-text]')?.textContent).toBe('instruction prose')
     expect(view.container.querySelector('[data-context-fields]')).not.toBeNull()
@@ -591,7 +630,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: '上下文注入' }))
+    fireEvent.click(view.getByRole('button', { name: /上下文注入/ }))
     expect(view.container.querySelector('[data-context-text]')?.textContent).toBe('firstsecond')
   })
 
@@ -607,7 +646,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*plugin$/ }))
+    fireEvent.click(view.getByRole('button', { name: /plugin/ }))
     expect(view.container.querySelector('[data-context-fields] dd')?.textContent)
       .toMatch(/… 已截断，共 \d+ 字符$/)
   })
@@ -626,7 +665,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*skill-catalog$/ }))
+    fireEvent.click(view.getByRole('button', { name: /技能目录/ }))
     expect(view.container.querySelector('[data-context-catalog-update]')?.textContent).toBe('替换目录')
     expect(view.container.querySelectorAll('[data-context-entries] li')).toHaveLength(0)
     expect(view.container.querySelector('[data-context-injection-body]')?.getAttribute('data-context-form'))
@@ -645,7 +684,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*skill-catalog$/ }))
+    fireEvent.click(view.getByRole('button', { name: /技能目录/ }))
     expect(view.container.querySelector('[data-context-entries]')).toBeNull()
     expect(view.container.querySelector('[data-context-text]')?.textContent).toBe('catalog prose')
   })
@@ -661,7 +700,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*skill-catalog$/ }))
+    fireEvent.click(view.getByRole('button', { name: /技能目录/ }))
     expect(view.container.querySelectorAll('[data-context-entries] li')).toHaveLength(200)
     expect(view.container.querySelector('[data-context-entries-truncated]')?.textContent).toBe('…还有 5 条')
   })
@@ -678,7 +717,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*skill-catalog$/ }))
+    fireEvent.click(view.getByRole('button', { name: /技能目录/ }))
     expect(view.getByText(/未知内容块/)).toBeTruthy()
   })
 
@@ -696,7 +735,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*agent-instructions$/ }))
+    fireEvent.click(view.getByRole('button', { name: /工作区指令/ }))
     expect(view.container.querySelector('[data-context-files]')).toBeNull()
     expect(view.container.querySelector('[data-context-text]')?.textContent).toBe('instruction prose')
   })
@@ -712,7 +751,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*later$/ }))
+    fireEvent.click(view.getByRole('button', { name: /later/ }))
     const fields = [...view.container.querySelectorAll('[data-context-fields] dt')].map(node => node.textContent)
     expect(fields).toEqual(['form'])
   })
@@ -733,7 +772,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*@deepseek-ai\/dsh-system-prompt$/ }))
+    fireEvent.click(view.getByRole('button', { name: /运行环境快照/ }))
     const rows = [...view.container.querySelectorAll('[data-context-sections] div')].map(node => node.textContent)
     expect(rows).toEqual(['sandbox:policyworkspace-write', 'workspace/repo'])
   })
@@ -752,7 +791,7 @@ describe('MessageItem arms', () => {
       />,
     )
     expect(view.container.querySelector('[data-context-summary]')?.textContent)
-      .toBe('bash pnpm test [status: completed]')
+      .toBe('bash pnpm test')
     expect(view.container.querySelector('[data-context-injection-body]')).toBeNull()
   })
 
@@ -766,8 +805,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    expect(view.container.querySelector('[data-context-summary]')).toBeNull()
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*tool-jobs$/ }))
+    fireEvent.click(view.getByRole('button', { name: /后台任务/ }))
     expect(view.container.querySelector('[data-context-fields]')).not.toBeNull()
   })
 
@@ -775,11 +813,11 @@ describe('MessageItem arms', () => {
     // The fallback chain is the load-bearing wall: every dedicated form must
     // reach it, and the row marker must not claim a form that did not render.
     const cases = [
-      { form: 'snapshot', source: { kind: 'plugin', form: 'snapshot', sections: 'not-a-list' }, label: 'plugin' },
-      { form: 'relay', source: { kind: 'agent-message', form: 'relay' }, label: 'agent-message' },
-      { form: 'recall', source: { kind: 'session-reference', form: 'recall', references: [{ label: 'x' }] }, label: 'session-reference' },
+      { form: 'snapshot', source: { kind: 'plugin', form: 'snapshot', sections: 'not-a-list' }, label: 'plugin', heading: /运行环境快照/ },
+      { form: 'relay', source: { kind: 'agent-message', form: 'relay' }, label: 'agent-message', heading: /任务消息/ },
+      { form: 'recall', source: { kind: 'session-reference', form: 'recall', references: [{ label: 'x' }] }, label: 'session-reference', heading: /跨会话召回/ },
     ] as const
-    for (const { form, source, label } of cases) {
+    for (const { form, source, label, heading } of cases) {
       cleanup()
       const view = render(
         <MessageItem t={t} node={{
@@ -788,7 +826,7 @@ describe('MessageItem arms', () => {
         } as never}
         />,
       )
-      fireEvent.click(view.getByRole('button', { name: new RegExp(`^上下文注入\\s*${label}$`) }))
+      fireEvent.click(view.getByRole('button', { name: heading }))
       expect(view.container.querySelector('[data-context-text]')?.textContent).toBe(`${form} prose`)
       expect(view.container.querySelector('[data-context-injection-body]')?.getAttribute('data-context-form'))
         .toBeNull()
@@ -805,7 +843,7 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*plugin$/ }))
+    fireEvent.click(view.getByRole('button', { name: /运行环境快照/ }))
     expect(view.container.querySelector('[data-context-snapshot-supersedes]')?.textContent)
       .toBe('取代先前的快照')
   })
@@ -821,10 +859,13 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*runtime-context$/ }))
-    expect(view.container.querySelector('[data-context-text]')?.textContent).toBe(text)
+    fireEvent.click(view.getByRole('button', { name: /运行环境快照/ }))
+    expect(view.container.querySelector('[data-context-text]')?.textContent)
+      .toBe('Current runtime context: none. Earlier runtime-context snapshots no longer apply.')
     expect(view.container.querySelector('[data-context-sections]')).toBeNull()
     expect(view.queryByText('取代先前的快照')).toBeNull()
+    fireEvent.click(view.container.querySelector('[data-event-notice-toggle-raw]')!)
+    expect(view.container.querySelector('[data-context-text]')?.textContent).toBe(text)
   })
 
   it('a relay names the agent that sent it above what it said', () => {
@@ -839,9 +880,9 @@ describe('MessageItem arms', () => {
       } as never}
       />,
     )
-    fireEvent.click(view.getByRole('button', { name: /^上下文注入\s*agent-message$/ }))
-    expect(view.container.querySelector('[data-context-relay-sender]')?.textContent).toBe('来自会话 child-7')
-    expect(view.container.querySelector('[data-context-text]')?.textContent).toBe('child report body')
+    fireEvent.click(view.getByRole('button', { name: /任务消息/ }))
+    expect(view.container.querySelector('[data-context-relay-sender]')?.textContent).toContain('child-7')
+    expect(view.container.querySelector('[data-event-notice-body]')?.textContent).toContain('child report body')
   })
 
   it('a recall reports how much of each source session survived the read', () => {
@@ -867,7 +908,7 @@ describe('MessageItem arms', () => {
       />,
     )
     expect(view.container.querySelector('[data-context-recall-icon]')).not.toBeNull()
-    fireEvent.click(view.getByRole('button', { name: /^跨会话召回\s*重构 loader, 修 CI$/ }))
+    fireEvent.click(view.getByRole('button', { name: /跨会话召回.*重构 loader, 修 CI/ }))
     const rows = [...view.container.querySelectorAll('[data-context-recalls] li')].map(node => node.textContent)
     expect(rows).toEqual(['重构 loader保留 18 条 · 省略 42 条已截断', '修 CI保留 3 条 · 省略 0 条'])
     expect(view.container.querySelector('[data-context-text]')?.textContent).toBe('recalled material')

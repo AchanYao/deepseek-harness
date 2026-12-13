@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { PendingSubmission, SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { InjectFace, PropsRenderFactories, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { UserTextFacts } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import {
@@ -15,8 +15,15 @@ import { CommandStatusRow } from './CommandStatusRow.tsx'
 import { CompactionItem, type CompactionRowInjected } from './CompactionItem.tsx'
 import { ContextInjectionRow } from './ContextInjectionRow.tsx'
 import { MessageIconActions } from './MessageIconActions.tsx'
+import { useDisclosure } from './use-disclosure.ts'
 import a11yCss from './accessibility.module.css'
 import css from './MessageItem.module.css'
+
+const useFallbackContextDisclosure = () => useDisclosure(0)
+const useFallbackContextSessions = <T,>(selector: (state: SessionListState) => T): T | undefined => {
+  void selector
+  return undefined
+}
 
 const EMPTY_TEXT_FACTS: Readonly<Partial<UserTextFacts>> = {}
 
@@ -401,14 +408,35 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
 })
 
 /** Injected-context keyed Chat renderer. */
-export const ContextMessageNodeView = memo(function ContextMessageNodeView({ node, t }: ChatNodeViewProps<'context'>) {
+export const ContextMessageNodeView = memo(function ContextMessageNodeView({
+  node,
+  t,
+  sessionId,
+  useDisclosure: useSlotDisclosure,
+  useSessions: useSlotSessions,
+  renderFactorySlot,
+}: Pick<ChatNodeViewProps<'context'>, 'node' | 't'>
+  & Partial<Pick<ChatNodeViewProps<'context'>, 'sessionId' | 'useDisclosure' | 'useSessions' | 'renderFactorySlot'>>) {
+  const disclosure = (useSlotDisclosure ?? useFallbackContextDisclosure)()
+  const sessions = (useSlotSessions ?? useFallbackContextSessions)(state => state)
   const data = node.data
+  if (renderFactorySlot !== undefined) {
+    return renderFactorySlot('conversation.chat.event-notice.host', {
+      role: 'context',
+      node: data,
+      disclosure,
+    })
+  }
   return (
     <ContextInjectionRow
       content={data.content}
       source={data.source}
       producer={data.producer}
       form={data.form}
+      time={data.time}
+      disclosure={disclosure}
+      currentSessionId={sessionId}
+      sessions={sessions}
       t={t}
     />
   )

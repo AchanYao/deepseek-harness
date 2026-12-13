@@ -1,0 +1,505 @@
+/* Scheme 1 lightweight event-notice bar (~30px), desktop HoverCard preview,
+   bounded in-place reading/raw disclosure, fullscreen modal, and batch stack. */
+
+.root {
+  min-width: 0;
+  border-radius: var(--dsw-radius-md);
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-1);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.root[data-event-notice-role='context'] {
+  border-color: transparent;
+  background: transparent;
+}
+
+.root[data-event-notice-role='context'][data-open] {
+  border-color: var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.root[data-in-batch] {
+  border-color: var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+@media (hover: hover) {
+  .root:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  .root[data-event-notice-role='context']:hover {
+    border-color: var(--dsw-alias-border-l1);
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  .root[data-open]:hover {
+    background: var(--dsw-alias-bg-layer-1);
+  }
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: calc(30px + var(--dsh-content-font-delta, 0px));
+  padding: 2px 6px 2px 8px;
+  gap: 6px;
+}
+
+.staticBar {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: calc(28px + var(--dsh-content-font-delta, 0px));
+  padding: 2px 8px;
+  gap: 6px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+}
+
+.continuation {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+  overflow-wrap: anywhere;
+}
+
+/* HoverCard renders a block span wrapper; let it occupy the flexible main slot. */
+.hoverSlot {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mainTrigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: calc(26px + var(--dsh-content-font-delta, 0px));
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mainTrigger:focus-visible {
+  outline: 1.5px solid var(--dsw-alias-border-l2);
+  outline-offset: 2px;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.leading {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(16px + var(--dsh-content-font-delta, 0px));
+  height: calc(16px + var(--dsh-content-font-delta, 0px));
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.leading svg {
+  width: calc(14px + var(--dsh-content-font-delta, 0px));
+  height: calc(14px + var(--dsh-content-font-delta, 0px));
+}
+
+.entity {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+  font-weight: 500;
+}
+
+@media (hover: hover) {
+  .root:hover .entity,
+  .root[data-open] .entity {
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.tag {
+  flex: none;
+  white-space: nowrap;
+}
+
+.sep {
+  flex: none;
+  width: 2px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--dsw-alias-label-caption);
+}
+
+.summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+}
+
+.endCluster {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.time {
+  flex: none;
+  color: var(--dsw-alias-label-caption);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding-inline: 2px;
+}
+
+.iconBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+@media (hover: hover) {
+  .iconBtn:hover {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-interactive-bg-hover-solid);
+  }
+}
+
+/* Always visible at rest and on touch devices with low saturation,
+   brightening on hover/open so affordance is never hidden. */
+.chevronBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-caption);
+  cursor: pointer;
+  transition: color 120ms ease, transform 160ms ease;
+}
+
+.chevronBtn[data-open] {
+  color: var(--dsw-alias-label-secondary);
+  transform: rotate(180deg);
+}
+
+@media (hover: hover) {
+  .root:hover .chevronBtn {
+    color: var(--dsw-alias-label-secondary);
+  }
+}
+
+/* Desktop HoverCard preview surface */
+.hoverCardBody {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+
+.hoverCardHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-bottom: 6px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.hoverCardTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+}
+
+.hoverCardPreview {
+  max-height: 176px;
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.hoverCardHint {
+  color: var(--dsw-alias-label-caption);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.hoverBatchList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hoverBatchRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.hoverBatchEntity {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.hoverBatchSummary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* Expanded disclosure panel */
+.expandedPanel {
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.metaList {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.metaItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  min-width: 0;
+}
+
+.metaLabel {
+  color: var(--dsw-alias-label-caption);
+}
+
+.metaValue {
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+.metaLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--dsw-alias-border-l2);
+  text-underline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .metaLink:hover {
+    color: var(--dsw-alias-label-primary);
+    text-decoration-color: currentColor;
+  }
+}
+
+.toolbarActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.toolbarBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 120ms ease, background-color 120ms ease, border-color 120ms ease;
+}
+
+.toolbarBtn[data-active] {
+  border-color: var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-interactive-bg-hover-solid);
+  color: var(--dsw-alias-label-primary);
+}
+
+@media (hover: hover) {
+  .toolbarBtn:hover {
+    background: var(--dsw-alias-interactive-bg-hover-solid);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.scrollBody {
+  box-sizing: border-box;
+  max-height: min(420px, 50dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+.rawSurface {
+  font: 400 11px/16px var(--ds-font-family-code);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.structuredSurface {
+  font: 400 12px/18px var(--ds-font-family-code);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.toolChanges {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font: 400 11px/16px var(--ds-font-family-code);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* Fullscreen reading modal */
+.modalDialog {
+  width: min(820px, 100%);
+  max-height: 100%;
+}
+
+.modalContent {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.modalToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.modalScroll {
+  max-height: 68dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: calc(22px + var(--dsh-content-font-delta, 0px));
+}
+
+/* Same-turn batch aggregation list */
+.batchBody {
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--dsw-alias-bg-layer-2);
+  border-bottom-left-radius: var(--dsw-radius-md);
+  border-bottom-right-radius: var(--dsw-radius-md);
+}
+
+.batchItem {
+  min-width: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root,
+  .iconBtn,
+  .chevronBtn,
+  .toolbarBtn {
+    transition: none;
+  }
+}

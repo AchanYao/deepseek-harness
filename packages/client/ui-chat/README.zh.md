@@ -70,7 +70,9 @@ Assistant 尝试结束且没有可见消息时，Chat 隐藏已发布的 Node，
 <a id="command-and-failure-rows"></a>
 ## 指令与失败行
 
-子智能体结果通知使用 Agents 图标，标题仅显示本地化的执行状态，不附加任务描述或子智能体 ID。完成表示执行正常结束，不表示输出已通过验证。历史通知没有可读取的结束状态时保留通用标题；未知状态显示“子智能体异常结束”。展开后的通知保留原始模型可见正文。
+`turn-trigger` 与 `context` 节点渲染器共同委托给 session-scoped 的 `conversation.chat.event-notice.host` Factory，由该 Factory 声明并派发 `conversation.chat.event-notice` chain 槽位，未命中时回退至内置一等解析器（`subagent-settled`、`agent-message`、`schedule`、`tool-jobs`、`team-message` 及各持久化上下文表单）。chain 贡献方在 `select` 中纯函数匹配 `owner.node.source` 与 `owner.role`，并可通过 `renderFactorySlot` 调用 `conversation.chat.event-notice.shell` Factory 提供自定义解析字段、展开正文、悬停预览或操作按钮，同时复用宿主轻量事件条、桌面 HoverCard 速览、随轮次重置的原位展开、复制、全屏 Modal、阅读/原文视图切换及右侧栏或会话直达。同一轮次开头连续两条及以上非紧凑 `turn-trigger` 会在 `ChatFlow` 中自动聚合为单条可展开批次事件条。
+
+子智能体结果通知在阅读视图中剥离面向模型的协议外框，结合 `useSessions` 与 `subagentCatalog` 反查子智能体名称与模式，仅依据记录的 `stopReason` 映射 `StateDot` 与语义 `Tag` 色调（缺失或畸形时不推断结果），并支持右侧栏与主会话直达，同时在原文视图中完整保留模型所见正文。
 
 自动压缩从开始到生成 checkpoint 或结束期间显示进度行。自动和手动压缩完成后显示替换条目数与 token 数。Chat 在临时侧栏标签中打开 `compaction/summary` 记录的正文。文档预览或摘要序号不可用时按钮禁用，读取错误显示在压缩行中。
 

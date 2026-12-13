@@ -142,6 +142,28 @@
   overflow-wrap: anywhere;
 }
 
+.relaySenderLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--dsw-alias-border-l2);
+  text-underline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .relaySenderLink:hover {
+    color: var(--dsw-alias-label-primary);
+    text-decoration-color: currentColor;
+  }
+}
+
 /* recall: one row per source session, with how much of it survived. */
 .recalls {
   display: flex;

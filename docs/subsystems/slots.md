@@ -234,6 +234,10 @@ Factory: conversation.content [ConversationContent]
 │     │        │  └─ calls Factory: conversation.chat.user.content
 │     │        ├─ key=steering [UserMessageNodeView]
 │     │        │  └─ calls Factory: conversation.chat.user.content
+│     │        ├─ key=turn-trigger [TurnTriggerNodeView]
+│     │        │  └─ calls Factory: conversation.chat.event-notice.host
+│     │        ├─ key=context [ContextMessageNodeView]
+│     │        │  └─ calls Factory: conversation.chat.event-notice.host
 │     │        ├─ key=assistant-step [AssistantNodeView / AssistantMarkdown]
 │     │        │  ├─ conversation.chat.message.images [MessageImages]
 │     │        │  └─ conversation.chat.reasoning.body [DefaultReasoningBody]
@@ -285,6 +289,9 @@ Factory: conversation.user.text [UserText]
 
 Factory: conversation.images.content [MessageImagesContent / ImageGallery]
 Factory: conversation.chat.reasoning.content [ReasoningContent / MarkdownText]
+Factory: conversation.chat.event-notice.host [EventNoticeHost]
+└─ conversation.chat.event-notice [chain]
+Factory: conversation.chat.event-notice.shell [EventNoticeShell / EventNoticeView]
 ```
 
 All four image Slots default to `MessageImages`, which calls `conversation.images.content` with the caller's image references and authorized loader. User and output image replacements are independent. The `conversation.user.text` Factory is shared by user content, Queue, and Goal; its `inline: true` keyed Slot renders span anchors and inline error placeholders rather than block wrappers.

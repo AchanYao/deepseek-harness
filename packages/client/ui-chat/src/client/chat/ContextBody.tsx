@@ -6,10 +6,12 @@
 
 import { useCallback } from 'react'
 import type { ReactNode } from 'react'
-import { JsonBlock } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { IconRightUpOutlineRegular, JsonBlock } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import type { ContextMessageNode } from '../contract/snapshot.ts'
 import type { KnownContextForm, SystemMessageSections } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { compactSessionIdentifier, stripSystemReminder } from './event-notice-parser.ts'
 import css from './ContextBody.module.css'
 
 /** Model-facing text stays bounded at the disclosure, not at the producer. */
@@ -131,51 +133,69 @@ function UnknownBlocks({ blocks, t }: { blocks: readonly unknown[]; t: Translate
   )
 }
 
+/** Resolved display and navigation callbacks for a referenced sender session. */
+export interface RelaySessionLink {
+  readonly label: string
+  readonly onOpen?: (() => void) | undefined
+}
+
 /**
  * The model-facing content of one context, shared by every form that shows it:
  * the text with its real line breaks, then any block this UI version does not
  * know, which keeps its own fallback rather than vanishing.
- * @param props - Durable content and the locale seat.
- * @returns The content blocks as the model received them.
+ * @param props - Durable content, whether to strip outer `<system-reminder>` wrappers, and the locale seat.
+ * @returns The content blocks as rendered text and unknown JSON blocks.
  */
-function ModelFacingContent({ content, t }: {
+export function ModelFacingContent({ content, stripReminder = false, t }: {
   content: ContextMessageNode['content']
+  stripReminder?: boolean | undefined
   t: Translate
 }): ReactNode {
   const truncatedLabel = useCallback((total: number) => t('json.truncated', { total }), [t])
   return (
     <>
-      {contentRuns(content).map((run, index) => ('text' in run
-        ? run.text !== '' && (
-          <pre key={index} className={css.text} data-context-text>{boundedText(run.text, t)}</pre>
+      {contentRuns(content).map((run, index) => {
+        if (!('text' in run)) {
+          return (
+            <JsonBlock
+              key={index}
+              label={t('message.unknownBlock')}
+              payload={run.block}
+              truncatedLabel={truncatedLabel}
+            />
+          )
+        }
+        const display = stripReminder ? stripSystemReminder(run.text).text : run.text
+        if (display === '') return null
+        return (
+          <pre key={index} className={css.text} data-context-text>{boundedText(display, t)}</pre>
         )
-        : (
-          <JsonBlock
-            key={index}
-            label={t('message.unknownBlock')}
-            payload={run.block}
-            truncatedLabel={truncatedLabel}
-          />
-        )))}
+      })}
     </>
   )
 }
 
 /**
+ * Source fields list exported for raw-view inspection alongside verbatim content.
+ */
+export { SourceFields }
+
+/**
  * Default presentation: the model-facing text as text, with its real line
  * breaks, and the remaining source fields beneath it. This is what every form
  * this UI version does not recognize renders as.
- * @param props - Durable content, its source, and the locale seat.
+ * @param props - Durable content, its source, reading-view wrapper policy, and the locale seat.
  * @returns The opaque context body.
  */
-export function OpaqueBody({ content, source, t }: {
+export function OpaqueBody({ content, source, stripReminder = false, t }: {
   content: ContextMessageNode['content']
   source: unknown
+  stripReminder?: boolean | undefined
   t: Translate
 }): ReactNode {
   return (
     <>
-      <ModelFacingContent content={content} t={t} />
+      <ModelFacingContent content={content} stripReminder={stripReminder} t={t} />
       <SourceFields source={source} formRendered={false} t={t} />
     </>
   )
@@ -240,20 +260,19 @@ function instructionAction(
 
 /**
  * `instructions` form: the files this context reconciled, then their text.
- *
- * The text keeps its `<system-reminder>` framing verbatim — the framing is part
- * of what the model read, so hiding it would misreport the request.
- * @param props - Durable content, its source, and the locale seat.
+ * Reading mode strips outer `<system-reminder>` wrappers while raw mode keeps them verbatim.
+ * @param props - Durable content, its source, wrapper stripping option, and the locale seat.
  * @returns The instructions context body, or the opaque body when the change
  * list is unreadable.
  */
-export function InstructionsBody({ content, source, t }: {
+export function InstructionsBody({ content, source, stripReminder = true, t }: {
   content: ContextMessageNode['content']
   source: unknown
+  stripReminder?: boolean | undefined
   t: Translate
 }): ReactNode {
   const changes = instructionChanges(source)
-  if (changes === null) return <OpaqueBody content={content} source={source} t={t} />
+  if (changes === null) return <OpaqueBody content={content} source={source} stripReminder={stripReminder} t={t} />
   const baseline = asRecord(source)?.['baseline'] === true
   return (
     <>
@@ -267,7 +286,7 @@ export function InstructionsBody({ content, source, t }: {
           </li>
         ))}
       </ul>
-      <ModelFacingContent content={content} t={t} />
+      <ModelFacingContent content={content} stripReminder={stripReminder} t={t} />
     </>
   )
 }
@@ -451,36 +470,52 @@ export function SystemSectionsBody({ message, t }: { message: SystemMessageSecti
  * @param props - Durable content, its source, and the locale seat.
  * @returns The notice context body.
  */
-export function NoticeBody({ content, t }: {
+export function NoticeBody({ content, stripReminder = true, t }: {
   content: ContextMessageNode['content']
   source: unknown
+  stripReminder?: boolean | undefined
   t: Translate
 }): ReactNode {
-  return <ModelFacingContent content={content} t={t} />
+  return <ModelFacingContent content={content} stripReminder={stripReminder} t={t} />
 }
 
 /**
- * `relay` form: which agent sent this, then what it said.
- *
- * The sender is an opaque session id; it is shown as a field rather than a
- * label, because this client cannot resolve it to a title.
- * @param props - Durable content, its source, and the locale seat.
+ * `relay` form: which agent/session sent this (resolved to a readable clickable
+ * session link when available), then what it said.
+ * @param props - Durable content, its source, optional session resolver, wrapper option, and the locale seat.
  * @returns The relay context body.
  */
-export function RelayBody({ content, source, t }: {
+export function RelayBody({ content, source, resolveSession, stripReminder = true, t }: {
   content: ContextMessageNode['content']
   source: unknown
+  resolveSession?: ((sessionId: SessionId) => RelaySessionLink | null) | undefined
+  stripReminder?: boolean | undefined
   t: Translate
 }): ReactNode {
   const sender = relaySender(source)
   /* v8 ignore next -- contextBody resolves the sender before choosing this body. */
-  if (sender === null) return <OpaqueBody content={content} source={source} t={t} />
+  if (sender === null) return <OpaqueBody content={content} source={source} stripReminder={stripReminder} t={t} />
+  const resolved = resolveSession?.(sender as SessionId) ?? null
+  const displayLabel = resolved?.label ?? compactSessionIdentifier(sender)
   return (
     <>
       <p className={css.relaySender} data-context-relay-sender>
-        {t('message.context.relay.from', { session: sender })}
+        {resolved?.onOpen !== undefined ? (
+          <button
+            type="button"
+            className={css.relaySenderLink}
+            onClick={resolved.onOpen}
+            title={sender}
+            data-context-relay-link
+          >
+            <span>{t('message.context.relay.from', { session: displayLabel })}</span>
+            <IconRightUpOutlineRegular size={11} />
+          </button>
+        ) : (
+          t('message.context.relay.from', { session: displayLabel })
+        )}
       </p>
-      <ModelFacingContent content={content} t={t} />
+      <ModelFacingContent content={content} stripReminder={stripReminder} t={t} />
     </>
   )
 }
@@ -533,13 +568,14 @@ function recalledSessions(source: unknown): RecalledSession[] | null {
  * @param props - Durable content, its source, and the locale seat.
  * @returns The recall context body, or the opaque body when unreadable.
  */
-export function RecallBody({ content, source, t }: {
+export function RecallBody({ content, source, stripReminder = true, t }: {
   content: ContextMessageNode['content']
   source: unknown
+  stripReminder?: boolean | undefined
   t: Translate
 }): ReactNode {
   const sessions = recalledSessions(source)
-  if (sessions === null) return <OpaqueBody content={content} source={source} t={t} />
+  if (sessions === null) return <OpaqueBody content={content} source={source} stripReminder={stripReminder} t={t} />
   return (
     <>
       <ul className={css.recalls} data-context-recalls>
@@ -558,7 +594,7 @@ export function RecallBody({ content, source, t }: {
           </li>
         ))}
       </ul>
-      <ModelFacingContent content={content} t={t} />
+      <ModelFacingContent content={content} stripReminder={stripReminder} t={t} />
     </>
   )
 }
@@ -583,36 +619,71 @@ function noticeSummary(source: unknown): string | null {
  */
 export function contextBody(
   form: ContextMessageNode['form'],
-  props: { content: ContextMessageNode['content']; source: unknown; t: Translate },
+  props: {
+    content: ContextMessageNode['content']
+    source: unknown
+    t: Translate
+    stripReminder?: boolean | undefined
+    resolveSession?: ((sessionId: SessionId) => RelaySessionLink | null) | undefined
+  },
 ): { rendered: KnownContextForm | null; summary: string | null; body: ReactNode } {
-  const opaque = { rendered: null, summary: null, body: <OpaqueBody {...props} /> }
+  const stripReminder = props.stripReminder ?? true
+  const opaque = {
+    rendered: null,
+    summary: null,
+    body: <OpaqueBody content={props.content} source={props.source} stripReminder={stripReminder} t={props.t} />,
+  }
   switch (form) {
     case 'instructions':
       return instructionChanges(props.source) === null
         ? opaque
-        : { rendered: 'instructions', summary: null, body: <InstructionsBody {...props} /> }
+        : {
+          rendered: 'instructions',
+          summary: null,
+          body: <InstructionsBody content={props.content} source={props.source} stripReminder={stripReminder} t={props.t} />,
+        }
     case 'catalog':
       return catalogEntries(props.source) === null
         ? opaque
-        : { rendered: 'catalog', summary: null, body: <CatalogBody {...props} /> }
+        : { rendered: 'catalog', summary: null, body: <CatalogBody content={props.content} source={props.source} t={props.t} /> }
     case 'snapshot':
       return snapshotSections(props.source) === null
         ? opaque
-        : { rendered: 'snapshot', summary: null, body: <SnapshotBody {...props} /> }
+        : { rendered: 'snapshot', summary: null, body: <SnapshotBody content={props.content} source={props.source} t={props.t} /> }
     case 'notice': {
       const summary = noticeSummary(props.source)
       return summary === null
         ? opaque
-        : { rendered: 'notice', summary, body: <NoticeBody {...props} /> }
+        : {
+          rendered: 'notice',
+          summary,
+          body: <NoticeBody content={props.content} source={props.source} stripReminder={stripReminder} t={props.t} />,
+        }
     }
     case 'relay':
       return relaySender(props.source) === null
         ? opaque
-        : { rendered: 'relay', summary: null, body: <RelayBody {...props} /> }
+        : {
+          rendered: 'relay',
+          summary: null,
+          body: (
+            <RelayBody
+              content={props.content}
+              source={props.source}
+              resolveSession={props.resolveSession}
+              stripReminder={stripReminder}
+              t={props.t}
+            />
+          ),
+        }
     case 'recall':
       return recalledSessions(props.source) === null
         ? opaque
-        : { rendered: 'recall', summary: null, body: <RecallBody {...props} /> }
+        : {
+          rendered: 'recall',
+          summary: null,
+          body: <RecallBody content={props.content} source={props.source} stripReminder={stripReminder} t={props.t} />,
+        }
     case null:
       return opaque
     /* v8 ignore next 4 -- closed-union backstop; the compiler rejects a new

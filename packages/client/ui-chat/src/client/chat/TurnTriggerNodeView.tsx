@@ -1,57 +1,59 @@
-/** Recorded Turn triggers and compact manual-continuation receipts. */
-import { useId, useState, type ComponentType } from 'react'
-import {
-  IconAgentsOutlineRegular, IconClockOutlineRegular, IconBranchOutlineRegular,
-  IconChevronDownOutlineRegular, IconContextInjectionOutlineRegular, IconCordisPluginOutlineRegular,
-  IconGoalOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconPlayOutlineRegular,
-  IconTerminalOutlineRegular, type IconProps,
-} from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type { ChatNodeViewProps } from '../contract/slots.ts'
-import { formatMessageClock } from './message-chrome.ts'
-import { NoticeBody } from './ContextBody.tsx'
-import { turnTriggerDetails, type TurnTriggerIcon } from './turn-trigger.ts'
-import css from './TurnTriggerNodeView.module.css'
+/** Recorded Turn triggers and compact manual-continuation receipts backed by EventNoticeView. */
+import { memo, useMemo } from 'react'
+import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ChatNodeViewProps, UseDisclosure } from '../contract/slots.ts'
+import { EventNoticeView } from './EventNoticeView.tsx'
+import { buildEventNoticeModel } from './event-notice-parser.ts'
+import { useDisclosure } from './use-disclosure.ts'
 
-const TRIGGER_ICONS: Record<TurnTriggerIcon, ComponentType<IconProps>> = {
-  continue: IconPlayOutlineRegular,
-  request: IconContextInjectionOutlineRegular,
-  goal: IconGoalOutlineRegular,
-  agent: IconPaperPlaneOutlineRegular,
-  team: IconAgentsOutlineRegular,
-  subagent: IconAgentsOutlineRegular,
-  github: IconBranchOutlineRegular,
-  webhook: IconGlobeOutlineRegular,
-  schedule: IconClockOutlineRegular,
-  job: IconTerminalOutlineRegular,
-  plugin: IconCordisPluginOutlineRegular,
+const useFallbackDisclosure: UseDisclosure = () => useDisclosure(0)
+const useFallbackSessions = <T,>(selector: (state: SessionListState) => T): T | undefined => {
+  void selector
+  return undefined
 }
 
-/** Render recorded trigger attribution above the whole-Turn disclosure. */
-export function TurnTriggerNodeView({ node, t }: Pick<ChatNodeViewProps<'turn-trigger'>, 'node' | 't'>) {
-  const [open, setOpen] = useState(false)
-  const bodyId = useId()
-  const details = turnTriggerDetails(node.data)
-  const TriggerIcon = TRIGGER_ICONS[details.icon]
-  if (details.compact) return (
-    <div className={css.continuation} data-generation-continuation>
-      <span className={css.icon} aria-hidden><TriggerIcon size={14} /></span>
-      <span>{t(details.title)}</span>
-    </div>
+/** Props accepted by `TurnTriggerNodeView`; supports both full slot runtime and minimal standalone tests. */
+export type TurnTriggerNodeViewProps =
+  Pick<ChatNodeViewProps<'turn-trigger'>, 'node' | 't'>
+  & Partial<Pick<ChatNodeViewProps<'turn-trigger'>, 'sessionId' | 'useDisclosure' | 'useSessions' | 'renderFactorySlot'>>
+
+/** Render recorded trigger attribution through the unified event-notice Host Factory and Scheme-1 shell. */
+export const TurnTriggerNodeView = memo(function TurnTriggerNodeView({
+  node,
+  t,
+  sessionId,
+  useDisclosure: useSlotDisclosure,
+  useSessions: useSlotSessions,
+  renderFactorySlot,
+}: TurnTriggerNodeViewProps) {
+  const disclosure = (useSlotDisclosure ?? useFallbackDisclosure)()
+  const sessions = (useSlotSessions ?? useFallbackSessions)(state => state)
+  const fallbackModel = useMemo(
+    () => renderFactorySlot !== undefined
+      ? null
+      : buildEventNoticeModel({ role: 'turn-trigger', node: node.data, t, currentSessionId: sessionId, sessions }),
+    [renderFactorySlot, node.data, t, sessionId, sessions],
   )
-  const date = new Date(node.data.time)
-  const time = formatMessageClock(node.data.time, t)
+
+  if (renderFactorySlot !== undefined) {
+    return renderFactorySlot('conversation.chat.event-notice.host', {
+      role: 'turn-trigger',
+      node: node.data,
+      disclosure,
+    })
+  }
+
+  if (fallbackModel === null) return null
+
   return (
-    <section className={css.root} data-turn-trigger>
-      <button className={css.header} type="button" aria-expanded={open} aria-controls={bodyId} onClick={() => { setOpen(!open) }}>
-        <span className={css.icon} aria-hidden><TriggerIcon size={14} /></span>
-        <span className={css.title}>{t(details.title)}</span>
-        <time className={css.time} dateTime={date.toISOString()}>{time}</time>
-        <IconChevronDownOutlineRegular size={12} className={open ? css.openChevron : css.chevron} />
-      </button>
-      {open && <div id={bodyId} className={css.body}>
-        <p className={css.explanation}>{t('message.trigger.explanation')}</p>
-        <div className={css.content}><NoticeBody content={node.data.content} source={node.data.source} t={t} /></div>
-      </div>}
-    </section>
+    <EventNoticeView
+      role="turn-trigger"
+      node={node.data}
+      model={fallbackModel}
+      disclosure={disclosure}
+      currentSessionId={sessionId}
+      sessions={sessions}
+      t={t}
+    />
   )
-}
+})

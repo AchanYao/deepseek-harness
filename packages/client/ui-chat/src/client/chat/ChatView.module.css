@@ -106,9 +106,12 @@
   margin-top: var(--dsh-chat-flow-gap, 4px);
 }
 
-/* Process rows sit 4px apart; an Assistant response is separated from its
-   neighbours by 12px. */
-.flowItem[data-chat-group-part="response"] {
+/* Process rows sit 4px apart; an Assistant response or Turn trigger is
+   separated from its neighbours by 12px for crisp Turn start/end rhythm. */
+.flowItem[data-chat-group-part="response"],
+.flowItem[data-chat-flow-kind="turn-trigger"],
+:is(.column, :global([data-slot="conversation.chat.flow"])) > .flowItem[data-chat-flow-kind="turn-trigger"]:not([hidden]) + .flowItem:not([hidden]),
+:is(.column, :global([data-slot="conversation.chat.flow"])) > .flowItem[data-chat-flow-kind="turn-trigger"]:not([hidden]) + [data-chat-group-key]:not([hidden]) {
   --dsh-chat-flow-gap: 12px;
 }
 

@@ -1,13 +1,40 @@
 /** Ordered Chat rows, local echoes, and running status share the flow slot's parent. */
 import { memo, type ReactElement } from 'react'
-import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { PendingSubmission, SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { RenderEntry } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
+import type { ChatConversationViewNode, ChatNode } from '../contract/chat-nodes.ts'
 import type { ChatFlowSlotProps } from '../contract/slots.ts'
+import type { ContextMessageNode } from '../contract/snapshot.ts'
 import { ChatNodeSeat } from './ChatNodeSeat.tsx'
 import { ChatGroupSeat } from './ChatGroupSeat.tsx'
+import { TurnTriggerBatchView } from './EventNoticeView.tsx'
 import { PendingSteeringBubble, PendingSubmissionBubble } from './MessageItem.tsx'
 import { chatRenderKey } from './render-entry.ts'
 import { RunningStatus } from './RunningStatus.tsx'
+import { turnTriggerDetails } from './turn-trigger.ts'
+import viewCss from './ChatView.module.css'
+import noticeCss from './EventNoticeView.module.css'
+
+const useFallbackFlowSessions = <T,>(selector: (state: SessionListState) => T): T | undefined => {
+  void selector
+  return undefined
+}
+
+function turnOfNode(node: ChatConversationViewNode | undefined): number | undefined {
+  const location = node?.location
+  if (location === undefined) return undefined
+  return location.kind === 'turn' || location.kind === 'step' ? location.turn.turn : undefined
+}
+
+function asBatchableTurnTrigger(node: ChatConversationViewNode | undefined): (ChatNode<'turn-trigger'> & { readonly turn: number }) | null {
+  if (node === undefined || node.kind !== 'turn-trigger') return null
+  const turn = turnOfNode(node)
+  if (turn === undefined) return null
+  const routed = node as ChatNode<'turn-trigger'>
+  if (turnTriggerDetails(routed.data).compact) return null
+  return Object.assign({}, routed, { turn })
+}
 
 /** A local submission echo, or a Host-pending steering item without a local submission. */
 type PendingInput = ChatFlowSlotProps['pendingInputs'][number]
@@ -25,11 +52,13 @@ function isTranscriptEcho(item: PendingInput): boolean {
 /** Render the flow without adding a DOM parent or changing keyed row positions. */
 export const ChatFlow = memo(function ChatFlow({
   entries, pendingInputs, lastInputTurn, deferCollapse,
+  sessionId, useSessions,
   useSession, useChat, useChatNode, useChatNodeBottom, useChatNodeProcess, useChatGroup, usePresentation, useConnectionState,
   useStore, actions, renderSlot, renderFactorySlot, t, useGroupAction, useGroupHeaderAction,
   cwd, openFile, inspectCall, inspectRequest, forkAt, loadImage,
 }: ChatFlowSlotProps) {
   const nodeStore = useChat(snapshot => snapshot.nodes)
+  const sessions = (useSessions ?? useFallbackFlowSessions)(state => state)
   const running = useSession(snapshot => snapshot.running)
   const disconnected = useConnectionState(state => state === 'disconnected' || state === 'connecting')
   const latestTurnAnchor = useChat(snapshot => snapshot.navigation.items().at(-1)?.anchorKey)
@@ -49,18 +78,73 @@ export const ChatFlow = memo(function ChatFlow({
     useStore, actions, renderSlot, t, useGroupAction, deferCollapse,
     cwd, openFile, inspectCall, inspectRequest, forkAt, loadImage,
   }
-  const rows = entries.map((entry) => {
+  const rows: ReactElement[] = []
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]
+    if (entry === undefined) continue
     switch (entry.kind) {
-      case 'node':
-        return <ChatNodeSeat {...seatProps} key={chatRenderKey(entry)} nodeKey={entry.key}
-          {...entry.groupPart === undefined ? {} : { groupPart: entry.groupPart }} />
+      case 'node': {
+        const firstTrigger = entry.groupPart === undefined
+          ? asBatchableTurnTrigger(nodeStore.get(entry.key))
+          : null
+        if (firstTrigger !== null) {
+          const batchEntries: Extract<RenderEntry, { kind: 'node' }>[] = [entry]
+          const batchNodes: ContextMessageNode[] = [firstTrigger.data]
+          while (index + 1 < entries.length) {
+            const nextEntry = entries[index + 1]
+            if (nextEntry === undefined || nextEntry.kind !== 'node' || nextEntry.groupPart !== undefined) break
+            const nextTrigger = asBatchableTurnTrigger(nodeStore.get(nextEntry.key))
+            if (nextTrigger === null || nextTrigger.turn !== firstTrigger.turn) break
+            batchEntries.push(nextEntry)
+            batchNodes.push(nextTrigger.data)
+            index += 1
+          }
+          if (batchEntries.length >= 2) {
+            const batchKey = chatRenderKey(entry)
+            rows.push(
+              <div
+                key={batchKey}
+                className={viewCss.flowItem}
+                data-chat-anchor-key={entry.key}
+                data-chat-flow-key={entry.key}
+                data-chat-paging-anchor=""
+                data-chat-node-key={entry.key}
+                data-chat-flow-kind="turn-trigger"
+                data-chat-turn={firstTrigger.turn}
+              >
+                <TurnTriggerBatchView
+                  nodes={batchNodes}
+                  currentSessionId={sessionId}
+                  sessions={sessions}
+                  t={t}
+                >
+                  {batchEntries.map(member => (
+                    <div key={chatRenderKey(member)} className={noticeCss.batchItem}>
+                      <ChatNodeSeat {...seatProps} nodeKey={member.key} />
+                    </div>
+                  ))}
+                </TurnTriggerBatchView>
+              </div>,
+            )
+            break
+          }
+        }
+        rows.push(
+          <ChatNodeSeat {...seatProps} key={chatRenderKey(entry)} nodeKey={entry.key}
+            {...entry.groupPart === undefined ? {} : { groupPart: entry.groupPart }} />,
+        )
+        break
+      }
       case 'group':
-        return <ChatGroupSeat {...seatProps} key={chatRenderKey(entry)} groupKey={entry.key}
-          useChatGroup={useChatGroup} useGroupHeaderAction={useGroupHeaderAction} />
+        rows.push(
+          <ChatGroupSeat {...seatProps} key={chatRenderKey(entry)} groupKey={entry.key}
+            useChatGroup={useChatGroup} useGroupHeaderAction={useGroupHeaderAction} />,
+        )
+        break
       default:
-        return assertNever(entry)
+        rows.push(assertNever(entry))
     }
-  })
+  }
   // Transcript echoes open the running Turn and precede the status; steering
   // and Inbox echoes follow it, so the status stays on the running Turn's tail.
   // The first transcript echo opens the next Turn, whose first claim takes the

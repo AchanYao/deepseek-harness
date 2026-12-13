@@ -1,11 +1,15 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import { compactionRows } from './compaction-preview.ts'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { PerformanceUsageMode } from '../../chat-settings.ts'
+import type { EventNoticeNavigationInjected } from '../contract/event-notice.ts'
 import { NS } from '../locale.ts'
 import { AssistantNodeView, type AssistantNodeInjected } from './AssistantNodeView.tsx'
 import { sessionFilePath } from '../file-path.ts'
 import { CommandNodeView, ManualCompactionNodeView } from './CommandNodeView.tsx'
+import { EventNoticeHost, EventNoticeShell } from './EventNoticeView.tsx'
 import {
   CompactionNodeView, ContextMessageNodeView, InheritedHistoryNodeView, RetryNodeView, TurnErrorNodeView,
   TurnMaxTokensNodeView, UnknownNodeView, UserMessageNodeView,
@@ -15,6 +19,31 @@ import { SystemPromptNodeView } from './SystemPromptRow.tsx'
 import { TurnProcessNodeView } from './TurnProcessNodeView.tsx'
 import { TurnTailNodeView } from './TurnTailNodeView.tsx'
 import { TurnTriggerNodeView } from './TurnTriggerNodeView.tsx'
+
+/** Canonical resource-address prefix owned by `ui-subagent`'s sidebar chat tab. */
+const SUBAGENT_CHAT_ADDRESS = 'dsh-resource://subagentchat/session/'
+
+function eventNoticeNavigation(ctx: Context): () => EventNoticeNavigationInjected {
+  return () => ({
+    openSession: (target) => { ctx.uiWorkspace.openSession(target) },
+    openChildAside: (address: SubagentAddress) => {
+      const query = new URLSearchParams({
+        parent: address.parentSessionId,
+        mode: address.mode,
+      })
+      ctx.sidebarRight.openResource(
+        `${SUBAGENT_CHAT_ADDRESS}${encodeURIComponent(address.childSessionId)}?${query}`,
+        { kind: 'subagentchat', preferNewPane: true },
+      )
+    },
+    openSessionAside: (targetSessionId: SessionId) => {
+      ctx.sidebarRight.openResource(
+        `${SUBAGENT_CHAT_ADDRESS}${encodeURIComponent(targetSessionId)}`,
+        { kind: 'subagentchat', preferNewPane: true },
+      )
+    },
+  })
+}
 
 /**
  * Register this package's business renderers behind the keyed Chat Node seat.
@@ -26,11 +55,25 @@ export function registerChatNodeRenderers(
   performanceUsage: ObservableSnapshot<PerformanceUsageMode>,
 ): void {
   const injectCompaction = compactionRows(ctx)
+  const injectEventNoticeNav = eventNoticeNavigation(ctx)
   ctx.effect(() => ctx.slots.registerFactory({
     name: 'conversation.chat.reasoning.content',
     scope: 'root',
     locale: NS,
   }, ReasoningContent))
+  ctx.effect(() => ctx.slots.registerFactory({
+    name: 'conversation.chat.event-notice.shell',
+    scope: 'session',
+    locale: NS,
+    inject: injectEventNoticeNav,
+  }, EventNoticeShell))
+  ctx.effect(() => ctx.slots.registerFactory({
+    name: 'conversation.chat.event-notice.host',
+    scope: 'session',
+    locale: NS,
+    inject: injectEventNoticeNav,
+    children: { 'conversation.chat.event-notice': { kind: 'chain', scope: 'session' } },
+  }, EventNoticeHost))
   ctx.slots.inject('conversation.chat.reasoning.body', () => ctx.slots.register({
     name: 'conversation.chat.reasoning.body',
     priority: 100,

@@ -234,6 +234,10 @@ Factory: conversation.content [ConversationContent]
 │     │        │  └─ calls Factory: conversation.chat.user.content
 │     │        ├─ key=steering [UserMessageNodeView]
 │     │        │  └─ calls Factory: conversation.chat.user.content
+│     │        ├─ key=turn-trigger [TurnTriggerNodeView]
+│     │        │  └─ calls Factory: conversation.chat.event-notice.host
+│     │        ├─ key=context [ContextMessageNodeView]
+│     │        │  └─ calls Factory: conversation.chat.event-notice.host
 │     │        ├─ key=assistant-step [AssistantNodeView / AssistantMarkdown]
 │     │        │  ├─ conversation.chat.message.images [MessageImages]
 │     │        │  └─ conversation.chat.reasoning.body [DefaultReasoningBody]
@@ -285,6 +289,9 @@ Factory: conversation.user.text [UserText]
 
 Factory: conversation.images.content [MessageImagesContent / ImageGallery]
 Factory: conversation.chat.reasoning.content [ReasoningContent / MarkdownText]
+Factory: conversation.chat.event-notice.host [EventNoticeHost]
+└─ conversation.chat.event-notice [chain]
+Factory: conversation.chat.event-notice.shell [EventNoticeShell / EventNoticeView]
 ```
 
 四个图片 Slot 默认均填入 `MessageImages`，由它携带调用者的图片引用和授权 loader 调用 `conversation.images.content`。用户与输出图片的替换互不影响。`conversation.user.text` Factory 由用户内容、Queue 和 Goal 共用；其 `inline: true` keyed Slot 使用 span 锚点及行内错误占位，而不是块级包装。
