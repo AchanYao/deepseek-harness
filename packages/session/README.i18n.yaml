@@ -3,23 +3,23 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write packages/session/README.md
 /:
-  en: d25a10c0307d906a
-  zh: 90e5c30c3cef1f01
+  en: a9dc7581b782e3ed
+  zh: 64f38befdba932f0
 /session-durable-session-data-plane:
   en: 16a515a77b72eab0
   zh: 005647121230f6ec
 /session-durable-session-data-plane/summary:
-  en: 6d7d0b1cb13c92fe
-  zh: 8593a23dd4ce3ef2
+  en: 254b6c57426be475
+  zh: 52916d33bccdb475
 /session-durable-session-data-plane/table-of-contents:
   en: 1eb35b015a6c423f
   zh: a8a3dceee2c9e943
 /session-durable-session-data-plane/packages:
-  en: ce31feeaaf44b117
-  zh: 933c6921a37ed7e0
+  en: 81208ae07b28be82
+  zh: c37b649cdf62dae2
 /session-durable-session-data-plane/packages/persistence:
-  en: 99530f82ffdfd4c2
-  zh: c184c71549fdf54f
+  en: e39fb994a80b3197
+  zh: 1e105cdfbc67d6da
 /session-durable-session-data-plane/packages/projection:
   en: 60d032a14f9ac2cd
   zh: bff58d8ebd1f4cea
@@ -27,14 +27,11 @@
   en: cb6b6823eb43833d
   zh: b6924c81b8935009
 /session-durable-session-data-plane/packages/titles:
-  en: 81245e5ca5f8b773
-  zh: 0abee7434238c342
-/session-durable-session-data-plane/packages/telemetry:
-  en: 407fb1213f937ec4
-  zh: 101478ef116913eb
+  en: c05868b0e1616349
+  zh: b53c0ee6499a2096
 /session-durable-session-data-plane/related-documentation:
-  en: 9380a0278b1453e8
-  zh: 6cf3e8d1e5e9f27a
+  en: 0b34adbc81e64a7e
+  zh: b8d378af526764c2
 /session-durable-session-data-plane/dev-note:
   en: b75c8458928b72b9
   zh: 003ba4e17b4b5269
