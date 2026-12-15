@@ -58,6 +58,7 @@ async function executeSessionSearch(
   exec: ToolRunContext,
   maxResults: number,
 ): Promise<string> {
+  toolInput.assertNoUnknownParameters(args, toolInput.sessionSearchAllowedKeys)
   const caller = workspaceAccess.callerOf(exec, ctx)
   const cwd = caller.header.cwd
   if (cwd === undefined) {
@@ -120,6 +121,7 @@ async function executeEventSearch(
   exec: ToolRunContext,
   maxResults: number,
 ): Promise<string> {
+  toolInput.assertNoUnknownParameters(args, toolInput.eventSearchAllowedKeys)
   const caller = workspaceAccess.callerOf(exec, ctx)
   const sessionId = workspaceAccess.targetId(args, caller)
   await workspaceAccess.authorizeTarget(ctx, caller, sessionId, exec.signal)
@@ -167,6 +169,7 @@ async function executeSessionTrace(
   args: SessionTargetArgs,
   exec: ToolRunContext,
 ): Promise<string> {
+  toolInput.assertNoUnknownParameters(args, toolInput.sessionTraceAllowedKeys)
   const caller = workspaceAccess.callerOf(exec, ctx)
   const sessionId = workspaceAccess.targetId(args, caller)
   await workspaceAccess.authorizeTarget(ctx, caller, sessionId, exec.signal)
@@ -199,6 +202,7 @@ async function executeEventTrace(
   args: EventTargetArgs,
   exec: ToolRunContext,
 ): Promise<string> {
+  toolInput.assertNoUnknownParameters(args, toolInput.eventTraceAllowedKeys)
   toolInput.assertNonNegativeSafeInteger('seq', args.seq)
   const seq = SessionSeq(args.seq)
   const caller = workspaceAccess.callerOf(exec, ctx)
@@ -216,6 +220,7 @@ async function executeEventRead(
   args: EventReadArgs,
   exec: ToolRunContext,
 ): Promise<string> {
+  toolInput.assertNoUnknownParameters(args, toolInput.eventReadAllowedKeys)
   toolInput.assertNonNegativeSafeInteger('seq', args.seq)
   const seq = SessionSeq(args.seq)
   if (args.before !== undefined) toolInput.assertNonNegativeSafeInteger('before', args.before)

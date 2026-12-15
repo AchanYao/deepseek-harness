@@ -291,7 +291,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       await this._ensureReady(signal)
       const persistenceBinding = await this._reconcile(signal)
       assertNotAborted(signal)
-      const generation = String(this._globalGeneration)
+      const generation = this._sessionSearchGeneration(normalized, persistenceBinding)
       const fingerprint = requestFingerprint(normalized)
       const offset = normalized.cursor === undefined
         ? 0
@@ -350,6 +350,31 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
    * normalization or SQLite work, so a disabled deployment never imports
    * node:sqlite, opens the index, or observes sources.
    */
+  private _sessionSearchGeneration(
+    normalized: NormalizedSessionRequest,
+    persistenceBinding: PersistenceBinding,
+  ): string {
+    const cwdFilters = normalized.sessionFilters.filter(filter => filter.kind === 'cwd')
+    if (cwdFilters.length === 0) return String(this._globalGeneration)
+    const where = buildSessionWhere(cwdFilters)
+    if (where.sql.length === 0) return String(this._globalGeneration)
+    assertPortableBindingCount(where.params.length)
+    const db = this._requireDb()
+    const persistenceVisible = persistenceBinding.service !== undefined
+    const persisted = persistenceVisible
+      ? db.prepare(`SELECT id, generation FROM persisted_sessions WHERE ${where.sql} ORDER BY id`).all(...where.params)
+      : []
+    const live = db.prepare(`SELECT id, generation, persisted FROM temp.live_sessions WHERE ${where.sql} ORDER BY id`).all(...where.params)
+    return createHash('sha256')
+      .update(JSON.stringify({
+        epoch: this._persistenceEpoch,
+        persistenceVisible,
+        persisted,
+        live,
+      }))
+      .digest('base64url')
+  }
+
   private _assertSearchEnabled(): void {
     if (this.config.openAt !== 'never') return
     throw new SessionQueryError(

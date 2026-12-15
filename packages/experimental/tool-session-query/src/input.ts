@@ -9,6 +9,7 @@ import {
   type SessionId as SessionIdValue,
 } from '@deepseek-ai/dsh-session'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { ToolArgsError } from '@deepseek-ai/dsh-tools'
 import {
   SessionQueryError,
   type SessionAvailability,
@@ -84,6 +85,26 @@ const eventSearchParameters = {
 const targetSessionParameter = {
   session_id: { type: 'string', description: 'Target session id. Omit for the current session.' },
 } as const
+
+const sessionSearchAllowedKeys = Object.keys(sessionSearchParameters)
+const eventSearchAllowedKeys = Object.keys(eventSearchParameters)
+const sessionTraceAllowedKeys = Object.keys(targetSessionParameter)
+const eventTraceAllowedKeys = [...sessionTraceAllowedKeys, 'seq']
+const eventReadAllowedKeys = [...sessionTraceAllowedKeys, 'seq', 'before', 'after']
+
+function assertNoUnknownParameters(args: object, allowed: readonly string[]): void {
+  const allowedSet = new Set(allowed)
+  const violations: string[] = []
+  for (const key of Object.keys(args)) {
+    if (allowedSet.has(key)) continue
+    if (key === 'sessionId' && allowedSet.has('session_id')) {
+      violations.push('unknown parameter "sessionId"; use "session_id"')
+    } else {
+      violations.push(`unknown parameter "${key}" (allowed: ${allowed.join(', ')})`)
+    }
+  }
+  if (violations.length > 0) throw new ToolArgsError(violations)
+}
 
 function buildSessionFilters(args: SessionSearchArgs): SessionResultFilter[] {
   const filters: SessionResultFilter[] = []
@@ -298,6 +319,12 @@ export const toolInput = {
   sessionSearchParameters,
   eventSearchParameters,
   targetSessionParameter,
+  sessionSearchAllowedKeys,
+  eventSearchAllowedKeys,
+  sessionTraceAllowedKeys,
+  eventTraceAllowedKeys,
+  eventReadAllowedKeys,
+  assertNoUnknownParameters,
   buildSessionFilters,
   materializeParentSessionIds,
   buildEventFilters,
