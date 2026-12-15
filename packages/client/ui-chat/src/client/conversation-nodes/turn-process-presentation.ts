@@ -2,9 +2,21 @@ import { hasAssistantReplyContent } from '../contract/assistant-content.ts'
 import { isVisibleChatNode } from '../contract/chat-visibility.ts'
 import type { ChatNode } from '../contract/chat-nodes.ts'
 import type {
-  ChatLocationNodeIndex, ChatNodeStore, ChatTurnProcessPresentation,
+  ChatLocationNodeIndex, ChatNodeStore, ChatTurnProcessPresentation, ToolCallBlock,
 } from '../contract/snapshot.ts'
 import { isAtOrOutside } from '../contract/group-tree.ts'
+
+function sameToolBlocks(
+  left: readonly ToolCallBlock[] | undefined,
+  right: readonly ToolCallBlock[] | undefined,
+): boolean {
+  if (left === right) return true
+  if (left === undefined || right === undefined || left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false
+  }
+  return true
+}
 
 function nodeTurn(node: ChatNode | undefined): number | undefined {
   const location = node?.location
@@ -22,7 +34,8 @@ function samePresentation(
     && left.turnClosed === right.turnClosed
     && left.hasExternalProcess === right.hasExternalProcess
     && left.hasIntermediateReply === right.hasIntermediateReply
-    && left.hasInterleavedInput === right.hasInterleavedInput)
+    && left.hasInterleavedInput === right.hasInterleavedInput
+    && sameToolBlocks(left.toolBlocks, right.toolBlocks))
 }
 
 function derivePresentation(
@@ -51,6 +64,7 @@ function derivePresentation(
   let hasExternalProcess = false
   let hasIntermediateReply = false
   let hasInterleavedInput = false
+  const toolBlocks: ToolCallBlock[] = []
   for (const key of keys) {
     const node = nodes.get(key) as ChatNode | undefined
     if (node === undefined || !isVisibleChatNode(node) || node.kind === 'turn-process') continue
@@ -61,6 +75,9 @@ function derivePresentation(
     if (isAtOrOutside(node, 'turn')
       || node.anchorSeq < spec.processStartSeq
       || (spec.answerAnchorSeq !== null && node.anchorSeq >= spec.answerAnchorSeq)) continue
+    if (node.kind === 'tool-call') {
+      toolBlocks.push(node.data.root)
+    }
     if (node.kind !== 'assistant-step' || spec.answerStep === null || node.data.step !== spec.answerStep) {
       hasExternalProcess = true
       if (node.kind === 'assistant-step' && hasAssistantReplyContent(node.data.blocks)) {
@@ -76,6 +93,7 @@ function derivePresentation(
     hasExternalProcess,
     hasIntermediateReply,
     hasInterleavedInput,
+    ...(toolBlocks.length > 0 ? { toolBlocks } : {}),
   }
 }
 

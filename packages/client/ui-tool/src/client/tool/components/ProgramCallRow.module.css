@@ -33,3 +33,48 @@
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
 }
+
+.highlights {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.highlightChip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 150px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-card-fill);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 17px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.highlightError {
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 26%, transparent);
+}
+
+.highlightAccent {
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 24%, transparent);
+}
+
+.highlightMore {
+  flex: none;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-caption);
+  font-variant-numeric: tabular-nums;
+}

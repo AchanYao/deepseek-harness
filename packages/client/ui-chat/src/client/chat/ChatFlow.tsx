@@ -50,7 +50,7 @@ export const ChatFlow = memo(function ChatFlow({
   sessionId, useSessions,
   useSession, useChat, useChatNode, useChatNodeBottom, useChatNodeProcess, useChatGroup, usePresentation, useConnectionState,
   useStore, actions, renderSlot, renderFactorySlot, t, useGroupAction, useGroupHeaderAction,
-  cwd, openFile, inspectCall, inspectRequest, forkAt, loadImage,
+  cwd, openFile, inspectCall, inspectRequest, forkAt, loadImage, toolHighlights,
 }: ChatFlowSlotProps) {
   const nodeStore = useChat(snapshot => snapshot.nodes)
   const sessions = useSessions(state => state)
@@ -133,6 +133,7 @@ export const ChatFlow = memo(function ChatFlow({
       case 'group':
         rows.push(
           <ChatGroupSeat {...seatProps} key={chatRenderKey(entry)} groupKey={entry.key}
+            sessionId={sessionId} toolHighlights={toolHighlights}
             useChatGroup={useChatGroup} useGroupHeaderAction={useGroupHeaderAction} />,
         )
         break

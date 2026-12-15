@@ -1,18 +1,23 @@
 /** Stable process container; display policy changes visibility, never member parents. */
-import { memo, useCallback, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
 import {
   IconAgentsOutlineRegular, IconApiOutlineRegular, IconBrowseOutlineRegular, IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular, IconCodeOutlineRegular, IconContextInjectionOutlineRegular, IconEditOutlineRegular,
   IconGlobeOutlineRegular, IconPlanOutlineRegular, IconQuestionOutlineRegular, IconSearchOutlineRegular, IconSparkleRegular,
   IconThinkOutlineRegular, TextShimmer,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type { GroupKey, NodeReference } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { GroupKey, NodeReference, ToolCallBlock } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { ChatNode } from '../contract/chat-nodes.ts'
 import type { ProcessActivity, RunningProcessActivity } from '../contract/process-groups.ts'
+import type { ChatToolHighlights } from '../contract/process-highlights.ts'
+import type { ChatNodeStore } from '../contract/snapshot.ts'
 import type { ChatStoreState } from '../contract/store.ts'
-import type { ChatFlowSlotProps } from '../contract/slots.ts'
+import type { ChatFlowSlotProps, OpenFileOptions } from '../contract/slots.ts'
 import { turnProcessOpen } from '../stores.ts'
 import { ChatNodeSeat } from './ChatNodeSeat.tsx'
 import { hiddenOrCollapsing } from './flow-motion.ts'
+import { ProcessHighlightsBar, useProcessHighlights } from './ProcessHighlightsBar.tsx'
 import { chatRenderKey } from './render-entry.ts'
 import { processTitle, stepRunsGrouped, thinkingTitle } from './step-process.ts'
 import { useDisclosure } from './use-disclosure.ts'
@@ -22,8 +27,64 @@ import css from './ChatGroupSeat.module.css'
 type SeatProps = Omit<ComponentProps<typeof ChatNodeSeat>, 'nodeKey' | 'groupPart'>
 type ChatGroupSeatProps = SeatProps & {
   readonly groupKey: GroupKey
+  readonly sessionId?: SessionId | undefined
+  readonly toolHighlights?: ChatToolHighlights | undefined
   readonly useChatGroup: ChatFlowSlotProps['useChatGroup']
   readonly useGroupHeaderAction: ChatFlowSlotProps['useGroupHeaderAction']
+}
+
+const EMPTY_BLOCKS: readonly ToolCallBlock[] = []
+
+function sameBlocks(left: readonly ToolCallBlock[], right: readonly ToolCallBlock[]): boolean {
+  if (left === right) return true
+  if (left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false
+  }
+  return true
+}
+
+function useGroupToolBlocks(
+  members: readonly NodeReference[] | undefined,
+  nodeStore: ChatNodeStore,
+  active: boolean,
+): readonly ToolCallBlock[] {
+  const cacheRef = useRef<readonly ToolCallBlock[]>(EMPTY_BLOCKS)
+  const subscribe = useCallback((listener: () => void) => {
+    if (!active || members === undefined || members.length === 0) return () => {}
+    const unsubscribes: (() => void)[] = []
+    const seenKeys = new Set<string>()
+    for (const member of members) {
+      if (seenKeys.has(member.key)) continue
+      seenKeys.add(member.key)
+      unsubscribes.push(nodeStore.source(member.key).subscribe(listener))
+    }
+    return () => {
+      for (const unsubscribe of unsubscribes) unsubscribe()
+    }
+  }, [active, members, nodeStore])
+
+  const getSnapshot = useCallback((): readonly ToolCallBlock[] => {
+    if (!active || members === undefined || members.length === 0) {
+      if (cacheRef.current.length !== 0) cacheRef.current = EMPTY_BLOCKS
+      return cacheRef.current
+    }
+    const next: ToolCallBlock[] = []
+    for (const member of members) {
+      const node = nodeStore.get(member.key) as ChatNode | undefined
+      if (node?.kind === 'tool-call') next.push(node.data.root)
+    }
+    if (next.length === 0) {
+      if (cacheRef.current.length !== 0) cacheRef.current = EMPTY_BLOCKS
+      return cacheRef.current
+    }
+    if (!sameBlocks(cacheRef.current, next)) {
+      cacheRef.current = next
+    }
+    return cacheRef.current
+  }, [active, members, nodeStore])
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 const PROCESS_TITLE_MINIMUM_MS = 150
 
@@ -93,14 +154,24 @@ const GroupMembers = memo(function GroupMembers({ members, ...props }: SeatProps
     {...member.groupPart === undefined ? {} : { groupPart: member.groupPart }} />)
 })
 
-const ProcessGroupHeader = memo(function ProcessGroupHeader({ groupKey, useChatGroup, usePresentation, t, open, bodyId, toggle }: {
+const ProcessGroupHeader = memo(function ProcessGroupHeader({
+  groupKey, members, nodeStore, toolHighlights, sessionId, cwd, openFile,
+  useChatGroup, usePresentation, t, open, bodyId, toggle, expand,
+}: {
   readonly groupKey: GroupKey
+  readonly members: readonly NodeReference[] | undefined
+  readonly nodeStore: ChatNodeStore
+  readonly toolHighlights?: ChatToolHighlights | undefined
+  readonly sessionId?: SessionId | undefined
+  readonly cwd?: string | undefined
+  readonly openFile: (path: string, options?: OpenFileOptions) => void
   readonly useChatGroup: ChatFlowSlotProps['useChatGroup']
   readonly usePresentation: ChatFlowSlotProps['usePresentation']
   readonly t: ChatFlowSlotProps['t']
   readonly open: boolean
   readonly bodyId: string
   readonly toggle: () => void
+  readonly expand: () => void
 }) {
   const data = useChatGroup(groupKey, group => group?.data)
   const detailed = usePresentation(policy => data?.closed === false && policy.liveProcessDetail)
@@ -110,6 +181,9 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({ groupKey, useChatG
     preparing: data?.summary.preparing === true,
     thinking: data === undefined || data.closed || data.summary.running !== undefined ? '' : thinkingTitle(data.summary, t),
   }, data !== undefined && !data.closed)
+  const toolBlocks = useGroupToolBlocks(members, nodeStore, !open && data !== undefined)
+  const locale: 'zh' | 'en' = t('message.turnProcess.worked') === '已完成' ? 'zh' : 'en'
+  const highlights = useProcessHighlights(toolHighlights, toolBlocks, !open && data !== undefined, locale, cwd)
   if (data === undefined) return null
   const label = data.closed ? processTitle(data.summary, t)
     : live.preparing ? t(`message.stepProcess.prepare.${live.activity === 'thinking' ? 'tools' : live.activity}`)
@@ -118,23 +192,37 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({ groupKey, useChatG
   const title = detail === '' ? label : `${label}${t('message.turnProcess.separator')}${detail}`
   const activity = data.closed ? data.summary.counts[0]?.kind ?? 'thinking' : live.activity
   return (
-    <button type="button" className={css.title} aria-expanded={open} aria-controls={bodyId}
-      data-process-activity={activity} onClick={(event) => { event.currentTarget.focus(); toggle() }}>
-      <span className={css.leading} aria-hidden="true">
-        <span className={css.activityIcon} data-step-process-icon>{PROCESS_ICONS[activity]}</span>
-        <span className={css.chevron} data-step-process-chevron>
-          {open ? <IconChevronUpOutlineRegular /> : <IconChevronDownOutlineRegular />}
+    <div className={css.headerRow}>
+      <button type="button" className={css.title} aria-expanded={open} aria-controls={bodyId}
+        data-process-activity={activity} onClick={(event) => { event.currentTarget.focus(); toggle() }}>
+        <span className={css.leading} aria-hidden="true">
+          <span className={css.activityIcon} data-step-process-icon>{PROCESS_ICONS[activity]}</span>
+          <span className={css.chevron} data-step-process-chevron>
+            {open ? <IconChevronUpOutlineRegular /> : <IconChevronDownOutlineRegular />}
+          </span>
         </span>
-      </span>
-      <TextShimmer active={!data.closed}>
-        <TextShimmer className={css.label}>{title}</TextShimmer>
-      </TextShimmer>
-    </button>
+        <TextShimmer active={!data.closed}>
+          <TextShimmer className={css.label}>{title}</TextShimmer>
+        </TextShimmer>
+      </button>
+      {!open && highlights.length > 0 && (
+        <ProcessHighlightsBar
+          highlights={highlights}
+          maxVisible={2}
+          variant="group"
+          sessionId={sessionId}
+          openFile={openFile}
+          onExpand={expand}
+        />
+      )}
+    </div>
   )
 })
 
 /** Render a process group with local disclosure and the existing outer-Turn visibility. */
-export const ChatGroupSeat = memo(function ChatGroupSeat({ groupKey, useChatGroup, useGroupHeaderAction, ...props }: ChatGroupSeatProps) {
+export const ChatGroupSeat = memo(function ChatGroupSeat({
+  groupKey, sessionId, toolHighlights, useChatGroup, useGroupHeaderAction, ...props
+}: ChatGroupSeatProps) {
   const members = useChatGroup(groupKey, group => group?.members)
   const turn = useChatGroup(groupKey, group => group?.data.turn)
   const closed = useChatGroup(groupKey, group => group?.data.closed)
@@ -184,6 +272,12 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({ groupKey, useChatGrou
     if (!open) initialize(closed === false ? 'bottom' : 'top')
     setOpen(!open)
   }, [closed, initialize, open, setOpen])
+  const expand = useCallback(() => {
+    if (!open) {
+      initialize(closed === false ? 'bottom' : 'top')
+      setOpen(true)
+    }
+  }, [closed, initialize, open, setOpen])
   // With next-input timing the height cap applies only to a group the reader opened. A closing body keeps
   // the cap it was last shown with, so the transition starts from what is on screen: a reader-opened group
   // closes from its cap, and a flat latest Turn becoming historical closes from its flat height.
@@ -200,8 +294,10 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({ groupKey, useChatGrou
       data-chat-paging-anchor={grouped && !open || undefined}
       data-step-process data-group-expanded-mode={!grouped || undefined}>
       <div ref={headerRef}>
-        <ProcessGroupHeader groupKey={groupKey} useChatGroup={useChatGroup}
-          usePresentation={props.usePresentation} t={props.t} open={open} bodyId={bodyId} toggle={toggle} />
+        <ProcessGroupHeader groupKey={groupKey} members={members} nodeStore={props.nodeStore}
+          toolHighlights={toolHighlights} sessionId={sessionId} cwd={props.cwd} openFile={props.openFile}
+          useChatGroup={useChatGroup} usePresentation={props.usePresentation} t={props.t}
+          open={open} bodyId={bodyId} toggle={toggle} expand={expand} />
       </div>
       <div ref={bodyRef} id={bodyId} className={classes.join(' ')} data-step-process-body
         data-scroll-up={edges.canScrollUp || undefined} data-scroll-down={edges.canScrollDown || undefined}

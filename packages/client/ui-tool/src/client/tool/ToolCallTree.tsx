@@ -1,13 +1,15 @@
 /** Root/subcall Tool composition with one keyed atomic dispatch path. */
-import { memo, useCallback, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import clsx from 'clsx'
-import type { ToolCallBlock } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { ChatToolHighlights, ProcessHighlight, ToolCallBlock } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { DisclosureRow, IconEllipsisOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ToolCallOwnerProps, ToolCallPhaseProps, ToolTreeProps } from '../contract/slots.ts'
 import { ProgramCallRow } from './components/ProgramCallRow.tsx'
 import { classifyTool, toolRowModel } from './models/tool-call-model.ts'
 import { GenericToolCard } from './toolviews/GenericToolCard.tsx'
 import css from './ToolCallTree.module.css'
+
+const EMPTY_HIGHLIGHTS: readonly ProcessHighlight[] = []
 
 function toolCallPhase(block: ToolCallBlock): ToolCallPhaseProps {
   if ('kind' in block) return { phase: 'result', block }
@@ -67,6 +69,8 @@ type SubCallListProps = Pick<ToolTreeProps, 'renderSlot' | 'cwd' | 'openFile' | 
   subCalls: readonly ToolCallBlock[]
   home?: string | undefined
   programCallsOpen: boolean
+  toolHighlights?: ChatToolHighlights | undefined
+  highlightRevision: number
 }
 
 /**
@@ -77,10 +81,15 @@ type SubCallListProps = Pick<ToolTreeProps, 'renderSlot' | 'cwd' | 'openFile' | 
  * @param props - The sub-calls and the props each sub-call branch forwards.
  * @returns The sub-call rows.
  */
-function SubCallList({ subCalls, t, ...branch }: SubCallListProps) {
+function SubCallList({ subCalls, t, toolHighlights, highlightRevision, ...branch }: SubCallListProps) {
   const [limit, setLimit] = useState(SUB_CALL_LIST_INITIAL)
   const listed = subCalls.length > SUB_CALL_LIST_LIMIT ? subCalls.slice(0, limit) : subCalls
   const omitted = subCalls.length - listed.length
+  const locale: 'zh' | 'en' = t('tool.title.generic') === '工具调用' ? 'zh' : 'en'
+  const omittedHighlights = useMemo(() => {
+    if (omitted <= 0 || toolHighlights === undefined) return EMPTY_HIGHLIGHTS
+    return toolHighlights.extract(subCalls.slice(limit), { locale, cwd: branch.cwd, home: branch.home })
+  }, [branch.cwd, branch.home, highlightRevision, limit, locale, omitted, subCalls, toolHighlights])
   const reveal = () => { setLimit(count => count * 2) }
   const revealFromKeyboard = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'Enter' && event.key !== ' ') return
@@ -89,7 +98,16 @@ function SubCallList({ subCalls, t, ...branch }: SubCallListProps) {
   }
   return (
     <div className={css.rows} data-subcalls>
-      {listed.map(child => <ToolCallBranch key={child.callId} {...branch} block={child} t={t} />)}
+      {listed.map(child => (
+        <ToolCallBranch
+          key={child.callId}
+          {...branch}
+          block={child}
+          t={t}
+          toolHighlights={toolHighlights}
+          highlightRevision={highlightRevision}
+        />
+      ))}
       {omitted > 0 && (
         <div
           className={css.omission}
@@ -105,6 +123,22 @@ function SubCallList({ subCalls, t, ...branch }: SubCallListProps) {
             open={false}
             expandable={false}
             onToggle={noToggle}
+            collapsedContent={omittedHighlights.length > 0 ? (
+              <span className={css.omissionHighlights} data-subcalls-omitted-highlights>
+                {omittedHighlights.slice(0, 2).map(item => (
+                  <span
+                    key={item.id}
+                    className={clsx(
+                      css.omissionChip,
+                      item.tone === 'error' && css.omissionChipError,
+                      item.tone === 'accent' && css.omissionChipAccent,
+                    )}
+                  >
+                    {item.label}
+                  </span>
+                ))}
+              </span>
+            ) : undefined}
           />
         </div>
       )}
@@ -116,6 +150,8 @@ type ProgramCallBranchProps = Pick<ToolTreeProps, 'useDisclosure' | 't'> & {
   /** Wire name of the program tool. */
   toolName: string
   block: ToolCallBlock
+  /** High-signal highlights extracted from nested sub-calls. */
+  highlights?: readonly ProcessHighlight[] | undefined
   /** Whether the work-details mode shows the row open without a toggle. */
   programCallsOpen: boolean
   /** The program's own toolview and its sub-call rows, mounted only while this row is open. */
@@ -128,13 +164,21 @@ type ProgramCallBranchProps = Pick<ToolTreeProps, 'useDisclosure' | 't'> & {
  * @returns The program call's row.
  */
 const ProgramCallBranch = memo(function ProgramCallBranch({
-  toolName, block, useDisclosure, t, programCallsOpen, children,
+  toolName, block, highlights, useDisclosure, t, programCallsOpen, children,
 }: ProgramCallBranchProps) {
   // The reader's own choice persists underneath, so leaving Verbose restores rows the reader opened.
   const { expanded: opened, toggle } = useDisclosure()
   const expanded = programCallsOpen || opened
   return (
-    <ProgramCallRow toolName={toolName} block={block} expanded={expanded} collapsible={!programCallsOpen} onToggle={toggle} t={t}>
+    <ProgramCallRow
+      toolName={toolName}
+      block={block}
+      highlights={highlights}
+      expanded={expanded}
+      collapsible={!programCallsOpen}
+      onToggle={toggle}
+      t={t}
+    >
       {children}
     </ProgramCallRow>
   )
@@ -143,15 +187,24 @@ const ProgramCallBranch = memo(function ProgramCallBranch({
 /** One call's rows: its dispatched view and its sub-calls, under a header row when the call runs a program. */
 const ToolCallBranch = memo(function ToolCallBranch({
   renderSlot, block, cwd, home, openFile, renderFallback, inspectCall, loadImage, useDisclosure, t, programCallsOpen,
+  toolHighlights, highlightRevision,
 }: Pick<ToolTreeProps, 'renderSlot' | 'cwd' | 'openFile' | 'inspectCall' | 'loadImage' | 'useDisclosure' | 't'> & {
   renderFallback: (owner: ToolCallOwnerProps) => ReactNode
   block: ToolCallBlock
   home?: string | undefined
   programCallsOpen: boolean
+  toolHighlights?: ChatToolHighlights | undefined
+  highlightRevision: number
 }) {
   const call = useMemo(() => toolCallPhase(block), [block])
   const callId = block.callId
   const toolName = callName(call)
+  const isProgram = classifyTool(toolName) === 'code'
+  const locale: 'zh' | 'en' = t('tool.title.generic') === '工具调用' ? 'zh' : 'en'
+  const programHighlights = useMemo(() => {
+    if (!isProgram || block.subCalls.length === 0 || toolHighlights === undefined) return EMPTY_HIGHLIGHTS
+    return toolHighlights.extract(block.subCalls, { locale, cwd, home })
+  }, [block.subCalls, cwd, highlightRevision, home, isProgram, locale, toolHighlights])
   const view = (
     <ToolCall
       renderSlot={renderSlot}
@@ -180,6 +233,8 @@ const ToolCallBranch = memo(function ToolCallBranch({
       loadImage={loadImage}
       t={t}
       programCallsOpen={programCallsOpen}
+      toolHighlights={toolHighlights}
+      highlightRevision={highlightRevision}
     />
   ) : null
   return (
@@ -188,10 +243,11 @@ const ToolCallBranch = memo(function ToolCallBranch({
       data-chat-anchor-key={`call:${callId}`}
       data-chat-call-id={callId}
     >
-      {classifyTool(toolName) === 'code' ? (
+      {isProgram ? (
         <ProgramCallBranch
           toolName={toolName}
           block={block}
+          highlights={programHighlights}
           useDisclosure={useDisclosure}
           t={t}
           programCallsOpen={programCallsOpen}
@@ -219,7 +275,7 @@ const ToolCallBranch = memo(function ToolCallBranch({
  */
 export function ToolCallTree({
   renderSlot, node, cwd, openFile, inspectCall, loadImage, useDisclosure, usePresentation, useHostInfo, t, useContextMenu,
-  sessionId, resolveFilePath,
+  sessionId, resolveFilePath, getToolHighlights,
 }: ToolTreeProps) {
   const { getTriggerProps } = useContextMenu()
   const getFileTriggerProps = useCallback((path: string) => getTriggerProps(() => ({
@@ -229,6 +285,16 @@ export function ToolCallTree({
     <GenericToolCard {...owner} t={t} getFileTriggerProps={getFileTriggerProps} />, [t, getFileTriggerProps])
   const home = useHostInfo(info => info.home)
   const programCallsOpen = usePresentation(policy => policy.programCallsOpen)
+  const toolHighlights = getToolHighlights?.()
+  const subscribeHighlights = useCallback(
+    (listener: () => void) => (toolHighlights === undefined ? () => {} : toolHighlights.revision.subscribe(listener)),
+    [toolHighlights],
+  )
+  const getHighlightsRevision = useCallback(
+    () => (toolHighlights === undefined ? 0 : toolHighlights.revision.getSnapshot()),
+    [toolHighlights],
+  )
+  const highlightRevision = useSyncExternalStore(subscribeHighlights, getHighlightsRevision, getHighlightsRevision)
   return (
     <ToolCallBranch
       renderSlot={renderSlot}
@@ -242,6 +308,8 @@ export function ToolCallTree({
       loadImage={loadImage}
       t={t}
       programCallsOpen={programCallsOpen}
+      toolHighlights={toolHighlights}
+      highlightRevision={highlightRevision}
     />
   )
 }

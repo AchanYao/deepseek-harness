@@ -7,7 +7,7 @@ import {
   IconDeliverDocRegular, IconEditOutlineRegular, IconGlobeOutlineRegular, IconHubOutlineRegular,
   IconQuestionOutlineRegular, IconSearchOutlineRegular, IconSkillOutlineRegular, IconSparkleRegular, TextShimmer,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type { ToolCallBlock } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { ProcessHighlight, ToolCallBlock } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { localizeAutoReviewDenial } from '../models/auto-review-denial.ts'
 import { sharedSubCallActivity, type SubCallActivity } from '../models/sub-call-activity.ts'
 import { toolRowModel } from '../models/tool-call-model.ts'
@@ -49,6 +49,8 @@ type ProgramCallRowProps = Pick<ToolRowProps, 't'> & {
   /** Wire name of the program tool. */
   readonly toolName: string
   readonly block: ToolCallBlock
+  /** High-signal highlights extracted from nested sub-calls for the collapsed header. */
+  readonly highlights?: readonly ProcessHighlight[] | undefined
   /** Whether this row shows its nested rows. */
   readonly expanded: boolean
   /** Whether the reader can close this row; Verbose work details shows it open without a toggle. */
@@ -70,7 +72,7 @@ type ProgramCallRowProps = Pick<ToolRowProps, 't'> & {
  * @param props - Program call stage, open state, and the nested rows.
  * @returns The header row with its nested rows while open.
  */
-export function ProgramCallRow({ t, toolName, block, expanded, collapsible, onToggle, children }: ProgramCallRowProps) {
+export function ProgramCallRow({ t, toolName, block, highlights, expanded, collapsible, onToggle, children }: ProgramCallRowProps) {
   const model = useMemo(() => toolRowModel(toolName, block), [toolName, block])
   const { state } = model
   const denial = model.autoReviewDenial === null ? null : localizeAutoReviewDenial(model.autoReviewDenial, t)
@@ -92,6 +94,14 @@ export function ProgramCallRow({ t, toolName, block, expanded, collapsible, onTo
   } else if (state === 'stopped') {
     stateDetail = t('row.stopped')
   }
+  const visibleHighlights = useMemo(() => {
+    if (expanded || highlights === undefined || highlights.length === 0) return []
+    return stateDetail !== null
+      ? highlights.filter(item => item.dedupeKey !== 'builtin:errors')
+      : highlights
+  }, [expanded, highlights, stateDetail])
+  const shownHighlights = visibleHighlights.slice(0, 2)
+  const extraHighlights = visibleHighlights.length - shownHighlights.length
   // The settled states are visible text; the others are animation only.
   const status = stateDetail === null ? stateStatus(state, t) : null
   const disclosed = state !== 'preparing'
@@ -117,6 +127,29 @@ export function ProgramCallRow({ t, toolName, block, expanded, collapsible, onTo
               <>
                 <span className={rowCss.sep} data-shimmer-decoration aria-hidden />
                 <TextShimmer className={css.description}>{description}</TextShimmer>
+              </>
+            )}
+            {shownHighlights.length > 0 && (
+              <>
+                <span className={rowCss.sep} data-shimmer-decoration aria-hidden />
+                <span className={css.highlights} data-program-highlights>
+                  {shownHighlights.map(item => (
+                    <span
+                      key={item.id}
+                      className={clsx(
+                        css.highlightChip,
+                        item.tone === 'error' && css.highlightError,
+                        item.tone === 'accent' && css.highlightAccent,
+                      )}
+                      title={item.detail ?? item.label}
+                    >
+                      {item.label}
+                    </span>
+                  ))}
+                  {extraHighlights > 0 && (
+                    <span className={css.highlightMore}>{`+${extraHighlights}`}</span>
+                  )}
+                </span>
               </>
             )}
             {stateDetail !== null && (

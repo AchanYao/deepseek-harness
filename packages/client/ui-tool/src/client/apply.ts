@@ -43,7 +43,12 @@ export function apply(ctx: ClientContext): void {
     },
   }
   const fileInject = toolFileInject(ctx)
-  const toolInject = (sessionId: Parameters<typeof fileInject>[0]) => ({ ...fileInject(sessionId), hooks: { hostInfo } })
+  const getToolHighlights = () => ctx.get('chatToolHighlights')
+  const toolInject = (sessionId: Parameters<typeof fileInject>[0]) => ({
+    ...fileInject(sessionId),
+    getToolHighlights,
+    hooks: { hostInfo },
+  })
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
     name: 'conversation.chat.node',
     key: 'tool-call',

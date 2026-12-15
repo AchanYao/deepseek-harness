@@ -5,6 +5,7 @@ import { compactionRows } from './compaction-preview.ts'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { PerformanceUsageMode } from '../../chat-settings.ts'
 import type { EventNoticeNavigationInjected } from '../contract/event-notice.ts'
+import type { ChatToolHighlights } from '../contract/process-highlights.ts'
 import { NS } from '../locale.ts'
 import { AssistantNodeView, type AssistantNodeInjected } from './AssistantNodeView.tsx'
 import { sessionFilePath } from '../file-path.ts'
@@ -53,6 +54,7 @@ function eventNoticeNavigation(ctx: Context): () => EventNoticeNavigationInjecte
 export function registerChatNodeRenderers(
   ctx: Context,
   performanceUsage: ObservableSnapshot<PerformanceUsageMode>,
+  toolHighlights?: ChatToolHighlights,
 ): void {
   const injectCompaction = compactionRows(ctx)
   const injectEventNoticeNav = eventNoticeNavigation(ctx)
@@ -128,7 +130,14 @@ export function registerChatNodeRenderers(
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register(
     { name: 'conversation.chat.node', key: 'turn-max-tokens', locale: NS }, TurnMaxTokensNodeView))
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register(
-    { name: 'conversation.chat.node', key: 'turn-process', locale: NS }, TurnProcessNodeView))
+    {
+      name: 'conversation.chat.node',
+      key: 'turn-process',
+      locale: NS,
+      inject: () => ({ toolHighlights }),
+    },
+    TurnProcessNodeView,
+  ))
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
     name: 'conversation.chat.node',
     key: 'turn-tail',

@@ -30,8 +30,9 @@ import type { FlowMotionRows } from '../chat/flow-motion.ts'
 import type { ToolCallId } from './store.ts'
 import type { ChatConversationViewNode, ChatNode, ChatNodeKind } from './chat-nodes.ts'
 import type {
-  ChatNodeProcessSource, ChatNodeSource, ChatSnapshot, ChatTurnProcessPresentation,
+  ChatNodeProcessSource, ChatNodeSource, ChatSnapshot, ChatTurnProcessPresentation, ToolCallBlock,
 } from './snapshot.ts'
+import type { ChatToolHighlights } from './process-highlights.ts'
 import type {
   EventNoticeChainOwnerProps, EventNoticeHostInput, EventNoticeNavigationInjected, EventNoticeShellInput,
 } from './event-notice.ts'
@@ -300,6 +301,8 @@ export interface TurnProcessOwnerProps {
   readonly foldable: boolean
   readonly open: boolean
   setOpen(open: boolean): void
+  /** Root tool calls inside this Turn's collapsible process window. */
+  readonly toolBlocks?: readonly ToolCallBlock[] | undefined
 }
 
 /** Full props of one keyed Chat renderer. */
@@ -395,6 +398,8 @@ export interface ChatViewInjected {
 
 /** Session-owned node sources shared with the view, plus the flow's connection state. */
 export type ChatFlowDataInjected = Pick<ChatViewInjected, 'keyedHooks'> & {
+  /** Optional collapsed-bar tool highlight registry provided by `ui-chat`. */
+  readonly toolHighlights?: ChatToolHighlights | undefined
   hooks: Pick<ChatViewInjected['hooks'], 'presentation'> & {
     /** Client connection lifecycle; the running clock pauses while it is not connected. */
     connectionState: ConnectionStateSource

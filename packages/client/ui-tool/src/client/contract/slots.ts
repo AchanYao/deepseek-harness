@@ -4,7 +4,7 @@ import type {
 } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
 import type {
-  OpenFileOptions, PreparingToolCall, StartedToolCall,
+  ChatToolHighlights, OpenFileOptions, PreparingToolCall, StartedToolCall,
   ToolResultNode, UseDisclosure,
 } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { MessageImageLoader, MessageImageSource } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -132,8 +132,10 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-/** Injected Host description for POSIX home-path display. */
+/** Injected Host description for POSIX home-path display and optional collapsed-bar highlights. */
 export type ToolHostInfoInjected = {
+  /** Optional lookup for Chat's tool highlight registry, when `ui-chat` is active. */
+  readonly getToolHighlights?: (() => ChatToolHighlights | undefined) | undefined
   hooks: {
     /**
      * Fixed Host facts, reached through a hook rather than injected as values:

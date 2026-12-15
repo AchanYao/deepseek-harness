@@ -2,6 +2,12 @@
   border-radius: var(--dsw-radius-sm);
 }
 
+.callRow[data-highlight-flash='true'] {
+  outline: 1.5px solid var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 6%, transparent);
+}
+
 .rows {
   display: flex;
   flex-direction: column;
@@ -11,6 +17,43 @@
 .omission {
   cursor: pointer;
   border-radius: var(--dsw-radius-sm);
+}
+
+.omissionHighlights {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.omissionChip {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 140px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  background: var(--dsw-alias-card-fill);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 17px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.omissionChipError {
+  color: var(--dsw-alias-state-error-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 26%, transparent);
+}
+
+.omissionChipAccent {
+  color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 24%, transparent);
 }
 
 /* Rows under a call's first row: indented past its icon, with a guide on its title edge. */
