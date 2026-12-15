@@ -118,7 +118,6 @@
 .entity {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 45%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -149,8 +148,8 @@
 }
 
 .summary {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 1em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -290,8 +289,8 @@
 }
 
 .hoverBatchEntity {
-  flex: none;
-  max-width: 40%;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -300,8 +299,8 @@
 }
 
 .hoverBatchSummary {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 1em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

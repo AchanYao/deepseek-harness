@@ -88,8 +88,8 @@
 }
 
 .entryName {
-  flex: none;
-  max-width: 45%;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   color: var(--dsw-alias-label-secondary);
   text-overflow: ellipsis;
@@ -97,8 +97,8 @@
 }
 
 .entryDescription {
-  flex: 1 1 auto;
-  min-width: 0;
+  flex: 1 1 0;
+  min-width: 1em;
   overflow: hidden;
   color: var(--dsw-alias-label-tertiary);
   text-overflow: ellipsis;
