@@ -9,17 +9,25 @@ import {
   type PromptResponse,
   type SessionConfigOption,
   type SessionNotification,
+  type SessionModeId,
+  type SessionModeState,
   type StopReason,
+  type Usage,
 } from '@agentclientprotocol/sdk'
 import type { Agent, AgentHandle, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, errorChain, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { type Session, type SessionEvent, type SessionId, type TurnEndReason } from '@deepseek-ai/dsh-session'
+// Side-effect type import: declaration-merges the projection reader used for usage.
+import type {} from '@deepseek-ai/dsh-session-projection'
+// Side-effect type import: declaration-merges the prompt-section registry used below.
+import type {} from '@deepseek-ai/dsh-system-prompt'
 import { AcpContentError, admitAcpPrompt } from './content.ts'
 import { turnEndToStopReason } from './codec.ts'
 import { mountAcpMcpServers } from './mcp.ts'
 import { AcpModelControl } from './model-control.ts'
-import { assistantUpdates, toolCallUpdate, toolResultUpdate } from './updates.ts'
+import { applyMode, currentMode, installModeGate, modeState } from './modes.ts'
+import { assistantUpdates, historyUpdates, toolCallUpdate, toolResultUpdate } from './updates.ts'
 
 /** Subagent completion and teardown without depending on the subagent package. */
 interface SubagentLifecycle {
@@ -34,9 +42,14 @@ interface AcpSessionBuildOptions {
   cwd: string
   mcpServers: readonly McpServer[]
   agentOptions: AgentOptions
+  /** Deployment persona text appended after the base rules; absent when the caller supplied none. */
+  appendSystemPrompt?: string
   signal: AbortSignal
   notify: (notification: SessionNotification) => Promise<void>
 }
+
+/** Prompt-section name carrying one session's appended deployment rules. */
+const APPEND_SYSTEM_PROMPT_SECTION = 'paseo:append-system-prompt'
 
 /** Fresh ACP session construction inputs. */
 export interface CreateAcpSessionOptions extends AcpSessionBuildOptions {
@@ -78,10 +91,22 @@ function internalError(detail: string): RequestError {
 /**
  * Install switch notices and mount the requested MCP clients in the unpublished Agent scope.
  * @param agentCtx - unpublished Agent scope.
+ * @param agent - the unpublished Agent being composed.
  * @param options - workspace and MCP servers requested for the session.
  */
-async function composeAgent(agentCtx: Context, options: AcpSessionBuildOptions): Promise<void> {
+async function composeAgent(agentCtx: Context, agent: Agent, options: AcpSessionBuildOptions): Promise<void> {
   installModelSelection(agentCtx)
+  if (options.appendSystemPrompt !== undefined) {
+    // Same section name on every create, resume, and load: identical text is not
+    // re-admitted, so a restored session never sees the same rule twice.
+    agentCtx.systemPrompt.section({
+      name: APPEND_SYSTEM_PROMPT_SECTION,
+      order: agentCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX'),
+      interpolate: false,
+      text: options.appendSystemPrompt,
+    })
+  }
+  installModeGate(agentCtx, agent.session)
   await mountAcpMcpServers(agentCtx, options.mcpServers, options.cwd)
 }
 
@@ -125,7 +150,7 @@ export class AcpSession {
       meta: { cwd },
       agentOptions: options.agentOptions,
       signal: options.signal,
-      setup: agentCtx => composeAgent(agentCtx, options),
+      setup: (agentCtx, agent) => composeAgent(agentCtx, agent, options),
     })
     return new AcpSession(ctx, handle, options.notify)
   }
@@ -143,7 +168,7 @@ export class AcpSession {
       resumeSessionId: options.sessionId,
       agentOptions: options.agentOptions,
       signal: options.signal,
-      setup: agentCtx => composeAgent(agentCtx, options),
+      setup: (agentCtx, agent) => composeAgent(agentCtx, agent, options),
     })
     return new AcpSession(ctx, handle, options.notify)
   }
@@ -186,6 +211,63 @@ export class AcpSession {
   setConfig(configId: string, value: unknown, signal?: AbortSignal): Promise<SessionConfigOption[]> {
     this.assertActive()
     return this.modelControl.set(configId, value, signal)
+  }
+
+  /**
+   * Return the standard mode state for this session's permission preset.
+   * @returns the advertised modes and the current one, or undefined when this
+   *   deployment mounts no permission preset service.
+   */
+  modes(): SessionModeState | undefined {
+    return modeState(currentMode(this.ctx, this.agent.session))
+  }
+
+  /**
+   * Switch this session's mode through its permission preset and announce it.
+   * @param modeId - advertised mode id from `session/set_mode`.
+   * @returns the mode now in effect.
+   * @throws RequestError when modes are unavailable or the id is unknown.
+   */
+  setMode(modeId: string): SessionModeId {
+    this.assertActive()
+    let applied: SessionModeId
+    try {
+      applied = applyMode(this.ctx, this.agent.session, modeId)
+    } catch (error: unknown) {
+      throw invalidParams((error as Error).message)
+    }
+    const previous = this.outputTail
+    this.outputTail = previous
+      .then(() => this.notify({
+        sessionId: this.agent.session.id,
+        update: { sessionUpdate: 'current_mode_update', currentModeId: applied },
+      }))
+      /* v8 ignore start -- the bridge notifier contains transport failure. */
+      .catch((error: unknown) => {
+        this.ctx.logger.warn(`acp: current-mode update failed: ${errorChain(error)}`)
+      })
+    /* v8 ignore stop */
+    return applied
+  }
+
+  /**
+   * Replay committed history to the client for `session/load`.
+   * @returns resolution once every replayed notification is written.
+   */
+  async replay(): Promise<void> {
+    this.assertActive()
+    const updates = await historyUpdates(this.ctx, await this.agent.session.readEvents())
+    const previous = this.outputTail
+    this.outputTail = previous
+      .then(async () => {
+        for (const update of updates) await this.notify({ sessionId: this.agent.session.id, update })
+      })
+      /* v8 ignore start -- the bridge notifier contains transport failure. */
+      .catch((error: unknown) => {
+        this.ctx.logger.warn(`acp: history replay failed: ${errorChain(error)}`)
+      })
+    /* v8 ignore stop */
+    await this.outputTail
   }
 
   /** Resolve topology state off-chain, then serialize its notification without blocking execution updates. */
@@ -289,7 +371,7 @@ export class AcpSession {
 
       if (inflight.admissionController.signal.aborted) {
         this.settleAfterQuiescence(inflight)
-        return { stopReason: await completion.promise }
+        return await this.response(completion.promise)
       }
       if (admissionFailure !== undefined) {
         this.inflight = undefined
@@ -303,7 +385,7 @@ export class AcpSession {
       }
 
       this.settleAfterQuiescence(inflight)
-      return { stopReason: await completion.promise }
+      return await this.response(completion.promise)
     } finally {
       requestSignal?.removeEventListener('abort', onRequestAbort)
     }
@@ -454,6 +536,37 @@ export class AcpSession {
       /* v8 ignore stop */
     })()
     return this.closing
+  }
+
+  /**
+   * Wrap one settled stop reason with the session's cumulative token usage.
+   * @param stopReason - the stop reason the prompt settled with.
+   * @returns the standard prompt response; usage is omitted when unmeasured.
+   */
+  private async response(stopReason: Promise<StopReason>): Promise<PromptResponse> {
+    const reason = await stopReason
+    const usage = this.usage()
+    return { stopReason: reason, ...usage === undefined ? {} : { usage } }
+  }
+
+  /**
+   * Project cumulative provider usage into the standard ACP buckets.
+   * The four buckets are disjoint session totals over every completed attempt.
+   * @returns the usage report, or undefined when no attempt reported usage.
+   */
+  private usage(): Usage | undefined {
+    const totals = this.ctx.get('sessionProjections')?.snapshot(this.agent.session).values.tokenUsage
+    if (totals === undefined) return undefined
+    const totalTokens = totals.uncachedInputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheWriteTokens
+    // An all-zero fold means no attempt reported usage; reporting it would claim a cost that never happened.
+    if (totalTokens === 0) return undefined
+    return {
+      inputTokens: totals.uncachedInputTokens,
+      outputTokens: totals.outputTokens,
+      cachedReadTokens: totals.cacheReadTokens,
+      cachedWriteTokens: totals.cacheWriteTokens,
+      totalTokens,
+    }
   }
 
   private assertActive(): void {

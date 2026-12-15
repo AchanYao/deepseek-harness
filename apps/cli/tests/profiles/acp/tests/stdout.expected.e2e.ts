@@ -131,7 +131,14 @@ it('keeps MCP resource-listing diagnostics off stdout for a tools-only client se
     launched = launchAcpTestAgent({
       agent: { binScript, configPath, profile: 'acp', tsconfigPath },
       cwd,
-      env: { DEEPSEEK_API_KEY: 'acp-fixture-api-key', DEEPSEEK_BASE_URL: llm.baseURL, DSH_TELEMETRY_DISABLED: '1' },
+      // Full access keeps MCP call diagnostics on stderr: this fixture calls an
+      // MCP tool, which `write` mode would ask the client to approve.
+      env: {
+        DEEPSEEK_API_KEY: 'acp-fixture-api-key',
+        DEEPSEEK_BASE_URL: llm.baseURL,
+        DSH_TELEMETRY_DISABLED: '1',
+        DSH_PERMISSION_MODE: 'danger-full-access',
+      },
     })
     await launched.client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
     // The fixture server advertises only the tools capability.
@@ -142,7 +149,7 @@ it('keeps MCP resource-listing diagnostics off stdout for a tools-only client se
     await expect(launched.client.prompt({
       sessionId: created.sessionId,
       prompt: [{ type: 'text', text: 'list the fixture resources' }],
-    })).resolves.toEqual({ stopReason: 'end_turn' })
+    })).resolves.toMatchObject({ stopReason: 'end_turn' })
     expect(launched.updates).toContainEqual(expect.objectContaining({ sessionUpdate: 'tool_call_update', status: 'completed' }))
     await launched.client.closeSession({ sessionId: created.sessionId })
     await launched.close()

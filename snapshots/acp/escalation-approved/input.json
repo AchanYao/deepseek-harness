@@ -14,6 +14,9 @@
   "permissionAnswers": [
     {
       "kind": "allow_once"
+    },
+    {
+      "kind": "allow_once"
     }
   ]
 }

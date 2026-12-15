@@ -48,6 +48,18 @@
       "path": "../../session/session-persistence"
     },
     {
+      "path": "../../session/session-projection"
+    },
+    {
+      "path": "../../core/system-prompt"
+    },
+    {
+      "path": "../../core/tools"
+    },
+    {
+      "path": "../../interaction/permission-presets"
+    },
+    {
       "path": "../../interaction/user-approval"
     }
   ]

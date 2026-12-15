@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-`dsh-acp` 让受信程序通过标准 [ACP](https://agentclientprotocol.com) 自动操作持久 DeepSeek Harness agent：创建或恢复会话、选择模型与推理强度、挂载 MCP 服务器、提交或取消工作、接收语义更新，并独立关闭会话。进程外 subagent、测试运行器与脚本化控制器适合选择它；它刻意不提供 DSH 专用呈现数据与交互式 UI 功能。持久化支持跨进程重启列出、恢复与关闭会话，但不支持删除、fork、transcript（文本记录）回放与附加目录。运行 `pnpm dsh --profile acp` 可启动服务器；仓库客户端使用 `dsh-subagent-acp`。
+`dsh-acp` 让受信程序通过标准 [ACP](https://agentclientprotocol.com) 自动操作持久 DeepSeek Harness agent：创建、加载或恢复会话、追加部署规则、选择模型、推理强度与权限 mode、挂载 MCP 服务器、提交或取消工作、接收语义更新，并独立关闭会话。进程外 subagent、测试运行器与脚本化控制器适合选择它；它刻意不提供 DSH 专用呈现数据与交互式 UI 功能。持久化支持跨进程重启列出、加载、恢复与关闭会话，但不支持删除、fork 与附加目录。运行 `pnpm dsh --profile acp` 可启动服务器；仓库客户端使用 `dsh-subagent-acp`。
 
 ## 目录
 
@@ -66,14 +66,22 @@ kind: "package-reference"
 | `session/new` | 全新持久 agent；其绝对工作区（以规范路径记录）与 stdio 或 HTTP MCP 服务器会在发布前通过校验，并返回完整配置选项状态。 |
 | `session/list` | 按确定的新到旧顺序分页返回已持久化、可恢复的根会话；可选绝对 `cwd` 筛选会尽可能使用物理目录标识。 |
 | `session/resume` | 恢复一个已持久化且非活跃的会话；组合前校验其规范工作区，并恢复日志但不回放旧更新。 |
+| `session/load` | 在同样的校验后恢复会话，并按 ACP 约定回放历史：已提交的提示词、assistant 思考与文本、每次工具生命周期都在响应前以 `session/update` 通知送达，且不会重新执行任何工具。 |
 | `session/close` | 停稳式取消、更新 drain、后代释放、持久化 flush，并且只释放指定 Agent 作用域。 |
 | `session/set_config_option` | 串行更新公布的 `model` 或 `reasoning_effort`，并返回完整结果状态。 |
+| `session/set_mode` | 切换到公布的 `full`、`write` 或 `ask` mode，记录为该会话持久的权限 preset，并以 `current_mode_update` 通知公布。 |
 | `session/prompt` | 有序文本、资源链接与受支持图片，每个会话一次一个提示词；根 Agent 与后代完成且有序更新交付后才结算。 |
 | `session/cancel` / `$/cancel_request` | 提示词所拥有的取消路径；没有进行中的 ACP 提示词时取消自主工作，未知会话 id 则为空操作。 |
 | `session/update` | 已提交 assistant 消息与 thought、通用工具生命周期、配置变化与上下文用量，按会话串行交付。 |
 | `session/request_permission` | 带一次性允许／拒绝选项的权限提示；你的客户端可以自动回答。 |
 
-会话列表和恢复允许普通 fork，包括含有 `parentSession` 的历史日志；`origin: subagent` 仍被排除。
+会话列表、恢复与加载允许普通 fork，包括含有 `parentSession` 的历史日志；`origin: subagent` 仍被排除。
+
+`session/new`、`session/load` 与 `session/resume` 接受 `_meta.appendSystemPrompt`。非空字符串会在基础 system prompt 之后、以固定 section 名 `paseo:append-system-prompt` 追加一条部署规则；它绝不替换 harness 身份或部署 persona。恢复时传入同一文本不会重复注入，变更文本则以普通 system prompt 增量到达。空白或缺失表示不追加，其他类型按无效参数拒绝。
+
+每次成功的 `session/prompt` 以标准 `usage` 对象回报该会话累计 token 用量，四个桶互斥：`inputTokens` 不含缓存读写，`totalTokens` 为四者之和。由于 DSH 从提供方回报投影这些数字，若会话中没有任何一次尝试回报用量，则省略 `usage` 而不是上报零值。既有的 `usage_update` 通知继续单独回报上下文占用。
+
+三个 mode 就是权限 preset：`full` 选择 `danger-full-access`，`write` 选择 `workspace-write`，`ask` 选择该 profile 只靠授权的 full-access 组合。会话的组合权限决定初始 mode，而 mode 门槛只把已经允许的调用升级为授权询问：`full` 什么都不问，`write` 对文件变更、命令执行与没有只读约定的工具询问，`ask` 对每次调用都询问。无法回答授权的客户端应当在 `full` 中创建会话。
 
 受管理后代运行期间、它们的结果触发根 Agent 后续轮次期间，以及已提交输出仍在交付期间，提示词保持进行中。输出交付期间接受的根 Agent 工作会加入同一活动区间，并在该区间完成后结算。最终结果包含最新根轮次的停止原因与所有助手输出交付错误；只有原始提示词轮次固定使用接受时捕获的模型选择。取消会停止调用时已有的根 Agent 活动，并等待该活动及其已排队输出完成。之后到达的子 Agent 消息可以启动自主工作，但不会延迟取消响应；会话仍可接受后续提示词。收件箱消息处于停放状态的空闲后代继续驻留，但不延迟提示词完成。关闭会话还会释放其后代。
 
@@ -81,7 +89,7 @@ kind: "package-reference"
 
 `session/prompt` 返回失败时，对应输入仍可能留在队列里。后续唤醒可能执行该输入，新提示词也可以触发唤醒。
 
-会话配置从实时 LLM（大语言模型）服务目录提供不透明的提供方／模型选项，并在确切模型声明推理选项时提供 `reasoning_effort`。选项变更记录 Session 选择，从下一个模型步骤开始生效，包括当前轮次的后续步骤；已准备的步骤及其重试保留捕获的选择。图片准入检查准入开始时的当前选择。恢复会还原记录中的选择，即使尚未有请求使用它。ACP 客户端是受信控制器：stdio MCP 条目授权其绝对命令与环境，HTTP 条目授权其绝对 HTTP(S) URL 与 header；初始连接或发现失败会回滚尚未发布的 Agent。不支持的界面会被省略或拒绝：`session/load`、删除、fork、附加目录、SSE（Server-Sent Events）或 ACP 传输 MCP、mode、命令、计划、终端、客户端文件系统操作与 elicitation。
+会话配置从实时 LLM（大语言模型）服务目录提供不透明的提供方／模型选项，并在确切模型声明推理选项时提供 `reasoning_effort`。选项变更记录 Session 选择，从下一个模型步骤开始生效，包括当前轮次的后续步骤；已准备的步骤及其重试保留捕获的选择。图片准入检查准入开始时的当前选择。恢复会还原记录中的选择，即使尚未有请求使用它。ACP 客户端是受信控制器：stdio MCP 条目授权其绝对命令与环境，HTTP 条目授权其绝对 HTTP(S) URL 与 header；初始连接或发现失败会回滚尚未发布的 Agent。不支持的界面会被省略或拒绝：删除、fork、附加目录、SSE（Server-Sent Events）或 ACP 传输 MCP、命令、计划、终端、客户端文件系统操作与 elicitation。
 
 -----
 
@@ -142,7 +150,7 @@ kind: "package-reference"
 
 #### 模型看到什么
 
-`session/prompt` 会在一条用户消息中保留文本与图片顺序：相邻文本会拼接，资源链接则表示为带方括号的 `[resource_link name=… uri=…]` 引用，模型可以使用自身工具打开它。内联图片 base64 在批量准入后即被丢弃，因此持久消息只包含经过校验的附件引用。协议元数据、客户端能力、权限选择与会话 id 绝不进入模型请求。
+`session/prompt` 会在一条用户消息中保留文本与图片顺序：相邻文本会拼接，资源链接则表示为带方括号的 `[resource_link name=… uri=…]` 引用，模型可以使用自身工具打开它。内联图片 base64 在批量准入后即被丢弃，因此持久消息只包含经过校验的附件引用。协议元数据、客户端能力、权限选择与会话 id 绝不进入模型请求；只有 `_meta.appendSystemPrompt` 的文本会作为该会话持久的 system prompt section 进入。
 
 #### Token 影响
 
@@ -176,7 +184,8 @@ kind: "package-reference"
 - **仅一个主 workspace**——附加目录仍不支持。
 - **仅光栅提示词图片**——PNG、JPEG、WebP 与 GIF 要求持久附件存储及确切的图片能力路由。
 - **仅 MCP 工具**——MCP resource 与 prompt 没有 DSH 消费方。
-- **没有 transcript 回放或交互式扩展**——会话删除、fork、`session/load`、mode、命令、计划、终端、客户端文件系统操作与 elicitation 仍不属于此自动化界面。
+- **没有交互式扩展**——会话删除、fork、命令、计划、终端、客户端文件系统操作与 elicitation 仍不属于此自动化界面。
+- **mode 只增加询问**——mode 把已允许的调用升级为授权询问，绝不削弱沙箱或授权层面的拒绝，因此同一次操作在 mode 询问后仍可能需要它自己的升权授权。
 
 <a id="dev-note"></a>
 ### 开发备注

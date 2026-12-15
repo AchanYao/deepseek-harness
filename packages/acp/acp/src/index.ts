@@ -33,6 +33,9 @@ import {
   type InitializeResponse,
   type ListSessionsRequest,
   type ListSessionsResponse,
+  type LoadSessionRequest,
+  type LoadSessionResponse,
+  type McpServer,
   type NewSessionRequest,
   type NewSessionResponse,
   type PromptRequest,
@@ -40,6 +43,10 @@ import {
   type RequestPermissionRequest,
   type ResumeSessionRequest,
   type ResumeSessionResponse,
+  type SessionConfigOption,
+  type SessionModeState,
+  type SetSessionModeRequest,
+  type SetSessionModeResponse,
   type SetSessionConfigOptionRequest,
   type SetSessionConfigOptionResponse,
   type SessionNotification,
@@ -175,6 +182,74 @@ export function apply(ctx: Context, config: AcpConfig): void {
     })
   })
 
+  /**
+   * Restore one persisted session and publish it, sharing every check and the
+   * MCP reconstruction between `session/resume` and `session/load`.
+   * @param params - lifecycle fields of the restore request.
+   * @param signal - request cancellation.
+   * @param detail - request name for protocol-safe failure messages.
+   * @returns the published module and its complete configuration state.
+   */
+  const activate = async (
+    params: RestoreSessionParams,
+    signal: AbortSignal,
+    detail: string,
+  ): Promise<{ record: AcpSession; configOptions: SessionConfigOption[] }> => {
+    assertOpen()
+    validateWorkspaceParams(params)
+    const appendSystemPrompt = appendSystemPromptOf(params._meta)
+    const sessionId = brandString<SessionId>(params.sessionId)
+    if (sessions.has(sessionId) || activating.has(sessionId) || ctx.sessions.get(sessionId) !== undefined) {
+      throw invalidParams(`session is already active: ${sessionId}`)
+    }
+    activating.add(sessionId)
+    try {
+      const persisted = (await persistence.stat(sessionId, { signal }))?.header
+      if (persisted === undefined || persisted.origin === 'subagent') {
+        throw invalidParams(`session is not resumable: ${sessionId}`)
+      }
+      if (!await sameDirectory(persisted.cwd, params.cwd)) {
+        throw invalidParams(`session cwd does not match: ${params.cwd}`)
+      }
+      let record: AcpSession
+      try {
+        record = await AcpSession.resume(ctx, {
+          sessionId,
+          cwd: params.cwd,
+          mcpServers: params.mcpServers ?? [],
+          agentOptions: agentOptions(config),
+          ...appendSystemPrompt === undefined ? {} : { appendSystemPrompt },
+          signal,
+          notify,
+        })
+      } catch (error: unknown) {
+        if (error instanceof AcpMcpConfigError) throw invalidParams(error.message)
+        throw error
+      }
+      /* v8 ignore start -- the persisted header was checked before resume; the factory restores that exact header. */
+      if (!await sameDirectory(record.agent.session.header.cwd, params.cwd)) {
+        await record.close(`${detail} cwd mismatch`)
+        throw invalidParams(`session cwd does not match: ${params.cwd}`)
+      }
+      /* v8 ignore stop */
+      /* v8 ignore next 4 -- a real stdio close can race an in-flight resume. */
+      if (closed) {
+        await record.close(`connection closed during ${detail}`)
+        throw internalError(`connection closed during ${detail}`)
+      }
+      sessions.set(sessionId, record)
+      try {
+        return { record, configOptions: await record.configOptions(signal) }
+      } catch (error: unknown) {
+        sessions.delete(sessionId)
+        await record.close(`${detail} option discovery failed`)
+        throw error
+      }
+    } finally {
+      activating.delete(sessionId)
+    }
+  }
+
   const implementation = {
     async initialize(_params: InitializeRequest): Promise<InitializeResponse> {
       // Single-version agent: the spec's "same version if supported, else
@@ -184,6 +259,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
         protocolVersion: PROTOCOL_VERSION,
         agentInfo: { name: 'deepseek-harness-acp', version: '0.0.1' },
         agentCapabilities: {
+          loadSession: true,
           mcpCapabilities: { http: true },
           promptCapabilities: { image: imagePromptEnabled, audio: false, embeddedContext: false },
           sessionCapabilities: { close: {}, list: {}, resume: {} },
@@ -199,6 +275,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
     async newSession(params: NewSessionRequest, signal: AbortSignal): Promise<NewSessionResponse> {
       assertOpen()
       validateWorkspaceParams(params)
+      const appendSystemPrompt = appendSystemPromptOf(params._meta)
       const sessionId = brandString<SessionId>(randomUUID())
       // No preset composition: the ACP bundle keeps the model-facing rows in
       // the host plane, so this agent reads them from the global layer. A
@@ -211,6 +288,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
           cwd: params.cwd,
           mcpServers: params.mcpServers,
           agentOptions: agentOptions(config),
+          ...appendSystemPrompt === undefined ? {} : { appendSystemPrompt },
           signal,
           notify,
         })
@@ -230,7 +308,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
         // The attached log writer's flush materializes an empty session durably.
         await ctx.sessions.flush(record.agent.session)
         assertOpen()
-        return { sessionId, configOptions }
+        return { sessionId, configOptions, ...modesOf(record) }
       } catch (error: unknown) {
         sessions.delete(sessionId)
         await record.close('session/new activation failed')
@@ -238,56 +316,23 @@ export function apply(ctx: Context, config: AcpConfig): void {
       }
     },
 
+    async loadSession(params: LoadSessionRequest, signal: AbortSignal): Promise<LoadSessionResponse> {
+      const { record, configOptions } = await activate(params, signal, 'session/load')
+      // The standard load contract replays the conversation through
+      // session/update before the response; nothing re-executes.
+      await record.replay()
+      return { configOptions, ...modesOf(record) }
+    },
+
     async resumeSession(params: ResumeSessionRequest, signal: AbortSignal): Promise<ResumeSessionResponse> {
+      const { record, configOptions } = await activate(params, signal, 'session/resume')
+      return { configOptions, ...modesOf(record) }
+    },
+
+    setSessionMode(params: SetSessionModeRequest): SetSessionModeResponse {
       assertOpen()
-      validateWorkspaceParams(params)
-      const sessionId = brandString<SessionId>(params.sessionId)
-      if (sessions.has(sessionId) || activating.has(sessionId) || ctx.sessions.get(sessionId) !== undefined) {
-        throw invalidParams(`session is already active: ${sessionId}`)
-      }
-      activating.add(sessionId)
-      return (async (): Promise<ResumeSessionResponse> => {
-        const persisted = (await persistence.stat(sessionId, { signal }))?.header
-        if (persisted === undefined || persisted.origin === 'subagent') {
-          throw invalidParams(`session is not resumable: ${sessionId}`)
-        }
-        if (!await sameDirectory(persisted.cwd, params.cwd)) {
-          throw invalidParams(`session cwd does not match: ${params.cwd}`)
-        }
-        let record: AcpSession
-        try {
-          record = await AcpSession.resume(ctx, {
-            sessionId,
-            cwd: params.cwd,
-            mcpServers: params.mcpServers ?? [],
-            agentOptions: agentOptions(config),
-            signal,
-            notify,
-          })
-        } catch (error: unknown) {
-          if (error instanceof AcpMcpConfigError) throw invalidParams(error.message)
-          throw error
-        }
-        /* v8 ignore start -- the persisted header was checked before resume; the factory restores that exact header. */
-        if (!await sameDirectory(record.agent.session.header.cwd, params.cwd)) {
-          await record.close('session/resume cwd mismatch')
-          throw invalidParams(`session cwd does not match: ${params.cwd}`)
-        }
-        /* v8 ignore stop */
-        /* v8 ignore next 4 -- a real stdio close can race an in-flight resume. */
-        if (closed) {
-          await record.close('connection closed during session/resume')
-          throw internalError('connection closed during session/resume')
-        }
-        sessions.set(sessionId, record)
-        try {
-          return { configOptions: await record.configOptions(signal) }
-        } catch (error: unknown) {
-          sessions.delete(sessionId)
-          await record.close('session/resume option discovery failed')
-          throw error
-        }
-      })().finally(() => { activating.delete(sessionId) })
+      requireSession(brandString<SessionId>(params.sessionId)).setMode(params.modeId)
+      return {}
     },
 
     async listSessions(params: ListSessionsRequest, signal: AbortSignal): Promise<ListSessionsResponse> {
@@ -384,8 +429,10 @@ export function apply(ctx: Context, config: AcpConfig): void {
     .onRequest(methods.agent.session.new, ({ params, signal }) => implementation.newSession(params, signal))
     .onRequest(methods.agent.session.list, ({ params, signal }) => implementation.listSessions(params, signal))
     .onRequest(methods.agent.session.resume, ({ params, signal }) => implementation.resumeSession(params, signal))
+    .onRequest(methods.agent.session.load, ({ params, signal }) => implementation.loadSession(params, signal))
     .onRequest(methods.agent.session.close, ({ params }) => implementation.closeSession(params))
     .onRequest(methods.agent.session.setConfigOption, ({ params, signal }) => implementation.setSessionConfigOption(params, signal))
+    .onRequest(methods.agent.session.setMode, ({ params }) => implementation.setSessionMode(params))
     .onRequest(methods.agent.session.prompt, ({ params, signal }) => implementation.prompt(params, signal))
     .onNotification(methods.agent.session.cancel, ({ params }) => implementation.cancel(params))
   const connection = app.connect(stream)
@@ -451,6 +498,36 @@ function agentOptions(config: AcpConfig): { provider?: string; model?: string } 
 interface SessionListCursor {
   createdAt: number
   sessionId: string
+}
+
+/** Lifecycle fields shared by the resume and load requests. */
+interface RestoreSessionParams {
+  sessionId: string
+  cwd: string
+  mcpServers?: readonly McpServer[]
+  additionalDirectories?: string[]
+  _meta?: { [key: string]: unknown } | null
+}
+
+/** Mode state of one published session, spread into its lifecycle response. */
+function modesOf(record: AcpSession): { modes?: SessionModeState } {
+  const modes = record.modes()
+  return modes === undefined ? {} : { modes }
+}
+
+/**
+ * Read the `_meta.appendSystemPrompt` deployment convention shared with
+ * Paseo-style clients.
+ * @param meta - request `_meta`, absent when the client sent none.
+ * @returns the trimmed text to append, or undefined when nothing is appended.
+ * @throws RequestError when the field is present but not a string.
+ */
+function appendSystemPromptOf(meta: { [key: string]: unknown } | null | undefined): string | undefined {
+  const value = meta?.appendSystemPrompt
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') throw invalidParams('_meta.appendSystemPrompt must be a string')
+  const text = value.trim()
+  return text.length === 0 ? undefined : text
 }
 
 /** Resolve and validate the deployment-owned session page limit. */

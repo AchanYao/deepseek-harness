@@ -2,6 +2,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionUpdate, ToolCallContent } from '@agentclientprotocol/sdk'
+import type { ContentBlock, MessageId } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import { assistantBlockToAcp } from './content.ts'
@@ -18,13 +19,71 @@ export async function assistantUpdates(
   session: Session,
   event: SessionEvent<'assistant/message'>,
 ): Promise<SessionUpdate[]> {
+  const updates = await messageUpdates(ctx, event.data.message)
+  const usage = usageUpdate(ctx, session, event)
+  if (usage !== undefined) updates.push(usage)
+  return updates
+}
+
+/**
+ * Convert committed history into the update sequence `session/load` replays:
+ * human prompts, assistant thinking and text, and each tool lifecycle. Nothing
+ * re-executes; a tool result replays its committed model-facing content.
+ * @param ctx - bridge context carrying attachment services.
+ * @param events - complete restored log, in commit order.
+ * @returns ordered standard updates, without usage or context notices.
+ */
+export async function historyUpdates(
+  ctx: Context,
+  events: readonly SessionEvent[],
+): Promise<SessionUpdate[]> {
   const updates: SessionUpdate[] = []
-  for (const block of event.data.message.content) {
+  for (const event of events) {
+    switch (event.type) {
+      case 'user/message': {
+        // Only a human prompt is conversation; injected context and notices are not.
+        if (event.data.source.kind !== 'user') break
+        for (const block of event.data.content) {
+          const content = await assistantBlockToAcp(ctx, block)
+          if (content !== undefined) {
+            updates.push({ sessionUpdate: 'user_message_chunk', messageId: event.data.id, content })
+          }
+        }
+        break
+      }
+      case 'assistant/message':
+        updates.push(...await messageUpdates(ctx, event.data.message))
+        break
+      case 'tool/call':
+        updates.push(toolCallUpdate(event))
+        break
+      case 'tool/result':
+        updates.push(await toolResultUpdate(ctx, event))
+        break
+      default:
+        break
+    }
+  }
+  return updates
+}
+
+/**
+ * Convert one message's blocks in order.
+ * @param ctx - bridge context carrying attachment services.
+ * @param message - committed user or assistant message.
+ * @returns thought and text content updates for that message.
+ */
+async function messageUpdates(
+  ctx: Context,
+  message: { readonly id: MessageId; readonly content: readonly ContentBlock[] },
+): Promise<SessionUpdate[]> {
+  const updates: SessionUpdate[] = []
+  for (const block of message.content) {
     if (block.type === 'reasoning') {
       if (block.text.length > 0) {
         updates.push({
           sessionUpdate: 'agent_thought_chunk',
-          messageId: event.data.message.id,
+          messageId: message.id,
           content: { type: 'text', text: block.text },
         })
       }
@@ -32,15 +91,9 @@ export async function assistantUpdates(
     }
     const content = await assistantBlockToAcp(ctx, block)
     if (content !== undefined) {
-      updates.push({
-        sessionUpdate: 'agent_message_chunk',
-        messageId: event.data.message.id,
-        content,
-      })
+      updates.push({ sessionUpdate: 'agent_message_chunk', messageId: message.id, content })
     }
   }
-  const usage = usageUpdate(ctx, session, event)
-  if (usage !== undefined) updates.push(usage)
   return updates
 }
 

@@ -29,4 +29,23 @@ describe('dsh-acp-app bundle', () => {
       config: { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
     })
   })
+
+  it('configures the permission presets the bridge modes select', () => {
+    const root = fileURLToPath(new URL('..', import.meta.url))
+    const patches = parseEntryYaml(readFileSync(resolve(root, 'cordis.patch.yml'), 'utf8')) as Array<{
+      id?: string
+      config?: { presets?: Record<string, { sandbox: string; approval: string }>; defaultPreset?: string }
+    }>
+    const row = patches.find(patch => patch.id === 'permission')
+    // The bridge selects these names: `full` → danger-full-access, `write` →
+    // workspace-write, `ask` → ask. Keeping the shipped order and omitting
+    // `defaultPreset` leaves each session's composed permission authoritative.
+    expect(row?.config?.presets).toEqual({
+      'read-only': { sandbox: 'read-only', approval: 'ask' },
+      'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+      'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
+      ask: { sandbox: 'danger-full-access', approval: 'ask' },
+    })
+    expect(row?.config && 'defaultPreset' in row.config).toBe(false)
+  })
 })

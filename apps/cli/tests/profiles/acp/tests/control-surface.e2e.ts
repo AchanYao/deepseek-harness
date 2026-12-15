@@ -40,7 +40,13 @@ describe('standard ACP v1 control surface', () => {
   it('selects, mounts MCP, closes, restarts, resumes, and cancels through the SDK only', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'dsh-acp-control-'))
     const persistenceRoot = join(cwd, '.sessions')
-    const env = { DSH_CONFORMANCE_PERSISTENCE_ROOT: persistenceRoot, DSH_TELEMETRY_DISABLED: '1' }
+    // Full access keeps this conformance test on the standard surface: the only
+    // tool it calls is an MCP fixture tool, which `write` mode asks about.
+    const env = {
+      DSH_CONFORMANCE_PERSISTENCE_ROOT: persistenceRoot,
+      DSH_TELEMETRY_DISABLED: '1',
+      DSH_PERMISSION_MODE: 'danger-full-access',
+    }
     const mcpServers = [{ name: 'fixture', command: process.execPath, args: [mcpServer], env: [] }]
     let first: LaunchedAcpTestAgent | undefined
     let second: LaunchedAcpTestAgent | undefined
@@ -52,6 +58,7 @@ describe('standard ACP v1 control surface', () => {
         clientCapabilities: { _meta: { ignored: true } },
       })
       expect(initialized.agentCapabilities).toEqual({
+        loadSession: true,
         mcpCapabilities: { http: true },
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
         sessionCapabilities: { close: {}, list: {}, resume: {} },
@@ -74,7 +81,7 @@ describe('standard ACP v1 control surface', () => {
       await expect(first.client.prompt({
         sessionId: created.sessionId,
         prompt: [{ type: 'text', text: 'exercise the attached server' }],
-      })).resolves.toEqual({ stopReason: 'end_turn' })
+      })).resolves.toMatchObject({ stopReason: 'end_turn' })
       expect(first.updates.map(update => update.sessionUpdate)).toEqual([
         'agent_thought_chunk',
         'usage_update',
@@ -109,7 +116,7 @@ describe('standard ACP v1 control surface', () => {
       })
       await toolFinished
       await second.client.cancel({ sessionId: created.sessionId })
-      await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' })
+      await expect(prompt).resolves.toMatchObject({ stopReason: 'cancelled' })
       await second.client.closeSession({ sessionId: created.sessionId })
     } finally {
       await Promise.allSettled([first?.close(), second?.close()].filter((value): value is Promise<void> => value !== undefined))
