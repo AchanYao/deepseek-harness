@@ -337,6 +337,8 @@
   color: var(--dsw-alias-link);
   text-decoration: none;
   cursor: pointer;
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .fileLink {

@@ -195,7 +195,8 @@ class StreamingRenderer {
  * (ranges open at their first line, columns are ignored, and invalid locations
  * open only the file; see the README for URL/path classification).
  * Copying a selection inside the document writes selected formulas as
- * `$…$` / `$$…$$` TeX source.
+ * `$…$` / `$$…$$` TeX source, preserves ordered/unordered/task list markers
+ * and indentation, and omits code-block banners and hidden chrome.
  * @returns A GFM document with TeX math rendered through KaTeX; raw HTML never
  * renders as markup, and unsafe protocols are disabled. Local links without an opener remain text;
  * absolute HTTP(S) images render directly.

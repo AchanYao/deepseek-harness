@@ -316,6 +316,12 @@ function renderChildren(
   return nodes.map((node, index) => renderNode(node, index, context))
 }
 
+/** Whether a pointer click is part of text selection or a repeated click rather than link activation. */
+function isSelectionClick(event: { detail: number; currentTarget: Element }): boolean {
+  return event.detail > 1
+    || (event.detail !== 0 && event.currentTarget.ownerDocument.getSelection()?.isCollapsed === false)
+}
+
 function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderContext): ReactNode {
   switch (node.type) {
     case 'text': {
@@ -371,7 +377,10 @@ function renderNode(node: Md.RootContent, key: Key, context: MarkdownRenderConte
               className={css.fileMention}
               title={mention.title}
               aria-label={mention.label}
-              onClick={mention.open}
+              onClick={(event) => {
+                if (isSelectionClick(event)) return
+                mention.open()
+              }}
               {...mention.contextMenuProps}
             >
               <LinkIconMedium kind={classifyLinkPath(value)} className={css.linkIcon} />
@@ -702,8 +711,12 @@ function MarkdownFileLink({ file, glyph, children }: {
       type="button"
       className={clsx(css.fileMention, css.fileLink)}
       title={src === undefined ? file.path : undefined}
+      data-markdown-file-link=""
       {...getTriggerProps?.({ kind: 'file', ...file })}
-      onClick={() => { openFile(file.path, file.line === undefined ? undefined : { line: file.line }) }}
+      onClick={(event) => {
+        if (isSelectionClick(event)) return
+        openFile(file.path, file.line === undefined ? undefined : { line: file.line })
+      }}
     >
       {glyph && <LinkIconMedium kind={classifyLinkPath(file.path)} className={css.linkIcon} />}
       {children}
