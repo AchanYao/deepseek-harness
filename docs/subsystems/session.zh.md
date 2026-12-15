@@ -75,9 +75,8 @@ interface SessionEventMap {
   'system/message': { turn: number; step: number; message: SystemMessage }
   /**
    * Assembled assistant message for one step (derived history uses this).
-   * Carries the step's `usage` when the adapter reported token accounting, so
-   * the model output and its accounting travel together (there is no separate
-   * usage record). `usage` is absent when the adapter reported none. A turn
+   * Carries `usage` when the adapter reported token accounting. Turn-level
+   * output usage may be attached to the final step for accounting. `usage` is absent when the adapter reported none. A turn
    * cancelled mid-stream finalizes its delivered text/reasoning prefix as this
    * event with `interrupted: true`; undispatched tool calls are absent. The
    * marker distinguishes that prefix without re-deriving interruption from turn
@@ -1111,29 +1110,6 @@ interface PluginRecord {
 持久化后端依赖的约定如下：持久日志无损保存每个事件，每个 Assistant attempt 都是一个 `assistant/message` 或 `assistant/attempt`，其嵌入式紧凑 stream 会保留原始带时间 chunk。`seq` 在这些 settlement 与所有交错事件之间保持连续。后端可以为事件批次选择自己的存储 framing，只要句柄的 `read()` 返回与追加时完全一致的事件即可；当前 JSONL 每个事件写一行（见 [persistence.md](persistence.zh.md)）。所有 `event.data` 都必须可序列化为 JSON；`Session.append` 会从源头强制这一要求（遇到不可序列化数据时抛出），因此错误事件绝不会进入日志，`session.snapshotEvents()` 始终与后端可持久化的内容一致。新增会携带不可序列化数据、破坏核心执行嵌套或违反事件所有方声明关系的事件类型，都会构成磁盘格式的破坏性变更。
 
 消费此约定的后端见 [persistence.md](persistence.zh.md)。
-
-## Session 日志上传排除条件
-
-`ctx.sessionLogDeepSeek.registerExclusion()` 注册归调用方所有的判断函数，输入为 `SessionLogUploadRequest`。任意条件匹配时，在读取 Session 事件前省略日志贡献与接受回调。没有条件匹配时保留普通上传资格判断。包 README 定义失败与释放行为。
-
-```ts type-equiv
-/** Request identity inspected before preparing a Session-log contribution. */
-interface SessionLogUploadRequest {
-  /** Live Session whose canonical log would be contributed. */
-  readonly sessionId: SessionId
-  /** Auxiliary request classification; absent for ordinary conversation requests. */
-  readonly purpose?: string
-}
-```
-
-```ts type-equiv
-/**
- * Synchronous, side-effect-free upload exclusion owned by its registering plugin.
- * @param request - request identity; the predicate must not mutate it.
- * @returns `true` to omit the log field and acceptance callback, or `false` to keep checking eligibility.
- */
-type SessionLogUploadExclusion = (request: SessionLogUploadRequest) => boolean
-```
 
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 

@@ -95,7 +95,7 @@
 }
 
 .mainTrigger:focus-visible {
-  outline: 1.5px solid var(--dsw-alias-border-l2);
+  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
   border-radius: var(--dsw-radius-sm);
 }

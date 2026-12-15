@@ -50,6 +50,7 @@ function eventNoticeNavigation(ctx: Context): () => EventNoticeNavigationInjecte
  * Register this package's business renderers behind the keyed Chat Node seat.
  * @param ctx - owning UI Conversation context.
  * @param performanceUsage - live statistics detail preference.
+ * @param toolHighlights - registry for collapsed turn processes. Omit to use only built-in highlights.
  */
 export function registerChatNodeRenderers(
   ctx: Context,

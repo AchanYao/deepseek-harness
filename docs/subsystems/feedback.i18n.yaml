@@ -3,29 +3,5 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write docs/subsystems/feedback.md
 /message-feedback:
-  en: c96a1b3e102bfde6
-  zh: 8da5f9167f425257
-/message-feedback/public-types:
-  en: 514e3a869e355a86
-  zh: 4b6f416f8ff3847f
-/message-feedback/session-feedback-types:
-  en: f737385b7b5afffb
-  zh: a16d64c1aa10a48e
-/message-feedback/data-and-concurrency:
-  en: fc0e4bf7f242b06c
-  zh: 994da604e59f50af
-/message-feedback/target-and-lifecycle-authority:
-  en: 94a29fa6ef7859df
-  zh: 5a4d5594d8359740
-/message-feedback/persistence-and-remote-contract:
-  en: dfcbb8bf57c071e1
-  zh: 0d05ed2b70c34a8d
-/message-feedback/web-surface:
-  en: 55cc204521ffa6cf
-  zh: b6630c004d943573
-/message-feedback/boundaries-and-limitations:
-  en: 3bf794d8f4e6213d
-  zh: a771a39ffa7efad0
-/message-feedback/feedback-in-exported-session-logs:
-  en: 3f2c1ec41366d4db
-  zh: 0cf9386ef54c780e
+  en: c0f432892b262feb
+  zh: c6cf978c9e029820

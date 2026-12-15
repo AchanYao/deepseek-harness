@@ -56,9 +56,19 @@ export interface ProcessHighlightExtractOptions {
 
 /** Extensible registry that extracts high-signal highlights from collapsed tool calls. */
 export interface ChatToolHighlights {
-  /** Register an extractor for one tool name or `'*'` for every tool. */
+  /**
+   * Add highlights to collapsed Chat bars for matching tool calls.
+   * @param toolName Exact tool name or `'*'` for all named tools. An empty name is ignored.
+   * @param extractor Pure function called for each matching block. If it throws, its results are omitted.
+   * @returns Idempotent disposer that removes only this registration.
+   */
   register(toolName: string, extractor: ToolHighlightExtractor): () => void
-  /** Extract prioritized, deduplicated highlights across one or more tool trees. */
+  /**
+   * Combine built-in highlights with contributions from registered extractors.
+   * @param blocks Tool call trees to scan, including nested calls.
+   * @param options Locale and optional working and home directories for display paths.
+   * @returns One highlight per deduplication key, in priority order up to the display limit.
+   */
   extract(blocks: readonly ToolCallBlock[], options: ProcessHighlightExtractOptions): readonly ProcessHighlight[]
   /** Monotonic revision incremented when extractors are registered or removed. */
   readonly revision: ObservableSnapshot<number>

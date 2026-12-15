@@ -515,7 +515,12 @@ export class SubagentManager {
     return cwd
   }
 
-  /** Fork-inherited descriptors do not delegate an ordinary Session. */
+  /**
+   * Classify a Session without treating an inherited descriptor alone as delegation.
+   * @param session - attached Session to check, even before Agent registration.
+   * @returns whether the Session has a subagent origin or a subagent descriptor of its own.
+   * @throws if classification requires an unavailable identity projection.
+   */
   isSubagentSession(session: Session): boolean {
     if (session.header.origin === 'subagent') return true
     const identity = this.host.identityOf(session)

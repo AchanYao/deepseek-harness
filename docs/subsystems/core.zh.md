@@ -67,6 +67,8 @@ interface Agent {
   readonly inbox: Inbox
   /** The current lifecycle state, mirrored on every `agent/status` transition. */
   readonly status: AgentStatus
+  /** Whether steering can join the running driver without waking a later turn. Omission disables turn-bound steering. */
+  readonly canSteer?: boolean
   /** Agent-scoped context; its contributions are agent-local, unwind on disposal, and reject registration afterward. */
   readonly ctx: Context
 

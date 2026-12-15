@@ -12,7 +12,7 @@ import { useEffect, useState, type RefObject } from 'react'
 export function useComposerExtras(
   rowRef: RefObject<HTMLElement | null>, dockRef: RefObject<HTMLElement | null>,
   compact: boolean, sessionId: string | undefined,
-) {
+): { count: number; folded: boolean; toggle: () => void } {
   const [count, setCount] = useState(0)
   const [expanded, setExpanded] = useState(false)
   useEffect(() => {

@@ -266,8 +266,11 @@ function mergeHighlight(
 }
 
 /**
- * Extract prioritized, deduplicated high-signal highlights across one or more tool trees.
- * Plain read-only or unrecognized non-error calls produce an empty list.
+ * Summarize tool calls for collapsed Chat bars.
+ * @param blocks - tool call trees to scan, visiting each call ID at most once.
+ * @param options - locale for labels and optional working and home directories for display paths.
+ * @param extractors - additional tool-specific or wildcard extractors, in registration order.
+ * @returns up to 16 highlights in priority order, deduplicated by key, or an empty list if none apply.
  */
 export function extractToolHighlights(
   blocks: readonly ToolCallBlock[],
@@ -442,7 +445,10 @@ export function extractToolHighlights(
     .slice(0, MAX_HIGHLIGHTS_TOTAL)
 }
 
-/** Create one scoped Cordis registry for collapsed-bar tool highlights. */
+/**
+ * Create a scoped Cordis registry for collapsed-bar tool highlights.
+ * @returns a fresh registry with built-in highlights and no custom extractors.
+ */
 export function createChatToolHighlights(): ChatToolHighlights {
   const entries: ExtractorEntry[] = []
   const revision = createSnapshotStore(0)

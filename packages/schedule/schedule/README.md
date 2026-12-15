@@ -172,6 +172,8 @@ A v1 binary rejects a store after a v2 write. Invalid or ambiguous receipts reje
 
 ### Dispatch and lifecycle
 
+The message source records the task title at delivery in `scheduleTitle`, or in `scheduleTitles` keyed by task ID for a batch. These optional fields do not change the model-facing text.
+
 The internal `TimeSource` invokes one asynchronous callback with actual wall-clock milliseconds and awaits due evaluation inside the management FIFO. It owns one segmented timer and coalesces requests; runtime task policy computes its next deadline. `TimeSource` is not a public package export.
 
 All seven kinds use the normal evaluator. Shared [`Cron` and `RRule`](../../util/time/README.md) own pure parsing and bounded recurrence arithmetic; Schedule maps refusal reasons to its input errors and owns task policy, targets, and delivery floors. Existing Cron expression and zone stay authoritative. Reads and metadata edits preserve committed UTC occurrences and stored zone aliases.
@@ -270,8 +272,6 @@ Result tokens depend on the task fields, the page length of `schedule_list`, or 
 Tool results append to conversation history. Creating, listing, viewing, editing, or deleting tasks does not rewrite earlier model-visible messages.
 
 ### Due reminders in the target Session
-
-The message source records the task title at delivery in `scheduleTitle`, or in `scheduleTitles` keyed by task ID for a batch. These optional fields do not change the model-facing text.
 
 #### What the model sees
 

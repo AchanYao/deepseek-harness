@@ -177,7 +177,6 @@ export function createAssembledRemote(options: AssembledRemoteOptions = {}): Ass
       'commands/list': structuredClone(fixture.commands),
       'settings/openSettingsDocument': ok({ opened: true }),
       'terminal/list': ok([]),
-      'pluginInventory/list': ok({ entries: [] }),
       'skills/list': ok({ skills: [] }),
       'desktopFiles/canOpen': ok(true),
       'desktopFiles/open': ok({ opened: true }),

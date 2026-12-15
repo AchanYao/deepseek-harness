@@ -110,12 +110,21 @@ function safeJsonParse(raw: string): unknown {
   }
 }
 
-/** Whether a string looks like an opaque UUID or `session-<uuid>`. */
+/**
+ * Recognize opaque Session identifiers for display.
+ * @param value - candidate identifier, ignoring surrounding whitespace.
+ * @returns whether it matches a UUID with an optional `session-` prefix, case-insensitively.
+ */
 export function isUuidLike(value: string): boolean {
   return UUID_LIKE_RE.test(value.trim())
 }
 
-/** Shorten an unresolved UUID-like identifier into a compact readable token. */
+/**
+ * Shorten an unresolved Session identifier for display.
+ * @param sessionId - identifier to show when no Session name is available.
+ * @returns the trimmed identifier, or for UUID-like values, `#` and the first eight characters
+ * after removing a literal `session-` prefix.
+ */
 export function compactSessionIdentifier(sessionId: string): string {
   const trimmed = sessionId.trim()
   if (!isUuidLike(trimmed)) return trimmed
@@ -123,7 +132,11 @@ export function compactSessionIdentifier(sessionId: string): string {
   return `#${bare.slice(0, 8)}`
 }
 
-/** Flatten all text blocks in durable content the same way provider adapters do. */
+/**
+ * Flatten durable message text for notice parsing.
+ * @param content - message blocks in their original order.
+ * @returns text blocks joined without separators, or an empty string if there are none.
+ */
 export function joinContentText(content: ContextMessageNode['content']): string {
   let result = ''
   for (const block of content) {
@@ -397,7 +410,12 @@ function scheduleClock(item: ParsedScheduleItem, t: Translate): string | undefin
   return Number.isFinite(instant) ? formatMessageClock(instant, t) : undefined
 }
 
-/** Parse `[SCHEDULE REMINDER]` and `[SCHEDULE REMINDER BATCH]` wire text safely. */
+/**
+ * Parse a single schedule reminder or a batch for display.
+ * @param rawText - wire text starting with `[SCHEDULE REMINDER]` or `[SCHEDULE REMINDER BATCH]`.
+ * @returns reminders in source order, or null for unrecognized text, a missing prompt,
+ * or an empty or malformed batch.
+ */
 export function parseScheduleContent(rawText: string): readonly ParsedScheduleItem[] | null {
   const trimmed = rawText.trim()
   if (trimmed.startsWith('[SCHEDULE REMINDER BATCH]')) {
@@ -878,19 +896,14 @@ function actionCardNotice(source: Record<string, unknown> | null, rawText: strin
  * @param params - role, durable node, locale translator, and optional Session lookup context.
  * @returns normalized model ready for `EventNoticeView` or chain plugins.
  */
-export function buildEventNoticeModel({
-  role,
-  node,
-  t,
-  currentSessionId,
-  sessions,
-}: {
+export function buildEventNoticeModel(params: {
   readonly role: EventNoticeRole
   readonly node: ContextMessageNode
   readonly t: Translate
   readonly currentSessionId?: SessionId | undefined
   readonly sessions?: SessionListState | undefined
 }): EventNoticeModel {
+  const { role, node, t, currentSessionId, sessions } = params
   const source = asRecord(node.source)
   const kind = readString(source, 'kind')
   const rawText = joinContentText(node.content)

@@ -118,15 +118,16 @@ describe('translucent menu surfaces pair fill and filter', () => {
     expect(missing).toEqual([])
   })
 
-  it('keeps backdrop filtering on background layers when descendants use fixed positioning', () => {
+  it('filters menu backgrounds but keeps scrolling conversation surfaces free of backdrop filters', () => {
+    const menuFilter = 'var(--dsw-menu-backdrop-filter)'
     const surfaces = [
-      ['packages/client/ui-primitives/src/client/MenuSurface.module.css', '.surface', '.material'],
-      ['packages/client/ui-goal/src/client/GoalBar.module.css', '.bar', '.bar::before'],
-      ['packages/client/ui-conversation/src/client/queue/QueueDock.module.css', '.panel', '.panel::before'],
-      ['packages/extensions/ui-cordis/src/client/CordisPanel.module.css', '.panel', '.panel::before'],
+      ['packages/client/ui-primitives/src/client/MenuSurface.module.css', '.surface', '.material', 'var(--dsw-menu-surface-fill)', menuFilter],
+      ['packages/client/ui-goal/src/client/GoalBar.module.css', '.bar', '.bar::before', 'var(--dsw-alias-bg-layer-2)', undefined],
+      ['packages/client/ui-conversation/src/client/queue/QueueDock.module.css', '.panel', '.panel::before', 'var(--dsw-alias-bg-layer-2)', undefined],
+      ['packages/extensions/ui-cordis/src/client/CordisPanel.module.css', '.panel', '.panel::before', 'var(--dsw-specific-menu)', menuFilter],
     ] as const
     const files = packageStylesheets()
-    for (const [suffix, container, background] of surfaces) {
+    for (const [suffix, container, background, fill, filter] of surfaces) {
       const file = files.find(candidate => candidate.endsWith(suffix))
       expect(file, suffix).toBeDefined()
       const rules = parseRules(readFileSync(file!, 'utf8'))
@@ -134,9 +135,8 @@ describe('translucent menu surfaces pair fill and filter', () => {
         .filter(rule => rule.selectors.length === 1 && rule.selectors[0] === selector)
         .flatMap(rule => rule.declarations))
       expect(declarations(container).has('backdrop-filter'), container).toBe(false)
-      expect(declarations(background).get('background'), background).toBe(container === '.surface' ? 'var(--dsw-menu-surface-fill)' : 'var(--dsw-specific-menu)')
-      expect(declarations(background).get('backdrop-filter'), background)
-        .toBe('var(--dsw-menu-backdrop-filter)')
+      expect(declarations(background).get('background'), background).toBe(fill)
+      expect(declarations(background).get('backdrop-filter'), background).toBe(filter)
     }
   })
 })
