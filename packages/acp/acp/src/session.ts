@@ -26,7 +26,7 @@ import { AcpContentError, admitAcpPrompt } from './content.ts'
 import { turnEndToStopReason } from './codec.ts'
 import { mountAcpMcpServers } from './mcp.ts'
 import { AcpModelControl } from './model-control.ts'
-import { applyMode, currentMode, installModeGate, modeState } from './modes.ts'
+import { applyMode, currentMode, modeState } from './modes.ts'
 import { assistantUpdates, historyUpdates, toolCallUpdate, toolResultUpdate } from './updates.ts'
 
 /** Subagent completion and teardown without depending on the subagent package. */
@@ -91,10 +91,9 @@ function internalError(detail: string): RequestError {
 /**
  * Install switch notices and mount the requested MCP clients in the unpublished Agent scope.
  * @param agentCtx - unpublished Agent scope.
- * @param agent - the unpublished Agent being composed.
  * @param options - workspace and MCP servers requested for the session.
  */
-async function composeAgent(agentCtx: Context, agent: Agent, options: AcpSessionBuildOptions): Promise<void> {
+async function composeAgent(agentCtx: Context, options: AcpSessionBuildOptions): Promise<void> {
   installModelSelection(agentCtx)
   if (options.appendSystemPrompt !== undefined) {
     // Same section name on every create, resume, and load: identical text is not
@@ -106,7 +105,6 @@ async function composeAgent(agentCtx: Context, agent: Agent, options: AcpSession
       text: options.appendSystemPrompt,
     })
   }
-  installModeGate(agentCtx, agent.session)
   await mountAcpMcpServers(agentCtx, options.mcpServers, options.cwd)
 }
 
@@ -150,7 +148,7 @@ export class AcpSession {
       meta: { cwd },
       agentOptions: options.agentOptions,
       signal: options.signal,
-      setup: (agentCtx, agent) => composeAgent(agentCtx, agent, options),
+      setup: agentCtx => composeAgent(agentCtx, options),
     })
     return new AcpSession(ctx, handle, options.notify)
   }
@@ -168,7 +166,7 @@ export class AcpSession {
       resumeSessionId: options.sessionId,
       agentOptions: options.agentOptions,
       signal: options.signal,
-      setup: (agentCtx, agent) => composeAgent(agentCtx, agent, options),
+      setup: agentCtx => composeAgent(agentCtx, options),
     })
     return new AcpSession(ctx, handle, options.notify)
   }

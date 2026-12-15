@@ -1,14 +1,13 @@
 import { AcpSession } from '../src/session.ts'
-import { mountWorkingDirectoryFixture } from '../../../subagent/subagent/tests/working-directory-fixture.ts'
 import { createUserMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { setImmediate } from 'node:timers/promises'
-import SubagentRuntime, { NO_START_CAPABILITIES } from '@deepseek-ai/dsh-subagent'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
+import { installDelegationTool } from './delegation-fixture.ts'
 import {
   errorResponse,
   makeBridgeHarness,
@@ -35,30 +34,6 @@ function messageText(harness: BridgeHarness): string {
       ? [update.content.text]
       : []
   )).join('')
-}
-
-async function installDelegationTool(ctx: BridgeHarness['ctx']): Promise<() => boolean> {
-  await mountWorkingDirectoryFixture(ctx)
-  await ctx.plugin(SubagentRuntime)
-  ctx.subagents.registerProvider({
-    name: 'local-test', capabilities: NO_START_CAPABILITIES, inheritsParentContext: false,
-    prepareContinuable: () => Promise.resolve({}),
-  })
-  let delegated = false
-  ctx.tools.register(defineContentToolFixture({
-    name: 'delegate_again', description: 'Run a later child.', parameters: {},
-    execute: async (_args, exec) => {
-      if (exec.agent === undefined) throw new Error('delegation fixture requires an Agent')
-      const child = await ctx.subagents.startActivation({
-        provider: 'local-test', label: 'later child', delivery: 'caller', signal: exec.signal,
-        parent: exec.agent, prompt: [{ type: 'text', text: 'later child task' }],
-      })
-      const result = await child.result
-      delegated = result.stopReason === 'completed'
-      return [...result.output]
-    },
-  }))
-  return () => delegated
 }
 
 describe('ACP prompt lifecycle', () => {

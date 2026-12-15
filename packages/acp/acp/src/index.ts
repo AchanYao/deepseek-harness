@@ -54,10 +54,12 @@ import {
 } from '@agentclientprotocol/sdk'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
-// Side-effect type import: declaration-merges the approval waterfall answered below.
-import type {} from '@deepseek-ai/dsh-user-approval'
+// Declaration-merges the approval waterfall and policy log answered below.
+import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { supportsAcpImagePrompts } from './content.ts'
 import { AcpMcpConfigError } from './mcp.ts'
+import { currentMode, installModeGate } from './modes.ts'
 import { AcpModelConfigError } from './model-control.ts'
 import { AcpSession } from './session.ts'
 
@@ -104,6 +106,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
   // ACP handlers execute outside this plugin's injection scope, so capture the
   // injected service during apply rather than reading it lazily in a callback.
   const persistence = ctx.sessionPersistence
+  const agents = ctx.agents
   const logger = ctx.logger
   const sessionListPageSize = resolveSessionListPageSize(config.sessionListPageSize)
   const sessions = new Map<SessionId, AcpSession>()
@@ -115,6 +118,23 @@ export function apply(ctx: Context, config: AcpConfig): void {
   const ownedRecord = (agent: Parameters<AcpSession['owns']>[0]): AcpSession | undefined => {
     const record = sessions.get(agent.session.id)
     return record?.owns(agent) === true ? record : undefined
+  }
+
+  /**
+   * Return the record whose session an Agent acts for: its own, or the
+   * delegated ancestor it descends from. A delegated child runs in its own
+   * scope and its own session, so the durable `parentSession` lineage — not
+   * tool scope — is what ties it to the session whose mode governs it.
+   * @param agent - the agent whose authority is resolved.
+   * @returns the owning record, or undefined for an agent outside this bridge.
+   */
+  const authorityOf = (agent: Agent | undefined): AcpSession | undefined => {
+    /* v8 ignore next 2 -- a scoped tool call and every approval question name their Agent; only direct registry dispatch omits it */
+    if (agent === undefined) return undefined
+    const record = sessions.get(agent.session.id)
+    if (record !== undefined) return record.owns(agent) ? record : undefined
+    const parent = agent.session.header.parentSession
+    return parent === undefined ? undefined : authorityOf(agents.get(parent))
   }
 
   const assertOpen = (): void => {
@@ -159,17 +179,38 @@ export function apply(ctx: Context, config: AcpConfig): void {
     for (const record of sessions.values()) record.topologyChanged()
   })
 
+  // Session modes decide every call made on a session's authority, including
+  // calls of Agents delegated below it: those run in their own scope, which an
+  // Agent-scoped listener never observes.
+  installModeGate(ctx, (agent) => {
+    const record = authorityOf(agent)
+    return record === undefined ? undefined : currentMode(ctx, record.agent.session)
+  })
+
+  // A delegated child answers approvals through this bridge instead of the
+  // delegation pin. The pin (`never`) keeps an unattended child away from a
+  // human answerer; an ACP client is a programmatic answerer for this session,
+  // so the child's own `never` would silently reject every mode question.
+  ctx.on('agent/created', ({ agent }) => {
+    if (ctx.get('approval') === undefined || agent.session.header.origin !== 'subagent') return
+    if (authorityOf(agent) === undefined) return
+    setApprovalPolicy(agent.session, 'ask')
+  })
+
   // Permission requests are a machine policy channel for ACP clients such as
-  // dsh-subagent-acp. The bridge offers one-shot choices only and never infers a
-  // durable grant from an unknown client response.
+  // dsh-subagent-acp. A delegated child's question reaches the client that
+  // drives its root session. The bridge offers one-shot choices only and never
+  // infers a durable grant from an unknown client response.
   ctx.on('approval/request', (request, next) => {
-    const record = ownedRecord(request.agent)
+    const record = authorityOf(request.agent)
     if (record === undefined || request.callId === undefined) return next()
     const callId = request.callId
     return record.drainUpdates().then(() => {
       const params: RequestPermissionRequest = {
         sessionId: record.agent.session.id,
-        toolCall: { toolCallId: callId },
+        // The title names the asking tool: a delegated child's call was never
+        // streamed to this client, so the request alone identifies it.
+        toolCall: { toolCallId: callId, title: request.toolName },
         options: [
           { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
           { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },

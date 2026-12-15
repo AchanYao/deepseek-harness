@@ -1,12 +1,13 @@
 /**
  * Standard ACP session modes over the deployment's permission presets, plus
- * the per-agent approval gate those modes add above the sandbox policy.
+ * the bridge's approval gate those modes add above the sandbox policy.
  *
  * @module @deepseek-ai/dsh-acp/modes
  */
 
 import type { SessionMode, SessionModeId, SessionModeState } from '@agentclientprotocol/sdk'
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent/types'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { PreToolDecision } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-permission-presets'
@@ -57,7 +58,11 @@ const MODE_BY_PRESET: Readonly<Record<string, SessionModeId>> = {
   ask: 'ask',
 }
 
-/** Mode reported for a session whose preset names no mode, such as `read-only` or a user choice. */
+/**
+ * Mode reported for a session whose preset names no mode, such as `read-only`
+ * or a user choice: the advertised set has no term for a stricter composition,
+ * and every advertised mode is reachable through `session/set_mode`.
+ */
 const FALLBACK_MODE: SessionModeId = 'write'
 
 /**
@@ -119,18 +124,28 @@ export function applyMode(ctx: Context, session: Session, modeId: string): Sessi
 }
 
 /**
- * Raise the calls the session's mode requires to ask, in that session's own
- * Agent scope. A sandbox escalation, a guard, or another listener keeps its
- * decision: only an already-allowed call can become a question, so a denial is
- * never weakened.
- * @param agentCtx - unpublished Agent scope owning this session's calls.
- * @param session - the session whose mode decides.
+ * Resolve the mode that decides one Agent's tool calls.
+ *
+ * A bridge answers for its own Agent and every Agent delegated below that
+ * session, because a delegated child acts on the session's authority, and
+ * `undefined` for Agents no session owns.
  */
-export function installModeGate(agentCtx: Context, session: Session): void {
-  agentCtx.on('tools/pre-execute', async (exec, next): Promise<PreToolDecision> => {
+export type ModeLookup = (agent: Agent | undefined) => SessionModeId | undefined
+
+/**
+ * Raise the calls a session's mode requires to ask. The listener sits on the
+ * unscoped bridge context, so scope-filtered dispatch delivers every Agent's
+ * calls, including delegated children that no Agent-scoped listener sees.
+ * A sandbox escalation, a guard, or another listener keeps its decision: only
+ * an already-allowed call can become a question, so a denial is never weakened.
+ * @param ctx - bridge context whose registrations receive every Agent's calls.
+ * @param modeOf - resolves the deciding mode for one Agent.
+ */
+export function installModeGate(ctx: Context, modeOf: ModeLookup): void {
+  ctx.on('tools/pre-execute', async (exec, next): Promise<PreToolDecision> => {
     const decision = await next()
     if (decision.kind !== 'allow') return decision
-    const mode = currentMode(agentCtx, session)
+    const mode = modeOf(exec.agent)
     if (mode === undefined || mode === 'full') return decision
     if (mode === 'ask' || READ_ONLY_TOOLS[exec.name] !== true) {
       return { kind: 'ask', reason: `session mode "${mode}" asks before tool "${exec.name}"` }

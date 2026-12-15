@@ -192,4 +192,16 @@ describe('ACP session modes', () => {
     await expect(harness.client.setSessionMode({ sessionId: created.sessionId, modeId: 'full' }))
       .rejects.toThrow(/session modes are unavailable/)
   })
+
+  it('reports write for a composed preset outside the advertised modes', async () => {
+    harness = await makeBridgeHarness({ permissions: true })
+    const sessionId = await openSession()
+    const agent = harness.ctx.agents.get(brandString<SessionId>(sessionId))!
+    harness.ctx.permissionPresets.set(agent.session, 'read-only')
+    await harness.client.closeSession({ sessionId })
+
+    const resumed = await harness.client.resumeSession({ sessionId, cwd: process.cwd(), mcpServers: [] })
+
+    expect(resumed.modes?.currentModeId).toBe('write')
+  })
 })
