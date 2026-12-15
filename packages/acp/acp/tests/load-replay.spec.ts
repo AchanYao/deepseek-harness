@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
-import type { StreamChunk } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
@@ -128,6 +128,29 @@ describe('ACP session/load', () => {
     await expect(harness.client.loadSession({ sessionId, cwd: process.cwd(), mcpServers: [] }))
       .resolves.toHaveProperty('configOptions')
     expect(harness.updates).toEqual([])
+  })
+
+  it('replays only representable human prompts, not a user message another producer logged', async () => {
+    harness = await makeBridgeHarness({ script: [textResponse('acknowledged'), textResponse('acknowledged')] })
+    await harness.client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
+    const { sessionId } = await harness.client.newSession({ cwd: process.cwd(), mcpServers: [] })
+    const agent = harness.ctx.agents.get(brandString<SessionId>(sessionId))!
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'instructions for the model' }],
+      source: { kind: 'system-prompt' },
+    }))
+    await agent.whenIdle()
+    agent.followup(createUserMessage({
+      content: [{ type: 'reasoning', text: 'a block ACP cannot carry' }],
+      source: { kind: 'user' },
+    }))
+    await agent.whenIdle()
+    await harness.client.closeSession({ sessionId })
+    harness.updates.length = 0
+
+    await harness.client.loadSession({ sessionId, cwd: process.cwd(), mcpServers: [] })
+
+    expect(harness.updates.filter(update => update.sessionUpdate === 'user_message_chunk')).toEqual([])
   })
 
   it('lists and loads a persisted session after an equivalent process restart', async () => {

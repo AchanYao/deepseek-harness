@@ -129,7 +129,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
    * @returns the owning record, or undefined for an agent outside this bridge.
    */
   const authorityOf = (agent: Agent | undefined): AcpSession | undefined => {
-    /* v8 ignore next 2 -- a scoped tool call and every approval question name their Agent; only direct registry dispatch omits it */
+    /* v8 ignore next -- a scoped tool call and every approval question name their Agent; only direct registry dispatch omits it */
     if (agent === undefined) return undefined
     const record = sessions.get(agent.session.id)
     if (record !== undefined) return record.owns(agent) ? record : undefined

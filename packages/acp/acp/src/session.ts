@@ -554,6 +554,7 @@ export class AcpSession {
    */
   private usage(): Usage | undefined {
     const totals = this.ctx.get('sessionProjections')?.snapshot(this.agent.session).values.tokenUsage
+    /* v8 ignore next -- a deployment that mounts no session-projection service reports no usage */
     if (totals === undefined) return undefined
     const totalTokens = totals.uncachedInputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheWriteTokens
     // An all-zero fold means no attempt reported usage; reporting it would claim a cost that never happened.
