@@ -34,27 +34,105 @@ export interface SessionAssistantSettlementEntry {
 /** Client-only Assistant frame admitted outside durable cursor algebra. */
 export type SessionTransientEventEntry = Extract<SessionEventLikeEntry, { readonly type: 'transient' }>
 
-interface EventWindowLeaf {
-  readonly kind: 'leaf'
-  readonly entries: readonly SessionEventLikeEntry[]
+interface EventWindowSummary {
   readonly length: number
+  readonly hasTransient: boolean
+  readonly maxSeq: number
 }
 
-interface EventWindowConcat {
+interface EventWindowLeaf extends EventWindowSummary {
+  readonly kind: 'leaf'
+  readonly entries: readonly SessionEventLikeEntry[]
+}
+
+interface EventWindowConcat extends EventWindowSummary {
   readonly kind: 'concat'
   readonly left: EventWindowNode
   readonly right: EventWindowNode
-  readonly length: number
 }
 
 type EventWindowNode = EventWindowLeaf | EventWindowConcat
 
 function leaf(entries: readonly SessionEventLikeEntry[]): EventWindowLeaf {
-  return { kind: 'leaf', entries, length: entries.length }
+  let maxSeq = -Infinity
+  let hasTransient = false
+  for (const entry of entries) {
+    maxSeq = Math.max(maxSeq, entry.event.seq)
+    hasTransient ||= entry.type === 'transient'
+  }
+  return { kind: 'leaf', entries, length: entries.length, hasTransient, maxSeq }
 }
 
-function concat(left: EventWindowNode, right: EventWindowNode): EventWindowConcat {
-  return { kind: 'concat', left, right, length: left.length + right.length }
+function page(entries: readonly SessionEventLikeEntry[]): EventWindowNode {
+  const all = leaf(entries)
+  if (!all.hasTransient) return all
+  const start = entries.findIndex(entry => entry.type === 'transient')
+  if (start === 0) return all
+  return concat(leaf(entries.slice(0, start)), leaf(entries.slice(start)))
+}
+
+function concat(left: EventWindowNode, right: EventWindowNode): EventWindowNode {
+  if (left.length === 0) return right
+  if (right.length === 0) return left
+  return {
+    kind: 'concat', left, right,
+    length: left.length + right.length,
+    hasTransient: left.hasTransient || right.hasTransient,
+    maxSeq: Math.max(left.maxSeq, right.maxSeq),
+  }
+}
+
+// Coalesce small durable tails at settlement, never on the live append path.
+function appendBlock(prefix: EventWindowNode, block: EventWindowNode): EventWindowNode {
+  while (prefix.kind === 'concat' && prefix.right.length <= block.length) {
+    const previous = prefix.right
+    if (previous.length + block.length <= 64 && !block.hasTransient && !previous.hasTransient) {
+      block = leaf([...materialize(previous), ...materialize(block)])
+    } else {
+      block = concat(previous, block)
+    }
+    prefix = prefix.left
+  }
+  return concat(prefix, block)
+}
+
+function settle(
+  node: EventWindowNode,
+  attemptId: LlmAttemptId,
+  entry?: SessionAssistantSettlementEntry,
+): EventWindowNode {
+  const pending = [node]
+  let result: EventWindowNode = leaf([])
+  while (pending.length > 0) {
+    const current = pending.pop() as EventWindowNode
+    if (!current.hasTransient && (entry === undefined || current.maxSeq <= entry.event.seq)) {
+      result = appendBlock(result, current)
+      continue
+    }
+    if (current.kind === 'concat') {
+      pending.push(current.right, current.left)
+      continue
+    }
+    let block = current
+    if (current.hasTransient) {
+      const retained = current.entries.filter(candidate => (
+        candidate.type !== 'transient' || candidate.event.data.attemptId !== attemptId
+      ))
+      if (retained.length === 0) continue
+      block = leaf(retained)
+    }
+    if (entry !== undefined && block.maxSeq > entry.event.seq) {
+      const seq = entry.event.seq
+      const index = block.entries.findIndex(candidate => candidate.event.seq > seq)
+      const entries = block.entries.slice()
+      entries.splice(index, 0, entry)
+      // Inserting before a larger seq preserves the block's maximum.
+      block = { ...block, entries, length: entries.length }
+      entry = undefined
+    }
+    result = appendBlock(result, block)
+  }
+  return entry === undefined ? result : appendBlock(result, leaf([entry]))
 }
 
 function materialize(node: EventWindowNode): readonly SessionEventLikeEntry[] {
@@ -146,7 +224,7 @@ export class MutableSessionEventSource implements SessionEventSource {
    * @param hasMore - whether older history remains.
    */
   replace(entries: readonly SessionEventLikeEntry[], hasMore: boolean): void {
-    this.window = leaf(entries)
+    this.window = page(entries)
     this.publish(hasMore, { kind: 'replace', entries })
   }
 
@@ -156,7 +234,7 @@ export class MutableSessionEventSource implements SessionEventSource {
    * @param hasMore - whether still older history remains.
    */
   prepend(entries: readonly SessionEventLikeEntry[], hasMore: boolean): void {
-    this.window = concat(leaf(entries), this.window)
+    this.window = concat(page(entries), this.window)
     this.publish(hasMore, { kind: 'prepend', entries })
   }
 
@@ -179,15 +257,7 @@ export class MutableSessionEventSource implements SessionEventSource {
    * @param entry - durable settlement committed for that attempt.
    */
   settleAssistant(attemptId: LlmAttemptId, entry?: SessionAssistantSettlementEntry): void {
-    const entries = materialize(this.window).filter(candidate => (
-      candidate.type !== 'transient' || candidate.event.data.attemptId !== attemptId
-    ))
-    if (entry !== undefined) {
-      const index = entries.findIndex(candidate => candidate.event.seq > entry.event.seq)
-      if (index < 0) entries.push(entry)
-      else entries.splice(index, 0, entry)
-    }
-    this.window = leaf(entries)
+    this.window = settle(this.window, attemptId, entry)
     this.publish(this.snapshot.hasMore, {
       kind: 'settle-assistant',
       attemptId,

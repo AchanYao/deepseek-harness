@@ -139,9 +139,7 @@ export class UiSessionStatus extends Service implements HostObservable<SessionSt
     // Subagent catalog rows and retained subagent fallback rows do not establish Host running state.
     for (const id of list.ids) {
       const row = list.byId[id] as SessionSummary
-      const previous = this.running.get(id)
-      if (previous === undefined) this.running.set(id, row.running)
-      else if (previous !== row.running) this.observeRunning(id, row.running)
+      if (this.running.get(id) !== row.running) this.running.set(id, row.running)
     }
     if (list.phase === 'ready') {
       for (const id of this.running.keys()) {
