@@ -24,6 +24,8 @@ import {
   type InitializeResponse,
   type ListSessionsRequest,
   type ListSessionsResponse,
+  type LoadSessionRequest,
+  type LoadSessionResponse,
   type NewSessionRequest,
   type NewSessionResponse,
   type PromptRequest,
@@ -34,6 +36,8 @@ import {
   type ResumeSessionResponse,
   type SetSessionConfigOptionRequest,
   type SetSessionConfigOptionResponse,
+  type SetSessionModeRequest,
+  type SetSessionModeResponse,
   type SessionNotification,
 } from '@agentclientprotocol/sdk'
 import { parseEntryYaml, stringifyEntryYaml, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
@@ -81,10 +85,12 @@ export interface AcpTestClient {
   readonly closed: Promise<void>
   initialize: (params: InitializeRequest) => Promise<InitializeResponse>
   newSession: (params: NewSessionRequest) => Promise<NewSessionResponse>
+  loadSession: (params: LoadSessionRequest) => Promise<LoadSessionResponse>
   listSessions: (params: ListSessionsRequest) => Promise<ListSessionsResponse>
   resumeSession: (params: ResumeSessionRequest) => Promise<ResumeSessionResponse>
   closeSession: (params: CloseSessionRequest) => Promise<CloseSessionResponse>
   setSessionConfigOption: (params: SetSessionConfigOptionRequest) => Promise<SetSessionConfigOptionResponse>
+  setSessionMode: (params: SetSessionModeRequest) => Promise<SetSessionModeResponse>
   prompt: (params: PromptRequest) => Promise<PromptResponse>
   cancel: (params: CancelNotification) => Promise<void>
 }
@@ -227,6 +233,8 @@ export function launchAcpTestAgent(options: AcpTestLaunchOptions): LaunchedAcpTe
     closed: connection.closed,
     initialize: params => context.request(methods.agent.initialize, params),
     newSession: params => context.request(methods.agent.session.new, params),
+    /* v8 ignore next -- exercised by the real-process ACP session-mode e2e. */
+    loadSession: params => context.request(methods.agent.session.load, params),
     /* v8 ignore next -- exercised by the real-process ACP control-surface conformance e2e. */
     listSessions: params => context.request(methods.agent.session.list, params),
     /* v8 ignore next -- exercised by the real-process ACP control-surface conformance e2e. */
@@ -235,6 +243,8 @@ export function launchAcpTestAgent(options: AcpTestLaunchOptions): LaunchedAcpTe
     closeSession: params => context.request(methods.agent.session.close, params),
     /* v8 ignore next -- exercised by the real-process ACP control-surface conformance e2e. */
     setSessionConfigOption: params => context.request(methods.agent.session.setConfigOption, params),
+    /* v8 ignore next -- exercised by the real-process ACP session-mode e2e. */
+    setSessionMode: params => context.request(methods.agent.session.setMode, params),
     prompt: params => context.request(methods.agent.session.prompt, params),
     cancel: params => context.notify(methods.agent.session.cancel, params),
   }

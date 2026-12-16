@@ -1,14 +1,13 @@
 import { AcpSession } from '../src/session.ts'
-import { mountWorkingDirectoryFixture } from '../../../subagent/subagent/tests/working-directory-fixture.ts'
 import { createUserMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { setImmediate } from 'node:timers/promises'
-import SubagentRuntime, { NO_START_CAPABILITIES } from '@deepseek-ai/dsh-subagent'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
+import { installDelegationTool } from './delegation-fixture.ts'
 import {
   errorResponse,
   makeBridgeHarness,
@@ -35,30 +34,6 @@ function messageText(harness: BridgeHarness): string {
       ? [update.content.text]
       : []
   )).join('')
-}
-
-async function installDelegationTool(ctx: BridgeHarness['ctx']): Promise<() => boolean> {
-  await mountWorkingDirectoryFixture(ctx)
-  await ctx.plugin(SubagentRuntime)
-  ctx.subagents.registerProvider({
-    name: 'local-test', capabilities: NO_START_CAPABILITIES, inheritsParentContext: false,
-    continuable: true,
-  })
-  let delegated = false
-  ctx.tools.register(defineContentToolFixture({
-    name: 'delegate_again', description: 'Run a later child.', parameters: {},
-    execute: async (_args, exec) => {
-      if (exec.agent === undefined) throw new Error('delegation fixture requires an Agent')
-      const child = await ctx.subagents.startActivation({
-        provider: 'local-test', label: 'later child', delivery: 'caller', signal: exec.signal,
-        parent: exec.agent, prompt: [{ type: 'text', text: 'later child task' }],
-      })
-      const result = await child.result
-      delegated = result.stopReason === 'completed'
-      return [...result.output]
-    },
-  }))
-  return () => delegated
 }
 
 describe('ACP prompt lifecycle', () => {
@@ -197,7 +172,7 @@ describe('ACP prompt lifecycle', () => {
 
     stopFailing()
     await expect(harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'second' }] }))
-      .resolves.toEqual({ stopReason: 'end_turn' })
+      .resolves.toMatchObject({ stopReason: 'end_turn' })
     expect(messageText(harness)).toBe('first ransecond ran')
     expect(agent.session.snapshotEvents().flatMap(event =>
       event.type === 'user/message' ? [event.data.content] : [],
@@ -230,7 +205,7 @@ describe('ACP prompt lifecycle', () => {
 
     stopFailing()
     await expect(harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'next prompt' }] }))
-      .resolves.toEqual({ stopReason: 'end_turn' })
+      .resolves.toMatchObject({ stopReason: 'end_turn' })
     expect(agent.session.snapshotEvents().flatMap(event =>
       event.type === 'user/message' ? [event.data.content] : [],
     )).toEqual([
@@ -289,7 +264,7 @@ describe('ACP prompt lifecycle', () => {
     }, { prepend: true })
     const sessionId = await newSession(harness)
     await expect(harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'go' }] }))
-      .resolves.toEqual({ stopReason: 'end_turn' })
+      .resolves.toMatchObject({ stopReason: 'end_turn' })
   })
 
   it('correlates the owning prompt when a synchronous injection joins its first step', async () => {
@@ -348,7 +323,7 @@ describe('ACP prompt lifecycle', () => {
     const sessionId = await newSession(harness)
 
     await expect(harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'original' }] }))
-      .resolves.toEqual({ stopReason: 'end_turn' })
+      .resolves.toMatchObject({ stopReason: 'end_turn' })
   })
 
   it('frees the prompt slot when the agent rejects the send synchronously', async () => {
@@ -493,7 +468,7 @@ describe('ACP prompt lifecycle', () => {
     await agent.whenIdle()
     releaseValidation.resolve(undefined)
 
-    await expect(prompt).resolves.toEqual({ stopReason: 'end_turn' })
+    await expect(prompt).resolves.toMatchObject({ stopReason: 'end_turn' })
     // The mirrored transcript carries the returned work's answer, then the prompt's own.
     expect(messageText(harness)).toBe('unrelated answeranswer')
   })
@@ -600,7 +575,7 @@ describe('ACP prompt lifecycle', () => {
     const sessionId = await newSession(harness)
     await harness.client.cancel({ sessionId })
     await expect(harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'go' }] }))
-      .resolves.toEqual({ stopReason: 'end_turn' })
+      .resolves.toMatchObject({ stopReason: 'end_turn' })
     await vi.waitFor(() => { expect(messageText(harness!)).toBe('answer') })
   })
 
@@ -613,7 +588,7 @@ describe('ACP prompt lifecycle', () => {
     await expect(first).resolves.toEqual({ stopReason: 'cancelled' })
 
     await expect(harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'two' }] }))
-      .resolves.toEqual({ stopReason: 'end_turn' })
+      .resolves.toMatchObject({ stopReason: 'end_turn' })
     // 'partial' is the cancelled turn's finalized prefix update; 'next' proves
     // the second prompt settled independently of the aborted turn's late end.
     await vi.waitFor(() => { expect(messageText(harness!)).toBe('partialnext') })
@@ -656,7 +631,7 @@ describe('ACP prompt lifecycle', () => {
     parent.followup(createUserMessage({ content: [{ type: 'text', text: 'child result' }], source: { kind: 'test' } }))
     children.resolve(true)
     if (outcome === 'completed') {
-      await expect(prompt).resolves.toEqual({ stopReason: 'end_turn' })
+      await expect(prompt).resolves.toMatchObject({ stopReason: 'end_turn' })
       expect(messageText(harness)).toBe('waitingsummary')
     } else {
       await expect(prompt).rejects.toThrow('summary failed')
@@ -677,11 +652,11 @@ describe('ACP prompt lifecycle', () => {
     const first = harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'delegate' }] })
     await waiting.promise
     await harness.client.cancel({ sessionId })
-    await expect(first).resolves.toEqual({ stopReason: 'cancelled' })
+    await expect(first).resolves.toMatchObject({ stopReason: 'cancelled' })
     expect(drainDescendants).not.toHaveBeenCalled()
     children.resolve(true)
     await expect(harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'again' }] }))
-      .resolves.toEqual({ stopReason: 'end_turn' })
+      .resolves.toMatchObject({ stopReason: 'end_turn' })
     expect(messageText(harness)).toBe('waitingnext')
   })
 
@@ -730,12 +705,12 @@ describe('ACP prompt lifecycle', () => {
       await harness.client.cancel({ sessionId })
       await lateStarted.promise
       await setImmediate()
-      expect(result).toEqual({ stopReason: 'cancelled' })
+      expect(result).toMatchObject({ stopReason: 'cancelled' })
       expect(parent.status).toBe('running')
       releaseLate.resolve(undefined)
       await parent.whenIdle()
       await expect(harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'delegate again' }] }))
-        .resolves.toEqual({ stopReason: 'end_turn' })
+        .resolves.toMatchObject({ stopReason: 'end_turn' })
       expect(delegated()).toBe(true)
       expect(messageText(harness)).toContain('later parent answer')
     } finally {
@@ -818,7 +793,7 @@ describe('ACP prompt lifecycle', () => {
       expect(result).toBeUndefined()
       expect(messageText(harness)).toBe('')
       releaseImage.resolve(undefined)
-      await vi.waitFor(() => { expect(result).toEqual({ stopReason: 'cancelled' }) })
+      await vi.waitFor(() => { expect(result).toMatchObject({ stopReason: 'cancelled' }) })
       expect(parent.status).toBe('running')
       expect(harness.updates.filter(update => update.sessionUpdate === 'agent_message_chunk')).toEqual([
         expect.objectContaining({ content: { type: 'image', data: 'Bg==', mimeType: 'image/png' } }),
@@ -827,7 +802,7 @@ describe('ACP prompt lifecycle', () => {
       releaseLate.resolve(undefined)
       await parent.whenIdle()
       await expect(harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'delegate again' }] }))
-        .resolves.toEqual({ stopReason: 'end_turn' })
+        .resolves.toMatchObject({ stopReason: 'end_turn' })
       expect(delegated()).toBe(true)
       expect(messageText(harness)).toContain('later parent answer')
     } finally {
@@ -888,12 +863,12 @@ describe('ACP prompt lifecycle', () => {
       releaseCleanup.resolve(undefined)
       await lateStarted.promise
       await maintenance
-      await vi.waitFor(() => { expect(result).toEqual({ stopReason: 'cancelled' }) })
+      await vi.waitFor(() => { expect(result).toMatchObject({ stopReason: 'cancelled' }) })
       expect(parent.status).toBe('running')
       releaseLate.resolve(undefined)
       await parent.whenIdle()
       await expect(harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'delegate again' }] }))
-        .resolves.toEqual({ stopReason: 'end_turn' })
+        .resolves.toMatchObject({ stopReason: 'end_turn' })
       expect(delegated()).toBe(true)
       expect(messageText(harness)).toContain('later parent answer')
     } finally {
@@ -935,7 +910,7 @@ describe('ACP prompt lifecycle', () => {
     expect(settled).toBe(false)
     delivery.resolve(undefined)
     if (fail) await expect(prompt).rejects.toThrow('assistant output delivery failed')
-    else await expect(prompt).resolves.toEqual({ stopReason: 'end_turn' })
+    else await expect(prompt).resolves.toMatchObject({ stopReason: 'end_turn' })
     await observed
   })
 
@@ -987,10 +962,10 @@ describe('ACP prompt lifecycle', () => {
       expect(result).toBeUndefined()
       expect(parent.status).toBe('running')
       releaseLate.resolve(undefined)
-      await expect(first).resolves.toEqual({ stopReason: 'end_turn' })
+      await expect(first).resolves.toMatchObject({ stopReason: 'end_turn' })
       expect(messageText(harness)).toContain('late autonomous answer')
       await expect(harness.client.prompt({ sessionId, prompt: [{ type: 'text', text: 'delegate again' }] }))
-        .resolves.toEqual({ stopReason: 'end_turn' })
+        .resolves.toMatchObject({ stopReason: 'end_turn' })
       expect(delegated()).toBe(true)
     } finally {
       releaseImage.resolve(undefined)

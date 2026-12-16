@@ -10,11 +10,15 @@ import {
   methods,
   ndJsonStream,
   type Agent as AcpAgent,
+  type LoadSessionRequest,
+  type LoadSessionResponse,
   type PromptRequest,
   type PromptResponse,
   type RequestPermissionRequest,
   type RequestPermissionResponse,
   type SendRequestOptions,
+  type SetSessionModeRequest,
+  type SetSessionModeResponse,
   type SessionNotification,
   type Stream,
 } from '@agentclientprotocol/sdk'
@@ -26,7 +30,9 @@ import { type GenerateOptions, LlmAdapter, type ReasoningEffortId, type LlmResol
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import PermissionPresetService from '@deepseek-ai/dsh-permission-presets'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import * as AcpPlugin from '../src/index.ts'
 import type { AcpConfig } from '../src/index.ts'
 
@@ -188,10 +194,12 @@ interface BridgeClient {
   initialize: NonNullable<AcpAgent['initialize']>
   authenticate: NonNullable<AcpAgent['authenticate']>
   newSession: NonNullable<AcpAgent['newSession']>
+  loadSession: (params: LoadSessionRequest, options?: SendRequestOptions) => Promise<LoadSessionResponse>
   listSessions: NonNullable<AcpAgent['listSessions']>
   resumeSession: NonNullable<AcpAgent['resumeSession']>
   closeSession: NonNullable<AcpAgent['closeSession']>
   setSessionConfigOption: NonNullable<AcpAgent['setSessionConfigOption']>
+  setSessionMode: (params: SetSessionModeRequest, options?: SendRequestOptions) => Promise<SetSessionModeResponse>
   prompt: (params: PromptRequest, options?: SendRequestOptions) => Promise<PromptResponse>
   cancel: NonNullable<AcpAgent['cancel']>
 }
@@ -226,6 +234,8 @@ export async function makeBridgeHarness(options: {
   persona?: string
   imageCapable?: boolean
   attachments?: boolean
+  /** Mount the shipped permission presets and approval seam so session modes decide. */
+  permissions?: boolean
   persistenceRoot?: string
 } = {}): Promise<BridgeHarness> {
   const adapter = new MockAdapter(options.script ?? [], options.imageCapable === true)
@@ -237,6 +247,24 @@ export async function makeBridgeHarness(options: {
   await ctx.plugin(TokenMeter)
   if (options.attachments !== false) await ctx.plugin(MemoryAttachmentStore)
   const loopFiber = await ctx.plugin(AgentLoop, {})
+  if (options.permissions === true) {
+    await ctx.plugin(ApprovalService, { policy: 'ask' })
+    // Policy enforcement only reads the executor's mode; the fixtures never run a command.
+    ctx.provide('shell', {
+      sandboxMode: 'workspace-write',
+      resolve() { throw new Error('ACP mode fixtures do not resolve shell commands') },
+      run() { throw new Error('ACP mode fixtures do not run shell commands') },
+      start() { throw new Error('ACP mode fixtures do not start shell commands') },
+    })
+    await ctx.plugin(PermissionPresetService, {
+      presets: {
+        'read-only': { sandbox: 'read-only', approval: 'ask' },
+        'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
+        'danger-full-access': { sandbox: 'danger-full-access', approval: 'never' },
+        ask: { sandbox: 'danger-full-access', approval: 'ask' },
+      },
+    })
+  }
   const primaryAdapter = ctx.llm.registerAdapter(['mock'], adapter)
 
   const agentToClient = new TransformStream<Uint8Array, Uint8Array>()
@@ -300,10 +328,12 @@ export async function makeBridgeHarness(options: {
     initialize: params => client.request(methods.agent.initialize, params),
     authenticate: params => client.request(methods.agent.authenticate, params),
     newSession: params => client.request(methods.agent.session.new, params),
+    loadSession: (params, options) => client.request(methods.agent.session.load, params, options),
     listSessions: params => client.request(methods.agent.session.list, params),
     resumeSession: params => client.request(methods.agent.session.resume, params),
     closeSession: params => client.request(methods.agent.session.close, params),
     setSessionConfigOption: params => client.request(methods.agent.session.setConfigOption, params),
+    setSessionMode: (params, options) => client.request(methods.agent.session.setMode, params, options),
     prompt: (params, options) => client.request(methods.agent.session.prompt, params, options),
     cancel: params => client.notify(methods.agent.session.cancel, params),
   }

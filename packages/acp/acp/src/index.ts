@@ -33,6 +33,9 @@ import {
   type InitializeResponse,
   type ListSessionsRequest,
   type ListSessionsResponse,
+  type LoadSessionRequest,
+  type LoadSessionResponse,
+  type McpServer,
   type NewSessionRequest,
   type NewSessionResponse,
   type PromptRequest,
@@ -40,6 +43,10 @@ import {
   type RequestPermissionRequest,
   type ResumeSessionRequest,
   type ResumeSessionResponse,
+  type SessionConfigOption,
+  type SessionModeState,
+  type SetSessionModeRequest,
+  type SetSessionModeResponse,
   type SetSessionConfigOptionRequest,
   type SetSessionConfigOptionResponse,
   type SessionNotification,
@@ -47,10 +54,12 @@ import {
 } from '@agentclientprotocol/sdk'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
-// Side-effect type import: declaration-merges the approval waterfall answered below.
-import type {} from '@deepseek-ai/dsh-user-approval'
+// Declaration-merges the approval waterfall and policy log answered below.
+import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { supportsAcpImagePrompts } from './content.ts'
 import { AcpMcpConfigError } from './mcp.ts'
+import { currentMode, installModeGate } from './modes.ts'
 import { AcpModelConfigError } from './model-control.ts'
 import { AcpSession } from './session.ts'
 
@@ -97,6 +106,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
   // ACP handlers execute outside this plugin's injection scope, so capture the
   // injected service during apply rather than reading it lazily in a callback.
   const persistence = ctx.sessionPersistence
+  const agents = ctx.agents
   const logger = ctx.logger
   const sessionListPageSize = resolveSessionListPageSize(config.sessionListPageSize)
   const sessions = new Map<SessionId, AcpSession>()
@@ -108,6 +118,23 @@ export function apply(ctx: Context, config: AcpConfig): void {
   const ownedRecord = (agent: Parameters<AcpSession['owns']>[0]): AcpSession | undefined => {
     const record = sessions.get(agent.session.id)
     return record?.owns(agent) === true ? record : undefined
+  }
+
+  /**
+   * Return the record whose session an Agent acts for: its own, or the
+   * delegated ancestor it descends from. A delegated child runs in its own
+   * scope and its own session, so the durable `parentSession` lineage — not
+   * tool scope — is what ties it to the session whose mode governs it.
+   * @param agent - the agent whose authority is resolved.
+   * @returns the owning record, or undefined for an agent outside this bridge.
+   */
+  const authorityOf = (agent: Agent | undefined): AcpSession | undefined => {
+    /* v8 ignore next -- a scoped tool call and every approval question name their Agent; only direct registry dispatch omits it */
+    if (agent === undefined) return undefined
+    const record = sessions.get(agent.session.id)
+    if (record !== undefined) return record.owns(agent) ? record : undefined
+    const parent = agent.session.header.parentSession
+    return parent === undefined ? undefined : authorityOf(agents.get(parent))
   }
 
   const assertOpen = (): void => {
@@ -152,17 +179,38 @@ export function apply(ctx: Context, config: AcpConfig): void {
     for (const record of sessions.values()) record.topologyChanged()
   })
 
+  // Session modes decide every call made on a session's authority, including
+  // calls of Agents delegated below it: those run in their own scope, which an
+  // Agent-scoped listener never observes.
+  installModeGate(ctx, (agent) => {
+    const record = authorityOf(agent)
+    return record === undefined ? undefined : currentMode(ctx, record.agent.session)
+  })
+
+  // A delegated child answers approvals through this bridge instead of the
+  // delegation pin. The pin (`never`) keeps an unattended child away from a
+  // human answerer; an ACP client is a programmatic answerer for this session,
+  // so the child's own `never` would silently reject every mode question.
+  ctx.on('agent/created', ({ agent }) => {
+    if (ctx.get('approval') === undefined || agent.session.header.origin !== 'subagent') return
+    if (authorityOf(agent) === undefined) return
+    setApprovalPolicy(agent.session, 'ask')
+  })
+
   // Permission requests are a machine policy channel for ACP clients such as
-  // dsh-subagent-acp. The bridge offers one-shot choices only and never infers a
-  // durable grant from an unknown client response.
+  // dsh-subagent-acp. A delegated child's question reaches the client that
+  // drives its root session. The bridge offers one-shot choices only and never
+  // infers a durable grant from an unknown client response.
   ctx.on('approval/request', (request, next) => {
-    const record = ownedRecord(request.agent)
+    const record = authorityOf(request.agent)
     if (record === undefined || request.callId === undefined) return next()
     const callId = request.callId
     return record.drainUpdates().then(() => {
       const params: RequestPermissionRequest = {
         sessionId: record.agent.session.id,
-        toolCall: { toolCallId: callId },
+        // The title names the asking tool: a delegated child's call was never
+        // streamed to this client, so the request alone identifies it.
+        toolCall: { toolCallId: callId, title: request.toolName },
         options: [
           { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
           { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
@@ -175,6 +223,74 @@ export function apply(ctx: Context, config: AcpConfig): void {
     })
   })
 
+  /**
+   * Restore one persisted session and publish it, sharing every check and the
+   * MCP reconstruction between `session/resume` and `session/load`.
+   * @param params - lifecycle fields of the restore request.
+   * @param signal - request cancellation.
+   * @param detail - request name for protocol-safe failure messages.
+   * @returns the published module and its complete configuration state.
+   */
+  const activate = async (
+    params: RestoreSessionParams,
+    signal: AbortSignal,
+    detail: string,
+  ): Promise<{ record: AcpSession; configOptions: SessionConfigOption[] }> => {
+    assertOpen()
+    validateWorkspaceParams(params)
+    const appendSystemPrompt = appendSystemPromptOf(params._meta)
+    const sessionId = brandString<SessionId>(params.sessionId)
+    if (sessions.has(sessionId) || activating.has(sessionId) || ctx.sessions.get(sessionId) !== undefined) {
+      throw invalidParams(`session is already active: ${sessionId}`)
+    }
+    activating.add(sessionId)
+    try {
+      const persisted = (await persistence.stat(sessionId, { signal }))?.header
+      if (persisted === undefined || persisted.origin === 'subagent') {
+        throw invalidParams(`session is not resumable: ${sessionId}`)
+      }
+      if (!await sameDirectory(persisted.cwd, params.cwd)) {
+        throw invalidParams(`session cwd does not match: ${params.cwd}`)
+      }
+      let record: AcpSession
+      try {
+        record = await AcpSession.resume(ctx, {
+          sessionId,
+          cwd: params.cwd,
+          mcpServers: params.mcpServers ?? [],
+          agentOptions: agentOptions(config),
+          ...appendSystemPrompt === undefined ? {} : { appendSystemPrompt },
+          signal,
+          notify,
+        })
+      } catch (error: unknown) {
+        if (error instanceof AcpMcpConfigError) throw invalidParams(error.message)
+        throw error
+      }
+      /* v8 ignore start -- the persisted header was checked before resume; the factory restores that exact header. */
+      if (!await sameDirectory(record.agent.session.header.cwd, params.cwd)) {
+        await record.close(`${detail} cwd mismatch`)
+        throw invalidParams(`session cwd does not match: ${params.cwd}`)
+      }
+      /* v8 ignore stop */
+      /* v8 ignore next 4 -- a real stdio close can race an in-flight resume. */
+      if (closed) {
+        await record.close(`connection closed during ${detail}`)
+        throw internalError(`connection closed during ${detail}`)
+      }
+      sessions.set(sessionId, record)
+      try {
+        return { record, configOptions: await record.configOptions(signal) }
+      } catch (error: unknown) {
+        sessions.delete(sessionId)
+        await record.close(`${detail} option discovery failed`)
+        throw error
+      }
+    } finally {
+      activating.delete(sessionId)
+    }
+  }
+
   const implementation = {
     async initialize(_params: InitializeRequest): Promise<InitializeResponse> {
       // Single-version agent: the spec's "same version if supported, else
@@ -184,6 +300,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
         protocolVersion: PROTOCOL_VERSION,
         agentInfo: { name: 'deepseek-harness-acp', version: '0.0.1' },
         agentCapabilities: {
+          loadSession: true,
           mcpCapabilities: { http: true },
           promptCapabilities: { image: imagePromptEnabled, audio: false, embeddedContext: false },
           sessionCapabilities: { close: {}, list: {}, resume: {} },
@@ -199,6 +316,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
     async newSession(params: NewSessionRequest, signal: AbortSignal): Promise<NewSessionResponse> {
       assertOpen()
       validateWorkspaceParams(params)
+      const appendSystemPrompt = appendSystemPromptOf(params._meta)
       const sessionId = brandString<SessionId>(randomUUID())
       // No preset composition: the ACP bundle keeps the model-facing rows in
       // the host plane, so this agent reads them from the global layer. A
@@ -211,6 +329,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
           cwd: params.cwd,
           mcpServers: params.mcpServers,
           agentOptions: agentOptions(config),
+          ...appendSystemPrompt === undefined ? {} : { appendSystemPrompt },
           signal,
           notify,
         })
@@ -230,7 +349,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
         // The attached log writer's flush materializes an empty session durably.
         await ctx.sessions.flush(record.agent.session)
         assertOpen()
-        return { sessionId, configOptions }
+        return { sessionId, configOptions, ...modesOf(record) }
       } catch (error: unknown) {
         sessions.delete(sessionId)
         await record.close('session/new activation failed')
@@ -238,56 +357,23 @@ export function apply(ctx: Context, config: AcpConfig): void {
       }
     },
 
+    async loadSession(params: LoadSessionRequest, signal: AbortSignal): Promise<LoadSessionResponse> {
+      const { record, configOptions } = await activate(params, signal, 'session/load')
+      // The standard load contract replays the conversation through
+      // session/update before the response; nothing re-executes.
+      await record.replay()
+      return { configOptions, ...modesOf(record) }
+    },
+
     async resumeSession(params: ResumeSessionRequest, signal: AbortSignal): Promise<ResumeSessionResponse> {
+      const { record, configOptions } = await activate(params, signal, 'session/resume')
+      return { configOptions, ...modesOf(record) }
+    },
+
+    setSessionMode(params: SetSessionModeRequest): SetSessionModeResponse {
       assertOpen()
-      validateWorkspaceParams(params)
-      const sessionId = brandString<SessionId>(params.sessionId)
-      if (sessions.has(sessionId) || activating.has(sessionId) || ctx.sessions.get(sessionId) !== undefined) {
-        throw invalidParams(`session is already active: ${sessionId}`)
-      }
-      activating.add(sessionId)
-      return (async (): Promise<ResumeSessionResponse> => {
-        const persisted = (await persistence.stat(sessionId, { signal }))?.header
-        if (persisted === undefined || persisted.origin === 'subagent') {
-          throw invalidParams(`session is not resumable: ${sessionId}`)
-        }
-        if (!await sameDirectory(persisted.cwd, params.cwd)) {
-          throw invalidParams(`session cwd does not match: ${params.cwd}`)
-        }
-        let record: AcpSession
-        try {
-          record = await AcpSession.resume(ctx, {
-            sessionId,
-            cwd: params.cwd,
-            mcpServers: params.mcpServers ?? [],
-            agentOptions: agentOptions(config),
-            signal,
-            notify,
-          })
-        } catch (error: unknown) {
-          if (error instanceof AcpMcpConfigError) throw invalidParams(error.message)
-          throw error
-        }
-        /* v8 ignore start -- the persisted header was checked before resume; the factory restores that exact header. */
-        if (!await sameDirectory(record.agent.session.header.cwd, params.cwd)) {
-          await record.close('session/resume cwd mismatch')
-          throw invalidParams(`session cwd does not match: ${params.cwd}`)
-        }
-        /* v8 ignore stop */
-        /* v8 ignore next 4 -- a real stdio close can race an in-flight resume. */
-        if (closed) {
-          await record.close('connection closed during session/resume')
-          throw internalError('connection closed during session/resume')
-        }
-        sessions.set(sessionId, record)
-        try {
-          return { configOptions: await record.configOptions(signal) }
-        } catch (error: unknown) {
-          sessions.delete(sessionId)
-          await record.close('session/resume option discovery failed')
-          throw error
-        }
-      })().finally(() => { activating.delete(sessionId) })
+      requireSession(brandString<SessionId>(params.sessionId)).setMode(params.modeId)
+      return {}
     },
 
     async listSessions(params: ListSessionsRequest, signal: AbortSignal): Promise<ListSessionsResponse> {
@@ -384,8 +470,10 @@ export function apply(ctx: Context, config: AcpConfig): void {
     .onRequest(methods.agent.session.new, ({ params, signal }) => implementation.newSession(params, signal))
     .onRequest(methods.agent.session.list, ({ params, signal }) => implementation.listSessions(params, signal))
     .onRequest(methods.agent.session.resume, ({ params, signal }) => implementation.resumeSession(params, signal))
+    .onRequest(methods.agent.session.load, ({ params, signal }) => implementation.loadSession(params, signal))
     .onRequest(methods.agent.session.close, ({ params }) => implementation.closeSession(params))
     .onRequest(methods.agent.session.setConfigOption, ({ params, signal }) => implementation.setSessionConfigOption(params, signal))
+    .onRequest(methods.agent.session.setMode, ({ params }) => implementation.setSessionMode(params))
     .onRequest(methods.agent.session.prompt, ({ params, signal }) => implementation.prompt(params, signal))
     .onNotification(methods.agent.session.cancel, ({ params }) => implementation.cancel(params))
   const connection = app.connect(stream)
@@ -451,6 +539,36 @@ function agentOptions(config: AcpConfig): { provider?: string; model?: string } 
 interface SessionListCursor {
   createdAt: number
   sessionId: string
+}
+
+/** Lifecycle fields shared by the resume and load requests. */
+interface RestoreSessionParams {
+  sessionId: string
+  cwd: string
+  mcpServers?: readonly McpServer[]
+  additionalDirectories?: string[]
+  _meta?: { [key: string]: unknown } | null
+}
+
+/** Mode state of one published session, spread into its lifecycle response. */
+function modesOf(record: AcpSession): { modes?: SessionModeState } {
+  const modes = record.modes()
+  return modes === undefined ? {} : { modes }
+}
+
+/**
+ * Read the `_meta.appendSystemPrompt` deployment convention shared with
+ * Paseo-style clients.
+ * @param meta - request `_meta`, absent when the client sent none.
+ * @returns the trimmed text to append, or undefined when nothing is appended.
+ * @throws RequestError when the field is present but not a string.
+ */
+function appendSystemPromptOf(meta: { [key: string]: unknown } | null | undefined): string | undefined {
+  const value = meta?.appendSystemPrompt
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string') throw invalidParams('_meta.appendSystemPrompt must be a string')
+  const text = value.trim()
+  return text.length === 0 ? undefined : text
 }
 
 /** Resolve and validate the deployment-owned session page limit. */

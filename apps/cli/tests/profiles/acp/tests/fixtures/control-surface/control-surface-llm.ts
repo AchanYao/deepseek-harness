@@ -89,7 +89,11 @@ class ControlSurfaceAdapter extends LlmAdapter {
       })
       return
     }
-    const text = `model=${options.model}; tool=5`
+    // A client-supplied deployment rule is model-visible only if the bridge
+    // admitted it into the system prompt, so echo that fact back.
+    const sawAppendedRule = options.messages.some(message => message.role === 'system'
+      && message.content.some(block => block.type === 'text' && block.text.includes('ACP-E2E-RULE')))
+    const text = `model=${options.model}; tool=5${sawAppendedRule ? '; rule=seen' : ''}`
     yield { type: 'block-start', index: 0, blockType: 'text' }
     yield { type: 'text-delta', index: 0, text }
     yield { type: 'block-end', index: 0, block: { type: 'text', text } }

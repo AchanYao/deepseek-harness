@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-`dsh-acp` lets trusted programs automate persistent DeepSeek Harness agents through the standard [ACP](https://agentclientprotocol.com): create or resume sessions, select a model and reasoning effort, attach MCP servers, submit or cancel work, receive semantic updates, and close sessions independently. Choose it for out-of-process subagents, test runners, and scripted controllers; it intentionally omits DSH-specific presentation data and interactive UI features. Persistence supports listing, resuming, and closing sessions across process restarts, but deletion, forks, transcript replay, and additional directories are unsupported. Run `pnpm dsh --profile acp` to start the server; use `dsh-subagent-acp` as the repository client.
+`dsh-acp` lets trusted programs automate persistent DeepSeek Harness agents through the standard [ACP](https://agentclientprotocol.com): create, load, or resume sessions, append deployment rules, select a model, reasoning effort, and permission mode, attach MCP servers, submit or cancel work, receive semantic updates, and close sessions independently. Choose it for out-of-process subagents, test runners, and scripted controllers; it intentionally omits DSH-specific presentation data and interactive UI features. Persistence supports listing, loading, resuming, and closing sessions across process restarts, but deletion, forks, and additional directories are unsupported. Run `pnpm dsh --profile acp` to start the server; use `dsh-subagent-acp` as the repository client.
 
 ## Table of Contents
 
@@ -66,14 +66,22 @@ One connection can run several sessions at once, each independent. The calls a c
 | `session/new` | A fresh persistent agent whose absolute workspace, recorded by its canonical path, and stdio or HTTP MCP servers are validated before publication, plus its complete configuration-option state. |
 | `session/list` | Deterministic newest-first pages of persisted, resumable root sessions; an optional absolute `cwd` filter uses physical-directory identity where possible. |
 | `session/resume` | A persisted inactive session whose canonical workspace is verified before composition; its log is restored without replaying old updates. |
+| `session/load` | The same verified restoration plus ACP history replay: committed prompts, assistant thinking and text, and each tool lifecycle arrive as `session/update` notifications before the response, and nothing re-executes. |
 | `session/close` | Quiescent cancellation, update draining, descendant disposal, persistence flush, and disposal of only the addressed Agent scope. |
 | `session/set_config_option` | A serialized update to the advertised `model` or `reasoning_effort`, returning the complete resulting state. |
+| `session/set_mode` | A switch to one advertised `full`, `write`, or `ask` mode, recorded as that session's durable permission preset and announced with `current_mode_update`. |
 | `session/prompt` | Ordered text, resource links, and supported images, one prompt at a time per session; settlement follows root and descendant completion plus ordered update delivery. |
 | `session/cancel` / `$/cancel_request` | The prompt-owned cancellation path; without an ACP prompt in flight it cancels autonomous work, while unknown session ids are no-ops. |
 | `session/update` | Committed assistant messages and thoughts, generic tool lifecycle, configuration changes, and context usage, serialized per session. |
 | `session/request_permission` | A permission prompt with one-shot allow/reject choices; your client can answer automatically. |
 
-Session listing and resume admit ordinary forks, including historical logs with `parentSession`; `origin: subagent` remains excluded.
+Session listing, resume, and load admit ordinary forks, including historical logs with `parentSession`; `origin: subagent` remains excluded.
+
+`session/new`, `session/load`, and `session/resume` accept `_meta.appendSystemPrompt`. A non-blank string appends a deployment rule after the base prompt sections under the stable section name `paseo:append-system-prompt`; it never replaces the harness identity or the deployment persona. The same text on a later restore re-admits nothing, while changed text arrives as the ordinary system-prompt delta a model switch would produce. A blank or absent value appends nothing, and any other type is rejected as invalid parameters.
+
+Every successful `session/prompt` reports cumulative token usage for the session as the standard `usage` object, whose four buckets are disjoint: `inputTokens` excludes cache reads and writes, and `totalTokens` is their sum. Because DSH projects these counts from provider reports, a session in which no attempt reported usage omits `usage` rather than publishing zeros. The existing `usage_update` notification keeps reporting context occupancy separately.
+
+The three modes are permission presets: `full` selects `danger-full-access`, `write` selects `workspace-write`, and `ask` selects the profile's approval-only full-access bundle. A session's composed permission decides its initial mode, and the mode gate only raises already-allowed calls to approval questions: `full` asks for nothing, `write` asks for file changes, command execution, and tools without a read-only contract, and `ask` asks for every call. A mode covers every call made on the session's authority, including the calls of Agents delegated below it, whose questions reach the client driving the root session. Delegation pins a child's approval policy to `never` so an unattended child cannot reach a human answerer; this server replaces that pin with `ask` for its own children, because the ACP client answers programmatically. A child call is never streamed as a session update, so its permission request carries the tool name in `toolCall.title`. A client that cannot answer approvals should create its sessions in `full`.
 
 A prompt remains in flight while managed descendants run, while their results trigger later root turns, and while committed output drains. Root work accepted during that output drain joins the same activity interval before completion. Its completion includes the latest root stop reason and any assistant output delivery failure; only the original prompt turn pins the model selection captured at admission. Cancellation stops the root activity present at that call and waits for that activity and its queued output. Later child messages may start autonomous work and do not delay the cancelled response; the session remains available for later prompts. Idle descendants with parked inbox messages remain resident but do not delay prompt completion. Closing the session also drains its descendants.
 
@@ -81,7 +89,7 @@ A failure to append `turn/start` or `turn/end` rejects the prompt even when a pr
 
 A `session/prompt` request can fail while its input remains queued. That input may run on a later wake, including one triggered by another prompt.
 
-Session configuration offers opaque provider/model choices from the live LLM service catalog and a `reasoning_effort` selector when the exact model declares one. An option change records the Session selection and takes effect at the next model step, including a continuation in the current turn; an already prepared step and its retries keep their captured selection. Image admission checks the selection current when admission begins. Resume restores a recorded selection even when no request has used it yet. ACP clients are trusted controllers: stdio MCP entries authorize their absolute commands and environment, HTTP entries authorize their absolute HTTP(S) URLs and headers, and any initial connection or discovery failure rolls back the unpublished Agent. Unsupported surfaces are omitted or rejected: `session/load`, deletion, fork, additional directories, SSE or ACP-transport MCP, modes, commands, plans, terminals, client filesystem operations, and elicitation.
+Session configuration offers opaque provider/model choices from the live LLM service catalog and a `reasoning_effort` selector when the exact model declares one. An option change records the Session selection and takes effect at the next model step, including a continuation in the current turn; already prepared step and its retries keep their captured selection. Image admission checks the selection current when admission begins. Resume restores a recorded selection even when no request has used it yet. ACP clients are trusted controllers: stdio MCP entries authorize their absolute commands and environment, HTTP entries authorize their absolute HTTP(S) URLs and headers, and any initial connection or discovery failure rolls back the unpublished Agent. Unsupported surfaces are omitted or rejected: deletion, fork, additional directories, SSE or ACP-transport MCP, commands, plans, terminals, client filesystem operations, and elicitation.
 
 -----
 
@@ -138,7 +146,7 @@ Read these pages when the package-level contract is not enough: the matching cli
 
 #### What the model sees
 
-`session/prompt` preserves text and image order in one user message: adjacent text concatenates, and a resource link appears as a bracketed `[resource_link name=… uri=…]` reference the model may open with its own tools. Inline image base64 is discarded after batch admission, so the durable message contains only verified attachment references. Protocol metadata, client capabilities, permission choices, and session ids never enter the model request.
+`session/prompt` preserves text and image order in one user message: adjacent text concatenates, and a resource link appears as a bracketed `[resource_link name=… uri=…]` reference the model may open with its own tools. Inline image base64 is discarded after batch admission, so the durable message contains only verified attachment references. Protocol metadata, client capabilities, permission choices, and session ids never enter the model request; only the `_meta.appendSystemPrompt` text does, as a persistent system-prompt section of that session.
 
 #### Token effect
 
@@ -172,7 +180,9 @@ These limits define when this package is a poor fit or needs special operational
 - **One primary workspace** — additional directories remain unsupported.
 - **Raster prompt images only** — PNG, JPEG, WebP, and GIF require a durable attachment store and an exact image-capable route.
 - **MCP tools only** — MCP resources and prompts have no DSH consumer.
-- **No transcript replay or interactive extensions** — session deletion, fork, `session/load`, modes, commands, plans, terminals, client filesystem operations, and elicitation remain outside this automation surface.
+- **No interactive extensions** — session deletion, fork, commands, plans, terminals, client filesystem operations, and elicitation remain outside this automation surface.
+- **Modes only add questions** — a mode raises already-allowed calls to approval questions and never weakens a sandbox or approval denial, so one operation can still need its own escalation approval after the mode question.
+- **Delegated children ask through their root** — a child's calls obey the root session's mode; its questions appear as permission requests on the root session and its calls are never streamed as session updates.
 
 <a id="dev-note"></a>
 ### Dev Note

@@ -580,6 +580,7 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
       })
       expect(initialized.agentInfo).toMatchObject({ name: 'deepseek-harness-acp' })
       expect(initialized.agentCapabilities).toEqual({
+        loadSession: true,
         mcpCapabilities: { http: true },
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
         sessionCapabilities: { close: {}, list: {}, resume: {} },
@@ -590,7 +591,7 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
       expect(await client.request(methods.agent.session.prompt, {
         sessionId: session.sessionId,
         prompt: [{ type: 'text', text: 'reply from the built ACP profile' }],
-      })).toEqual({ stopReason: 'end_turn' })
+      })).toMatchObject({ stopReason: 'end_turn' })
       expect(updates).toContainEqual(expect.objectContaining({
         sessionUpdate: 'agent_message_chunk',
         content: { type: 'text', text: 'ACP BUILT PROFILE OK' },
