@@ -208,6 +208,7 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({
       {!open && highlights.length > 0 && (
         <ProcessHighlightsBar
           highlights={highlights}
+          blocks={toolBlocks}
           maxVisible={2}
           variant="group"
           sessionId={sessionId}

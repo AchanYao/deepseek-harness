@@ -81,6 +81,7 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
         {showHighlights && (
           <ProcessHighlightsBar
             highlights={highlights}
+            blocks={turnProcess.toolBlocks}
             maxVisible={3}
             variant="turn"
             sessionId={sessionId}
