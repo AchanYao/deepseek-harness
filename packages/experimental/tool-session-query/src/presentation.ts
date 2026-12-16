@@ -6,6 +6,7 @@
 
 import {
   extractSessionEventText,
+  type SessionEventRecord,
   type SessionEventSearchHit,
   type SessionEventTraceObservation,
   type SessionEventWindow,
@@ -85,7 +86,7 @@ function formatEmptySessionSearch(): string {
 function formatEventSearch(
   sessionId: SessionId,
   title: TitleView,
-  collected: SearchCollection<SessionEventSearchHit>,
+  collected: SearchCollection<SessionEventRecord | SessionEventSearchHit>,
 ): string {
   const lines = [`Session ${sessionId} — ${workspaceAccess.titleText(title)}`]
   if (collected.items.length === 0) {
@@ -94,10 +95,8 @@ function formatEventSearch(
   }
   lines.push('', `Event search results (${collected.items.length}):`)
   for (const [index, hit] of collected.items.entries()) {
-    lines.push(
-      `${index + 1}. seq ${hit.seq} | ${hit.type} | ${hit.surface} | ${formatTime(hit.time)}`,
-      `   Snippet: ${hit.snippet}`,
-    )
+    lines.push(`${index + 1}. seq ${hit.seq} | ${hit.type} | ${hit.surface} | ${formatTime(hit.time)}`)
+    if ('snippet' in hit) lines.push(`   Snippet: ${hit.snippet}`)
   }
   if (collected.capped) {
     lines.push('', 'Result cap reached. Narrow the query or add filters to find additional matches.')

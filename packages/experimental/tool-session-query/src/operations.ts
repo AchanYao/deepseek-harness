@@ -6,9 +6,10 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
-import { SessionSeq } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import {
+  buildSessionEventRecords,
   SessionQueryError,
   type SessionEventSearchPage,
   type SessionEventSurface,
@@ -67,7 +68,7 @@ async function executeSessionSearch(
       'SESSION_QUERY_TOOL_UNAUTHORIZED',
     )
   }
-  const query = toolInput.normalizeQuery(args.query)
+  const query = toolInput.normalizeQuery(args.query, 'sessions')
   const sessionFilters = toolInput.buildSessionFilters(args)
   const eventFilters = toolInput.buildEventFilters({
     seqFrom: args.event_seq_from,
@@ -125,7 +126,7 @@ async function executeEventSearch(
   const caller = workspaceAccess.callerOf(exec, ctx)
   const sessionId = workspaceAccess.targetId(args, caller)
   await workspaceAccess.authorizeTarget(ctx, caller, sessionId, exec.signal)
-  const query = toolInput.normalizeQuery(args.query)
+  const query = toolInput.normalizeQuery(args.query, 'events')
   const range = toolInput.sequenceRange(args.seq_from, args.seq_to)
   if (sessionId === caller.id) {
     const stepStartSeq = caller.boundary.lastStepStartSeq
@@ -145,6 +146,19 @@ async function executeEventSearch(
     eventTypes: args.event_types,
     surfaces: args.surfaces,
   })
+  if (query === '') {
+    const records = await serviceBoundary.call(ctx, exec.signal, 'event listing', async () => {
+      using observed = await ctx.sessionQuery.observeSession(sessionId, { signal: exec.signal, projectionMode: 'none' })
+      workspaceAccess.assertObservedTargetAuthorized(caller, sessionId, observed.header)
+      const events = await observed.data.readEvents(SessionLogOffset(0), SessionLogOffset(observed.cursor + 1))
+      exec.signal.throwIfAborted()
+      return buildSessionEventRecords(sessionId, events, filters)
+    })
+    return presentation.formatEventSearch(sessionId, title, {
+      items: records.slice(-maxResults).reverse(),
+      capped: records.length > maxResults,
+    })
+  }
   const collected = await collectPages(
     maxResults,
     exec.signal,

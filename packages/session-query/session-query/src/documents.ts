@@ -3,28 +3,37 @@
 import { currentSessionMessageProjections } from '@deepseek-ai/dsh-session-format-catalog/message-projections'
 import { foldSurface } from '@deepseek-ai/dsh-session-store'
 import type { SessionEvent, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
-import type { SessionEventRecord, SessionEventSearchDocument, SessionEventSurface } from './types.ts'
+import type { SessionEventMetadataFilter, SessionEventRecord, SessionEventSearchDocument, SessionEventSurface } from './types.ts'
 import { SessionQueryError } from './config.ts'
+import { eventMetadataPredicate } from './filters.ts'
 import { extractSessionEventText } from './extraction.ts'
 
 /**
  * Project a raw log into lightweight surface-aware event records.
  * @param sessionId - session that owns the log.
  * @param events - complete contiguous raw event log.
- * @returns one record per event in ascending seq order.
+ * @param filters - ANDed metadata conditions applied after classifying the complete log.
+ * @returns matching records in ascending seq order, including events without text.
  */
 export function buildSessionEventRecords(
   sessionId: SessionId,
   events: readonly SessionEvent[],
+  filters: readonly SessionEventMetadataFilter[] = [],
 ): SessionEventRecord[] {
+  const predicates = filters.map(eventMetadataPredicate)
   const surfaceBySeq = classifySurface(events)
-  return events.map(event => ({
-    sessionId,
-    seq: event.seq,
-    type: event.type,
-    time: event.time,
-    surface: surfaceBySeq.get(event.seq) ?? 'log-only',
-  }))
+  const records: SessionEventRecord[] = []
+  for (const event of events) {
+    const record: SessionEventRecord = {
+      sessionId,
+      seq: event.seq,
+      type: event.type,
+      time: event.time,
+      surface: surfaceBySeq.get(event.seq) ?? 'log-only',
+    }
+    if (predicates.every(matches => matches(record))) records.push(record)
+  }
+  return records
 }
 
 /**

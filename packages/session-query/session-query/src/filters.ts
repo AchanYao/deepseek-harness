@@ -1,6 +1,8 @@
 /** Pure provider-independent predicates for logical sessions and event text. */
 
 import type {
+  SessionEventMetadataFilter,
+  SessionEventRecord,
   SessionEventResultFilter,
   SessionEventSearchDocument,
   SessionRecord,
@@ -138,6 +140,17 @@ function sessionPredicate(filter: SessionResultFilter): (record: SessionRecord) 
 }
 
 function eventPredicate(filter: SessionEventResultFilter): (document: SessionEventSearchDocument) => boolean {
+  if (filter.kind !== 'text') return eventMetadataPredicate(filter)
+  const pattern = compileSessionTextFilter(filter.text)
+  return document => pattern.test(document.text)
+}
+
+/**
+ * Compile a filter that also works on events without searchable text.
+ * @param filter - one sequence, time, type, or surface condition.
+ * @returns a predicate over raw-log event metadata.
+ */
+export function eventMetadataPredicate(filter: SessionEventMetadataFilter): (record: SessionEventRecord) => boolean {
   switch (filter.kind) {
     case 'seq': {
       const range = validateRange(filter.kind, filter)
@@ -152,10 +165,6 @@ function eventPredicate(filter: SessionEventResultFilter): (document: SessionEve
     case 'surface':
       assertAllowedValues(filter.kind, filter.values, ['current', 'shadowed', 'log-only'])
       return document => filter.values.includes(document.surface)
-    case 'text': {
-      const pattern = compileSessionTextFilter(filter.text)
-      return document => pattern.test(document.text)
-    }
     default:
       return unknownFilter(filter)
   }
