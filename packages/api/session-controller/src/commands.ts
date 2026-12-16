@@ -7,7 +7,7 @@ import { modelAvailable } from './catalog.ts'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { Agent, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
+import type { Agent, InboxTarget, ModelSelection as AgentModelSelection } from '@deepseek-ai/dsh-agent'
 import { AttachmentError } from '@deepseek-ai/dsh-attachment'
 import type {
   AttachmentAdmissionPart,
@@ -15,8 +15,9 @@ import type {
 import type { FileUploadReceiptId, StagedAttachment } from '@deepseek-ai/dsh-client-file-upload/types'
 import type {} from '@deepseek-ai/dsh-client-file-upload'
 import {
-  type ReasoningEffortId, createUserMessage, freezeMessage,
+  type ContentBlock, type ReasoningEffortId, createUserMessage, freezeMessage,
 } from '@deepseek-ai/dsh-llm'
+import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import type { MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionHeader, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
@@ -515,6 +516,31 @@ export class SessionCommandController {
         )
       }
     }
+    if (request.action.kind === 'combine') {
+      const ids: unknown = request.action.itemIds
+      if (!Array.isArray(ids) || ids.length < 2
+        || !ids.every(id => typeof id === 'string' && id.length > 0)) {
+        throw new RemoteError(
+          'gateway/bad-request',
+          'queue combine requires at least two pending item ids',
+          {},
+        )
+      }
+      if (new Set(ids).size !== ids.length) {
+        throw new RemoteError(
+          'gateway/bad-request',
+          'queue combine item ids must be distinct',
+          {},
+        )
+      }
+      if (ids[0] !== request.itemId) {
+        throw new RemoteError(
+          'gateway/bad-request',
+          'queue combine anchor itemId must match itemIds[0]',
+          {},
+        )
+      }
+    }
     let agent = this.ctx.agents.get(request.sessionId)
     if (agent === undefined) {
       if (request.action.kind === 'steer-in-turn') {
@@ -580,11 +606,133 @@ export class SessionCommandController {
         agent.inbox.remove(request.itemId)
         agent.steer(message)
         break
+      case 'combine':
+        this.combineQueueItems(agent, target, request.action.itemIds)
+        break
       /* v8 ignore next 2 -- closed-union exhaustiveness guard */
       default:
         assertNever(request.action, 'queue action')
     }
     return { accepted: true }
+  }
+
+  /**
+   * Synchronously verify every targeted occurrence is still pending in the same
+   * inbox queue, combine their attachments and text (preserving paragraph and
+   * `/skill` whitespace boundaries), and replace them in one durable splice.
+   */
+  private combineQueueItems(
+    agent: Agent,
+    target: InboxTarget,
+    itemIds: readonly MessageId[],
+  ): void {
+    const queue = target === 'next-turn' ? agent.inbox.nextTurn : agent.inbox.nextStep
+    const otherQueue = target === 'next-turn' ? agent.inbox.nextStep : agent.inbox.nextTurn
+    const sameMap = new Map(queue.map((item, index) => [item.id, { index, message: item }]))
+    const otherIds = new Set(otherQueue.map(item => item.id))
+    const resolved: { readonly index: number; readonly message: UserMessage }[] = []
+    for (const id of itemIds) {
+      const hit = sameMap.get(id)
+      if (hit !== undefined) {
+        resolved.push(hit)
+        continue
+      }
+      if (otherIds.has(id)) {
+        throw new RemoteError(
+          'gateway/bad-request',
+          'cannot combine queued items across different queues',
+          {},
+        )
+      }
+      throw new RemoteError('session/queue-item-not-found', 'queued item is no longer pending', { itemId: id })
+    }
+    resolved.sort((left, right) => left.index - right.index)
+    for (const { message } of resolved) {
+      if (message.source.kind !== 'user') {
+        throw new RemoteError(
+          'gateway/bad-request',
+          'only user queued messages can be combined',
+          {},
+        )
+      }
+    }
+
+    const attachments: ContentBlock[] = []
+    const texts: string[] = []
+    for (const { message } of resolved) {
+      for (const block of message.content) {
+        if (block.type !== 'text') attachments.push(block)
+      }
+      const text = extractTextContent(message.content)
+      if (text.trim().length > 0) texts.push(text)
+    }
+    const combinedText = texts.join('\n\n')
+    const content: ContentBlock[] = [
+      ...attachments,
+      ...(combinedText.length > 0 ? [{ type: 'text' as const, text: combinedText }] : []),
+    ]
+    if (content.length === 0) {
+      throw new RemoteError(
+        'gateway/bad-request',
+        'combined queue content must include non-whitespace text or attachments',
+        {},
+      )
+    }
+
+    const limits = this.ctx.get('attachments')?.imageLimits
+    if (limits !== undefined) {
+      let imageCount = 0
+      let totalImageBytes = 0
+      for (const block of attachments) {
+        if (block.type !== 'image') continue
+        imageCount += 1
+        const ref = (block as { readonly attachment?: { readonly bytes?: unknown } }).attachment
+        if (typeof ref?.bytes === 'number' && Number.isFinite(ref.bytes)) {
+          totalImageBytes += ref.bytes
+        }
+      }
+      if (imageCount > limits.maxImagesPerMessage) {
+        throw new RemoteError(
+          'session/attachment-invalid',
+          `A single message can include at most ${limits.maxImagesPerMessage} images.`,
+          { reason: 'TOO_MANY_IMAGES' },
+        )
+      }
+      if (totalImageBytes > limits.maxMessageImageBytes) {
+        throw new RemoteError(
+          'session/attachment-invalid',
+          'Combined images exceed the per-message byte limit.',
+          { reason: 'IMAGES_TOO_LARGE' },
+        )
+      }
+    }
+
+    const first = resolved[0]
+    const last = resolved[resolved.length - 1]
+    /* v8 ignore next -- caller guarantees at least two distinct pending items */
+    if (first === undefined || last === undefined) return
+    const anchor = first.message
+    const merged = freezeMessage<UserMessage>({
+      ...anchor,
+      content,
+    })
+    const selectedIds = new Set(resolved.map(entry => entry.message.id))
+    const span = queue.slice(first.index, last.index + 1)
+    const preserved = span.filter(item => !selectedIds.has(item.id))
+    agent.inbox.splice(target, first.index, span.length, [merged, ...preserved])
+
+    const anchorRpcId = anchor.source.kind === 'user' && 'rpcId' in anchor.source
+      ? anchor.source.rpcId
+      : undefined
+    const uploads = this.ctx.get('fileUploads')
+    if (uploads !== undefined) {
+      for (const { message } of resolved.slice(1)) {
+        const source = message.source
+        if (source.kind === 'user' && 'rpcId' in source && source.rpcId !== anchorRpcId) {
+          uploads.retirePrompt(agent, source.rpcId)
+        }
+      }
+    }
   }
 
   /**

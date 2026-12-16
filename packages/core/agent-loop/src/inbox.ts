@@ -307,11 +307,18 @@ export class ReactLoopInbox implements InboxContract {
     }
     const { removed } = spliceQueue(queues, splice, actualDeleteCount)
     const event = this.session.append('agent/inbox/spliced', splice)
+    const preserved = new Set(inserted)
     if (discardRemoved) {
-      for (const message of removed) this.dispatch.emit('agent/inbox/discarded', { message })
+      for (const message of removed) {
+        if (!preserved.has(message)) this.dispatch.emit('agent/inbox/discarded', { message })
+      }
     }
-    for (const message of event.data.inserted) {
-      this.dispatch.emit('agent/inbox/inserted', { message })
+    const prior = new Set(removed)
+    for (const [index, message] of event.data.inserted.entries()) {
+      const original = inserted[index]
+      if (original === undefined || !prior.has(original)) {
+        this.dispatch.emit('agent/inbox/inserted', { message })
+      }
     }
     return removed
   }

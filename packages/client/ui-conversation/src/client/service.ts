@@ -136,6 +136,26 @@ function base64ImageOf(file: File): Promise<string> {
   })
 }
 
+/** Structured failure thrown when a queued-message mutation is refused. */
+export class QueueActionError extends Error {
+  /** Wire Remote error code reported by the Session Controller. */
+  readonly code: string
+  /** Optional typed failure reason from error details. */
+  readonly reason?: string
+
+  /**
+   * @param message - human-readable diagnostic message.
+   * @param code - wire Remote error code.
+   * @param reason - optional structured detail reason.
+   */
+  constructor(message: string, code: string, reason?: string) {
+    super(message)
+    this.name = 'QueueActionError'
+    this.code = code
+    if (reason !== undefined) this.reason = reason
+  }
+}
+
 /** Unsupported browser-declared image type, localized by the UI boundary. */
 export class UnsupportedImageMediaTypeError extends Error {
   /** Browser-declared MIME value, possibly empty. */
@@ -546,7 +566,13 @@ export class ConversationController extends Service implements IConversation {
         action.kind === 'steer'
         && (result.error.code === 'session/steer-unavailable' || result.error.code === 'session/queue-item-not-found')
       ) return
-      throw new Error(`conversation.updateQueue failed: ${result.error.code}: ${result.error.message}`)
+      const details = result.error.details as { readonly reason?: unknown }
+      const reason = typeof details.reason === 'string' ? details.reason : undefined
+      throw new QueueActionError(
+        `conversation.updateQueue failed: ${result.error.code}: ${result.error.message}`,
+        result.error.code,
+        reason,
+      )
     }
   }
 
