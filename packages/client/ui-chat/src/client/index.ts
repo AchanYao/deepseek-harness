@@ -74,6 +74,8 @@ declare module './contract/chat-nodes.ts' {
 }
 export type { ProcessActivity, ProcessActivitySummary, ProcessGroupData, RunningProcessActivity } from './contract/process-groups.ts'
 export type {
-  ChatToolHighlights, ProcessHighlight, ProcessHighlightActionContext, ProcessHighlightExtractOptions,
-  ProcessHighlightIcon, ProcessHighlightInput, ProcessHighlightPriority, ProcessHighlightTone, ToolHighlightExtractor,
+  ChatToolHighlights, NodeHighlightExtractor, ProcessHighlight, ProcessHighlightActionContext,
+  ProcessHighlightExtractOptions, ProcessHighlightIcon, ProcessHighlightInput, ProcessHighlightNode,
+  ProcessHighlightNodeKind, ProcessHighlightPriority, ProcessHighlightSource, ProcessHighlightTone,
+  ProcessNodeHighlightInput, ToolHighlightExtractor,
 } from './contract/process-highlights.ts'

@@ -1,14 +1,15 @@
 import { hasAssistantReplyContent } from '../contract/assistant-content.ts'
 import { isVisibleChatNode } from '../contract/chat-visibility.ts'
 import type { ChatNode } from '../contract/chat-nodes.ts'
+import type { ProcessHighlightNode } from '../contract/process-highlights.ts'
 import type {
   ChatLocationNodeIndex, ChatNodeStore, ChatTurnProcessPresentation, ToolCallBlock,
 } from '../contract/snapshot.ts'
 import { isAtOrOutside } from '../contract/group-tree.ts'
 
-function sameToolBlocks(
-  left: readonly ToolCallBlock[] | undefined,
-  right: readonly ToolCallBlock[] | undefined,
+function sameArrayRef<T>(
+  left: readonly T[] | undefined,
+  right: readonly T[] | undefined,
 ): boolean {
   if (left === right) return true
   if (left === undefined || right === undefined || left.length !== right.length) return false
@@ -16,6 +17,10 @@ function sameToolBlocks(
     if (left[index] !== right[index]) return false
   }
   return true
+}
+
+function isHighlightProcessNode(node: ChatNode): node is ProcessHighlightNode {
+  return node.kind === 'context' || node.kind === 'model-retry' || node.kind === 'compaction'
 }
 
 function nodeTurn(node: ChatNode | undefined): number | undefined {
@@ -35,7 +40,8 @@ function samePresentation(
     && left.hasExternalProcess === right.hasExternalProcess
     && left.hasIntermediateReply === right.hasIntermediateReply
     && left.hasInterleavedInput === right.hasInterleavedInput
-    && sameToolBlocks(left.toolBlocks, right.toolBlocks))
+    && sameArrayRef(left.toolBlocks, right.toolBlocks)
+    && sameArrayRef(left.processNodes, right.processNodes))
 }
 
 function derivePresentation(
@@ -65,6 +71,7 @@ function derivePresentation(
   let hasIntermediateReply = false
   let hasInterleavedInput = false
   const toolBlocks: ToolCallBlock[] = []
+  const processNodes: ProcessHighlightNode[] = []
   for (const key of keys) {
     const node = nodes.get(key) as ChatNode | undefined
     if (node === undefined || !isVisibleChatNode(node) || node.kind === 'turn-process') continue
@@ -77,6 +84,8 @@ function derivePresentation(
       || (spec.answerAnchorSeq !== null && node.anchorSeq >= spec.answerAnchorSeq)) continue
     if (node.kind === 'tool-call') {
       toolBlocks.push(node.data.root)
+    } else if (isHighlightProcessNode(node)) {
+      processNodes.push(node)
     }
     if (node.kind !== 'assistant-step' || spec.answerStep === null || node.data.step !== spec.answerStep) {
       hasExternalProcess = true
@@ -94,6 +103,7 @@ function derivePresentation(
     hasIntermediateReply,
     hasInterleavedInput,
     ...(toolBlocks.length > 0 ? { toolBlocks } : {}),
+    ...(processNodes.length > 0 ? { processNodes } : {}),
   }
 }
 

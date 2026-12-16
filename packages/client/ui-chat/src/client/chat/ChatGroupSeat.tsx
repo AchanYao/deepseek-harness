@@ -10,7 +10,7 @@ import type { GroupKey, NodeReference, ToolCallBlock } from '@deepseek-ai/dsh-cl
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ChatNode } from '../contract/chat-nodes.ts'
 import type { ProcessActivity, RunningProcessActivity } from '../contract/process-groups.ts'
-import type { ChatToolHighlights } from '../contract/process-highlights.ts'
+import type { ChatToolHighlights, ProcessHighlightNode } from '../contract/process-highlights.ts'
 import type { ChatNodeStore } from '../contract/snapshot.ts'
 import type { ChatStoreState } from '../contract/store.ts'
 import type { ChatFlowSlotProps, OpenFileOptions } from '../contract/slots.ts'
@@ -34,8 +34,19 @@ type ChatGroupSeatProps = SeatProps & {
 }
 
 const EMPTY_BLOCKS: readonly ToolCallBlock[] = []
+const EMPTY_PROCESS_NODES: readonly ProcessHighlightNode[] = []
 
-function sameBlocks(left: readonly ToolCallBlock[], right: readonly ToolCallBlock[]): boolean {
+interface GroupHighlightInputs {
+  readonly toolBlocks: readonly ToolCallBlock[]
+  readonly processNodes: readonly ProcessHighlightNode[]
+}
+
+const EMPTY_GROUP_INPUTS: GroupHighlightInputs = {
+  toolBlocks: EMPTY_BLOCKS,
+  processNodes: EMPTY_PROCESS_NODES,
+}
+
+function sameList<T>(left: readonly T[], right: readonly T[]): boolean {
   if (left === right) return true
   if (left.length !== right.length) return false
   for (let index = 0; index < left.length; index += 1) {
@@ -44,12 +55,16 @@ function sameBlocks(left: readonly ToolCallBlock[], right: readonly ToolCallBloc
   return true
 }
 
-function useGroupToolBlocks(
+function isGroupHighlightNode(node: ChatNode): node is ProcessHighlightNode {
+  return node.kind === 'context' || node.kind === 'model-retry' || node.kind === 'compaction'
+}
+
+function useGroupHighlightInputs(
   members: readonly NodeReference[] | undefined,
   nodeStore: ChatNodeStore,
   active: boolean,
-): readonly ToolCallBlock[] {
-  const cacheRef = useRef<readonly ToolCallBlock[]>(EMPTY_BLOCKS)
+): GroupHighlightInputs {
+  const cacheRef = useRef<GroupHighlightInputs>(EMPTY_GROUP_INPUTS)
   const subscribe = useCallback((listener: () => void) => {
     if (!active || members === undefined || members.length === 0) return () => {}
     const unsubscribes: (() => void)[] = []
@@ -64,22 +79,35 @@ function useGroupToolBlocks(
     }
   }, [active, members, nodeStore])
 
-  const getSnapshot = useCallback((): readonly ToolCallBlock[] => {
+  const getSnapshot = useCallback((): GroupHighlightInputs => {
     if (!active || members === undefined || members.length === 0) {
-      if (cacheRef.current.length !== 0) cacheRef.current = EMPTY_BLOCKS
+      if (cacheRef.current !== EMPTY_GROUP_INPUTS) cacheRef.current = EMPTY_GROUP_INPUTS
       return cacheRef.current
     }
-    const next: ToolCallBlock[] = []
+    const nextBlocks: ToolCallBlock[] = []
+    const nextNodes: ProcessHighlightNode[] = []
+    const seenKeys = new Set<string>()
     for (const member of members) {
+      if (seenKeys.has(member.key)) continue
+      seenKeys.add(member.key)
       const node = nodeStore.get(member.key) as ChatNode | undefined
-      if (node?.kind === 'tool-call') next.push(node.data.root)
+      if (node === undefined) continue
+      if (node.kind === 'tool-call') nextBlocks.push(node.data.root)
+      else if (isGroupHighlightNode(node)) nextNodes.push(node)
     }
-    if (next.length === 0) {
-      if (cacheRef.current.length !== 0) cacheRef.current = EMPTY_BLOCKS
+    if (nextBlocks.length === 0 && nextNodes.length === 0) {
+      if (cacheRef.current !== EMPTY_GROUP_INPUTS) cacheRef.current = EMPTY_GROUP_INPUTS
       return cacheRef.current
     }
-    if (!sameBlocks(cacheRef.current, next)) {
-      cacheRef.current = next
+    const prev = cacheRef.current
+    const toolBlocks = sameList(prev.toolBlocks, nextBlocks)
+      ? prev.toolBlocks
+      : (nextBlocks.length === 0 ? EMPTY_BLOCKS : nextBlocks)
+    const processNodes = sameList(prev.processNodes, nextNodes)
+      ? prev.processNodes
+      : (nextNodes.length === 0 ? EMPTY_PROCESS_NODES : nextNodes)
+    if (toolBlocks !== prev.toolBlocks || processNodes !== prev.processNodes) {
+      cacheRef.current = { toolBlocks, processNodes }
     }
     return cacheRef.current
   }, [active, members, nodeStore])
@@ -155,12 +183,13 @@ const GroupMembers = memo(function GroupMembers({ members, ...props }: SeatProps
 })
 
 const ProcessGroupHeader = memo(function ProcessGroupHeader({
-  groupKey, members, nodeStore, toolHighlights, sessionId, cwd, openFile,
+  groupKey, members, nodeStore, turnBlocks, toolHighlights, sessionId, cwd, openFile,
   useChatGroup, usePresentation, t, open, bodyId, toggle, expand,
 }: {
   readonly groupKey: GroupKey
   readonly members: readonly NodeReference[] | undefined
   readonly nodeStore: ChatNodeStore
+  readonly turnBlocks: readonly ToolCallBlock[] | undefined
   readonly toolHighlights?: ChatToolHighlights | undefined
   readonly sessionId?: SessionId | undefined
   readonly cwd?: string | undefined
@@ -181,9 +210,11 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({
     preparing: data?.summary.preparing === true,
     thinking: data === undefined || data.closed || data.summary.running !== undefined ? '' : thinkingTitle(data.summary, t),
   }, data !== undefined && !data.closed)
-  const toolBlocks = useGroupToolBlocks(members, nodeStore, !open && data !== undefined)
+  const { toolBlocks, processNodes } = useGroupHighlightInputs(members, nodeStore, !open && data !== undefined)
   const locale: 'zh' | 'en' = t('message.turnProcess.worked') === '已完成' ? 'zh' : 'en'
-  const highlights = useProcessHighlights(toolHighlights, toolBlocks, !open && data !== undefined, locale, cwd)
+  const highlights = useProcessHighlights(
+    toolHighlights, toolBlocks, !open && data !== undefined, locale, cwd, processNodes, undefined, turnBlocks,
+  )
   if (data === undefined) return null
   const label = data.closed ? processTitle(data.summary, t)
     : live.preparing ? t(`message.stepProcess.prepare.${live.activity === 'thinking' ? 'tools' : live.activity}`)
@@ -296,7 +327,8 @@ export const ChatGroupSeat = memo(function ChatGroupSeat({
       data-step-process data-group-expanded-mode={!grouped || undefined}>
       <div ref={headerRef}>
         <ProcessGroupHeader groupKey={groupKey} members={members} nodeStore={props.nodeStore}
-          toolHighlights={toolHighlights} sessionId={sessionId} cwd={props.cwd} openFile={props.openFile}
+          turnBlocks={presentation?.toolBlocks} toolHighlights={toolHighlights}
+          sessionId={sessionId} cwd={props.cwd} openFile={props.openFile}
           useChatGroup={useChatGroup} usePresentation={props.usePresentation} t={props.t}
           open={open} bodyId={bodyId} toggle={toggle} expand={expand} />
       </div>

@@ -1,15 +1,17 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react'
 import {
-  HoverCard, IconAgentsOutlineRegular, IconBranchOutlineRegular, IconChecklistOutlineRegular,
-  IconEditOutlineRegular, IconRefreshOutlineRegular, IconSparkleRegular, Tooltip,
+  HoverCard, IconAgentsOutlineRegular, IconAlarmClockOutlineRegular, IconArchiveOutlineRegular,
+  IconBranchOutlineRegular, IconChecklistOutlineRegular, IconClockOutlineRegular, IconDatabaseOutlineRegular,
+  IconEditOutlineRegular, IconPaperPlaneOutlineRegular, IconRefreshOutlineRegular, IconShieldOutlineRegular,
+  IconSparkleRegular, IconTerminalOutlineRegular, IconWarningOutlineRegular, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ToolCallBlock } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
-  ChatToolHighlights, ProcessHighlight, ProcessHighlightIcon,
+  ChatToolHighlights, ProcessHighlight, ProcessHighlightIcon, ProcessHighlightNode,
 } from '../contract/process-highlights.ts'
 import type { OpenFileOptions } from '../contract/slots.ts'
-import { extractToolHighlights } from '../conversation-nodes/process-highlights.ts'
+import { extractProcessHighlights } from '../conversation-nodes/process-highlights.ts'
 import { MAX_TOOL_CALL_TREE_DEPTH } from '../model/tool-call-tree.ts'
 import css from './ProcessHighlightsBar.module.css'
 
@@ -196,11 +198,55 @@ function revealCallInDom(
   })
 }
 
+function findScopedNode(
+  flowRoot: ParentNode,
+  groupScope: HTMLElement | null,
+  turnAttr: string | null,
+  nodeKey: string,
+): HTMLElement | null {
+  const escapedKey = cssEscape(nodeKey)
+  if (groupScope !== null) {
+    return groupScope.querySelector<HTMLElement>(`[data-chat-node-key="${escapedKey}"]`)
+  }
+  if (turnAttr !== null && turnAttr !== '') {
+    const inTurn = flowRoot.querySelector<HTMLElement>(
+      `[data-chat-turn="${cssEscape(turnAttr)}"][data-chat-node-key="${escapedKey}"], [data-chat-turn="${cssEscape(turnAttr)}"] [data-chat-node-key="${escapedKey}"]`,
+    )
+    if (inTurn !== null) return inTurn
+  }
+  return flowRoot.querySelector<HTMLElement>(`[data-chat-node-key="${escapedKey}"]`)
+}
+
+function revealNodeInDom(anchor: HTMLElement | null, nodeKey: string): void {
+  if (nodeKey === '') return
+  const flowRoot = anchor?.closest<HTMLElement>('[data-slot="conversation.chat.flow"]') ?? document
+  const groupScope = anchor?.closest<HTMLElement>('[data-step-process]') ?? null
+  const turnAttr = anchor?.closest<HTMLElement>('[data-chat-turn]')?.getAttribute('data-chat-turn') ?? null
+  const locate = (retriesLeft: number): void => {
+    const target = findScopedNode(flowRoot, groupScope, turnAttr, nodeKey)
+    if (target === null) {
+      if (retriesLeft > 0) nextFrame(() => { locate(retriesLeft - 1) })
+      return
+    }
+    const openedGroup = expandOwnGroup(target)
+    finishReveal(target, openedGroup)
+  }
+  nextFrame(() => {
+    nextFrame(() => {
+      locate(MAX_REVEAL_RETRIES)
+    })
+  })
+}
+
 function renderIcon(icon: ProcessHighlightIcon | undefined, tone: ProcessHighlight['tone']): ReactNode {
-  if (tone === 'error' || icon === 'error') {
+  if (icon === 'error' || (tone === 'error' && icon === undefined)) {
     return <span className={css.errorDot} aria-hidden="true" />
   }
   switch (icon) {
+    case 'shield':
+      return <span className={css.icon} aria-hidden="true"><IconShieldOutlineRegular size={12} /></span>
+    case 'warning':
+      return <span className={css.icon} aria-hidden="true"><IconWarningOutlineRegular size={12} /></span>
     case 'edit':
       return <span className={css.icon} aria-hidden="true"><IconEditOutlineRegular size={12} /></span>
     case 'github':
@@ -208,13 +254,26 @@ function renderIcon(icon: ProcessHighlightIcon | undefined, tone: ProcessHighlig
     case 'board':
       return <span className={css.icon} aria-hidden="true"><IconChecklistOutlineRegular size={12} /></span>
     case 'sync':
+    case 'retry':
       return <span className={css.icon} aria-hidden="true"><IconRefreshOutlineRegular size={12} /></span>
     case 'agent':
       return <span className={css.icon} aria-hidden="true"><IconAgentsOutlineRegular size={12} /></span>
+    case 'message':
+      return <span className={css.icon} aria-hidden="true"><IconPaperPlaneOutlineRegular size={12} /></span>
+    case 'terminal':
+      return <span className={css.icon} aria-hidden="true"><IconTerminalOutlineRegular size={12} /></span>
+    case 'schedule':
+      return <span className={css.icon} aria-hidden="true"><IconClockOutlineRegular size={12} /></span>
+    case 'memory':
+      return <span className={css.icon} aria-hidden="true"><IconDatabaseOutlineRegular size={12} /></span>
+    case 'bell':
+      return <span className={css.icon} aria-hidden="true"><IconAlarmClockOutlineRegular size={12} /></span>
+    case 'compaction':
+      return <span className={css.icon} aria-hidden="true"><IconArchiveOutlineRegular size={12} /></span>
     case 'tool':
       return <span className={css.icon} aria-hidden="true"><IconSparkleRegular size={12} /></span>
     default:
-      return null
+      return tone === 'warning' ? <span className={css.warningDot} aria-hidden="true" /> : null
   }
 }
 
@@ -225,6 +284,9 @@ export function useProcessHighlights(
   active: boolean,
   locale: 'zh' | 'en',
   cwd?: string,
+  nodes?: readonly ProcessHighlightNode[],
+  turnEndReason?: string,
+  turnBlocks?: readonly ToolCallBlock[],
 ): readonly ProcessHighlight[] {
   const subscribe = useCallback(
     (listener: () => void) => (toolHighlights === undefined ? () => {} : toolHighlights.revision.subscribe(listener)),
@@ -236,11 +298,19 @@ export function useProcessHighlights(
   )
   const revision = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   return useMemo(() => {
-    if (!active || blocks === undefined || blocks.length === 0) return EMPTY_HIGHLIGHTS
-    return toolHighlights !== undefined
-      ? toolHighlights.extract(blocks, { locale, cwd })
-      : extractToolHighlights(blocks, { locale, cwd })
-  }, [active, blocks, cwd, locale, revision, toolHighlights])
+    const hasBlocks = blocks !== undefined && blocks.length > 0
+    const hasNodes = nodes !== undefined && nodes.length > 0
+    if (!active || (!hasBlocks && !hasNodes && turnEndReason !== 'blocked')) return EMPTY_HIGHLIGHTS
+    const source = { blocks, nodes, turnEndReason }
+    const options = { locale, cwd, turnBlocks }
+    if (toolHighlights !== undefined) {
+      if (typeof toolHighlights.extractProcess === 'function') {
+        return toolHighlights.extractProcess(source, options)
+      }
+      return hasBlocks ? toolHighlights.extract(blocks, options) : EMPTY_HIGHLIGHTS
+    }
+    return extractProcessHighlights(source, options)
+  }, [active, blocks, nodes, turnEndReason, cwd, locale, revision, toolHighlights, turnBlocks])
 }
 
 export interface ProcessHighlightsBarProps {
@@ -289,18 +359,31 @@ export const ProcessHighlightsBar = memo(function ProcessHighlightsBar({
     revealCallInDom(stripRef.current, callId, blocks)
   }, [blocks, onExpand])
 
+  const revealNode = useCallback((nodeKey: string) => {
+    onExpand()
+    revealNodeInDom(stripRef.current, nodeKey)
+  }, [onExpand])
+
   const activate = useCallback((event: MouseEvent<HTMLButtonElement>, item: ProcessHighlight) => {
     event.stopPropagation()
     if (item.onActivate !== undefined) {
-      item.onActivate({ sessionId, openFile, revealCall })
+      item.onActivate({ sessionId, openFile, revealCall, revealNode })
       return
     }
     if (item.filePath !== undefined && item.filePath !== '') {
       openFile(item.filePath)
       return
     }
-    revealCall(item.callId)
-  }, [openFile, revealCall, sessionId])
+    if (item.callId !== undefined && item.callId !== '') {
+      revealCall(item.callId)
+      return
+    }
+    if (item.nodeKey !== undefined && item.nodeKey !== '') {
+      revealNode(item.nodeKey)
+      return
+    }
+    onExpand()
+  }, [onExpand, openFile, revealCall, revealNode, sessionId])
 
   if (highlights.length === 0) return null
 

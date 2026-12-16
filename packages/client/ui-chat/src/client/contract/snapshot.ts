@@ -3,6 +3,7 @@ import type {
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ChatConversationViewNode, ChatNodeDataMap, ChatNodeKind } from './chat-nodes.ts'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+import type { ProcessHighlightNode } from './process-highlights.ts'
 import type { TurnProcessSpec } from './turn-process.ts'
 
 export type {
@@ -101,6 +102,8 @@ export interface ChatTurnProcessPresentation {
   readonly hasInterleavedInput: boolean
   /** Root tool calls inside this Turn's collapsible process window, for collapsed-bar highlights. */
   readonly toolBlocks?: readonly ToolCallBlock[] | undefined
+  /** Non-tool process nodes inside this Turn's collapsible process window, for collapsed-bar highlights. */
+  readonly processNodes?: readonly ProcessHighlightNode[] | undefined
 }
 
 /** Compatibility projection backing the composer stats pills (StatsPills.tsx) and the legacy top-level snapshot fields. */
