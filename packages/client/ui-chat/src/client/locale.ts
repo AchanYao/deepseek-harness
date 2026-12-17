@@ -3,6 +3,18 @@
 /** Namespace for Chat target, node, statistics, and details copy. */
 export const NS = 'chat'
 
+/** Compact labels for the two locales supported by the tool highlight registry. */
+export const processHighlightLabels = {
+  zh: {
+    recovered: (count: number) => `${count} 项已恢复`,
+    failed: (count: number) => `${count} 项失败`,
+  },
+  en: {
+    recovered: (count: number) => `${count} recovered`,
+    failed: (count: number) => `${count} failed`,
+  },
+}
+
 /** Simplified Chinese dictionary and key-set source of truth. */
 export const zh = {
   'message.stepProcess.thinking': '正在分析请求',

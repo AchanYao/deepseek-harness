@@ -54,6 +54,13 @@
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 26%, transparent);
 }
 
+.chip[data-highlight-tone='warning'] {
+  flex-shrink: 0;
+  color: var(--dsw-alias-state-warn-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 26%, transparent);
+}
+
 .chip[data-highlight-tone='accent'] {
   color: var(--dsw-alias-state-business-primary);
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);
@@ -69,6 +76,11 @@
   .chip[data-highlight-tone='error']:hover {
     background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent);
     color: var(--dsw-alias-state-error-primary);
+  }
+
+  .chip[data-highlight-tone='warning']:hover {
+    background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 16%, transparent);
+    color: var(--dsw-alias-state-warn-primary);
   }
 
   .chip[data-highlight-tone='accent']:hover {
@@ -101,6 +113,15 @@
   border-radius: 50%;
   corner-shape: round;
   background: var(--dsw-alias-state-error-primary);
+}
+
+.warningDot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-alias-state-warn-primary);
 }
 
 .label {
@@ -147,6 +168,10 @@
 
 .popoverItem[data-highlight-tone='error'] {
   color: var(--dsw-alias-state-error-primary);
+}
+
+.popoverItem[data-highlight-tone='warning'] {
+  color: var(--dsw-alias-state-warn-primary);
 }
 
 .popoverItem[data-highlight-tone='accent'] {

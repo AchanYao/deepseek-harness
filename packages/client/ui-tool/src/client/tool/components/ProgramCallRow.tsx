@@ -97,7 +97,7 @@ export function ProgramCallRow({ t, toolName, block, highlights, expanded, colla
   const visibleHighlights = useMemo(() => {
     if (expanded || highlights === undefined || highlights.length === 0) return []
     return stateDetail !== null
-      ? highlights.filter(item => item.dedupeKey !== 'builtin:errors')
+      ? highlights.filter(item => item.dedupeKey !== 'builtin:errors' && item.dedupeKey !== 'builtin:blocked')
       : highlights
   }, [expanded, highlights, stateDetail])
   const shownHighlights = visibleHighlights.slice(0, 2)
@@ -139,6 +139,7 @@ export function ProgramCallRow({ t, toolName, block, highlights, expanded, colla
                       className={clsx(
                         css.highlightChip,
                         item.tone === 'error' && css.highlightError,
+                        item.tone === 'warning' && css.highlightWarning,
                         item.tone === 'accent' && css.highlightAccent,
                       )}
                       title={item.detail ?? item.label}

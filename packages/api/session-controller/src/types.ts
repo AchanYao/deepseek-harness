@@ -96,6 +96,12 @@ export type QueueAction =
   | { readonly kind: 'steer' }
   /** Move a queued occurrence only into the specified open turn. */
   | { readonly kind: 'steer-in-turn'; readonly turn: number }
+  /** Atomically combine two or more pending user occurrences in the same queue in place. */
+  | {
+    readonly kind: 'combine'
+    /** Ordered pending message identities in the same queue, starting with the request `itemId`. */
+    readonly itemIds: readonly MessageId[]
+  }
 
 /** One Session list entry. */
 export interface SessionSummary {

@@ -24,6 +24,7 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
     : undefined
   const canCollapse = turn?.status === 'closed'
     && turnProcess.foldable && turnProcess.hasContent && !turnProcessAlwaysOpen(node)
+  const reason = turn?.end?.data.reason.kind
   const locale: 'zh' | 'en' = t('message.turnProcess.worked') === '已完成' ? 'zh' : 'en'
   const highlights = useProcessHighlights(
     toolHighlights,
@@ -31,12 +32,13 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
     !open && canCollapse,
     locale,
     cwd,
+    turnProcess.processNodes,
+    reason,
   )
   const expandTurn = useCallback(() => {
     turnProcess.setOpen(true)
   }, [turnProcess])
   if (turn?.status !== 'closed') return null
-  const reason = turn.end?.data.reason.kind
   const stopped = reason === 'aborted' || reason === 'interrupted'
   const elapsedMs = turn.start === undefined || turn.end === undefined ? undefined
     : Math.max(1000, turn.end.time - turn.start.time)
@@ -81,6 +83,7 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
         {showHighlights && (
           <ProcessHighlightsBar
             highlights={highlights}
+            blocks={turnProcess.toolBlocks}
             maxVisible={3}
             variant="turn"
             sessionId={sessionId}

@@ -65,6 +65,12 @@
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 26%, transparent);
 }
 
+.highlightWarning {
+  color: var(--dsw-alias-state-warn-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 10%, transparent);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 26%, transparent);
+}
+
 .highlightAccent {
   color: var(--dsw-alias-state-business-primary);
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, transparent);

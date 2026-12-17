@@ -32,7 +32,7 @@ import type { ChatConversationViewNode, ChatNode, ChatNodeKind } from './chat-no
 import type {
   ChatNodeProcessSource, ChatNodeSource, ChatSnapshot, ChatTurnProcessPresentation, ToolCallBlock,
 } from './snapshot.ts'
-import type { ChatToolHighlights } from './process-highlights.ts'
+import type { ChatToolHighlights, ProcessHighlightNode } from './process-highlights.ts'
 import type {
   EventNoticeChainOwnerProps, EventNoticeHostInput, EventNoticeNavigationInjected, EventNoticeShellInput,
 } from './event-notice.ts'
@@ -303,6 +303,8 @@ export interface TurnProcessOwnerProps {
   setOpen(open: boolean): void
   /** Root tool calls inside this Turn's collapsible process window. */
   readonly toolBlocks?: readonly ToolCallBlock[] | undefined
+  /** Non-tool process nodes inside this Turn's collapsible process window. */
+  readonly processNodes?: readonly ProcessHighlightNode[] | undefined
 }
 
 /** Full props of one keyed Chat renderer. */

@@ -131,6 +131,7 @@ function SubCallList({ subCalls, t, toolHighlights, highlightRevision, ...branch
                     className={clsx(
                       css.omissionChip,
                       item.tone === 'error' && css.omissionChipError,
+                      item.tone === 'warning' && css.omissionChipWarning,
                       item.tone === 'accent' && css.omissionChipAccent,
                     )}
                   >

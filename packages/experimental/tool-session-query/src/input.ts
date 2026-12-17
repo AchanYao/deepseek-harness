@@ -144,9 +144,9 @@ function buildEventFilters(input: EventFilterInput): SessionEventMetadataFilter[
   return filters
 }
 
-function normalizeQuery(value: string): string {
+function normalizeQuery(value: string, scope: 'sessions' | 'events'): string {
   const query = value.trim().replace(/\s+/gu, ' ')
-  if (query.length === 0) {
+  if (scope === 'sessions' && query.length === 0) {
     throw new SessionQueryError(
       'session-search query must contain non-whitespace text',
       'SESSION_QUERY_INVALID_QUERY',
