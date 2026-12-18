@@ -654,7 +654,8 @@ export class SessionInputShell implements SessionInput {
    * Insert plain reference text over the pick-time span (scoped insert-text
    * event listener body; the plain-text reference path). The editor gains
    * ordinary characters — no chip node; the chip look is a scan-derived
-   * decoration, never state.
+   * decoration, never state. A completed `/name` insertion prepends a separating
+   * space when the character immediately before `span.start` is non-whitespace.
    * @param text - the plain reference text to splice in (e.g. `/name `).
    * @param span - pick-time span snapshot (detect coordinates).
    * @param keepCompleting - contract passenger; completion re-opening is
@@ -664,9 +665,12 @@ export class SessionInputShell implements SessionInput {
    * @returns whether the text was applied.
    */
   insertText(text: string, span: TokenSpan, keepCompleting = false): boolean {
-    void keepCompleting
     if (span.draftRev !== this.rev) return false
-    return this.draftEditor.replaceText(span, text)
+    const prev = span.start > 0 ? this.projection.detectText.slice(span.start - 1, span.start) : ''
+    const nextText = !keepCompleting && text.startsWith('/') && prev !== '' && !/\s/u.test(prev)
+      ? ` ${text}`
+      : text
+    return this.draftEditor.replaceText(span, nextText)
   }
 
   /**

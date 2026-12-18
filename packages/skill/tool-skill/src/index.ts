@@ -461,14 +461,19 @@ function assertPositiveInteger(name: string, value: number, minimum = 1): void {
   }
 }
 
+const SKILL_CJK_PUNCT = '，。？！；：、（）【】「」『』《》〈〉“”‘’'
+const SKILL_LEAD = `(?<=^|[\\s,;!?([{${SKILL_CJK_PUNCT}])`
+const SKILL_TRAIL_CLASS = `[\\s,;!?)\\]}${SKILL_CJK_PUNCT}]`
+const SKILL_TRAIL = `(?=$|${SKILL_TRAIL_CLASS}|[.:](?=$|${SKILL_TRAIL_CLASS}))`
 /**
- * A whitespace-bounded `/name` token (the public skill-name grammar) anywhere
- * in the text — the same word-boundary shape the transcript chip decoration
- * uses, so a gesture reads as one wherever it sits in the sentence. A second
- * `/` or any non-boundary character breaks the match, which keeps file paths
- * (`/usr/bin`) and fractions (`5/8`) out.
+ * A `/name` token (the public skill-name grammar) anywhere in the text,
+ * delimited by text edges, whitespace, or prose punctuation — matching the
+ * composer decoration and transcript chip matchers. A second `/`, word
+ * character, path or URL prefix (`.`, `~`, `@`, `#`, `:`, `\`), or extension
+ * suffix (`.md`, `:bar`) breaks the match, keeping paths (`/usr/bin`,
+ * `./plan`, `/plan.md`), URLs (`https://a.b/c`), and fractions (`5/8`) out.
  */
-const SKILL_GESTURE = /(^|\s)\/([a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|$)/g
+const SKILL_GESTURE = new RegExp(`${SKILL_LEAD}\\/([a-z0-9]+(?:-[a-z0-9]+)*)${SKILL_TRAIL}`, 'gu')
 
 /**
  * `/name` gesture tokens from the claimed user messages, deduplicated in
@@ -484,7 +489,7 @@ function invokedSkillNames(messages: readonly UserMessage[]): string[] {
     for (const block of message.content) {
       if (block.type !== 'text') continue
       for (const match of block.text.matchAll(SKILL_GESTURE)) {
-        const name = match[2]
+        const name = match[1]
         if (name !== undefined && !names.includes(name)) names.push(name)
       }
     }

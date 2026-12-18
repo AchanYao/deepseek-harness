@@ -1403,7 +1403,7 @@ describe('user-explicit invocation injection', () => {
       && (message.source as { name?: string }).name === 'shared-skill')).toBe(true)
   })
 
-  it('recognizes a mid-sentence gesture but not paths, fractions, or broken boundaries', async () => {
+  it('recognizes a mid-sentence or punctuation-bounded gesture but not paths, fractions, or broken boundaries', async () => {
     const { ctx, agent } = await invokeHarness()
     const decision = await proposeStep(ctx, agent, [
       gesture('please use /hidden-demo to answer this'),
@@ -1413,10 +1413,18 @@ describe('user-explicit invocation injection', () => {
       (message.source as { kind?: string; name?: string }).kind === 'skill-invocation'
       && (message.source as { name?: string }).name === 'hidden-demo')).toBe(true)
 
+    const punctuated = await proposeStep(ctx, agent, [
+      gesture('看看是如何的利用条件？/hidden-demo'),
+    ])
+    if (punctuated.kind !== 'enter') throw new Error('expected enter')
+    expect(punctuated.messages.some(message =>
+      (message.source as { kind?: string; name?: string }).kind === 'skill-invocation'
+      && (message.source as { name?: string }).name === 'hidden-demo')).toBe(true)
+
     const negative = await proposeStep(ctx, agent, [
       gesture('look under /hidden-demo/refs for the data'),
       gesture('the odds are 5/8 at best'),
-      gesture('see foo/hidden-demo too'),
+      gesture('see foo/hidden-demo ./hidden-demo /hidden-demo.md "/hidden-demo" too'),
     ])
     if (negative.kind !== 'enter') throw new Error('expected enter')
     expect(negative.messages.some(message =>
