@@ -9,8 +9,12 @@ import type {
 } from '../contract/process-highlights.ts'
 import { isSubagentDelegationTool } from '../contract/turn-process.ts'
 import { MAX_TOOL_CALL_TREE_DEPTH } from '../model/tool-call-tree.ts'
-import { processHighlightLabels } from '../locale.ts'
+import type { ChatFlowSlotProps } from '../contract/slots.ts'
 import { recoveredToolFailures } from './tool-recovery.ts'
+
+interface HighlightOptions extends ProcessHighlightExtractOptions {
+  readonly t: ChatFlowSlotProps['t']
+}
 
 const MAX_EXTRACTOR_RESULTS_PER_CALL = 4
 const MAX_HIGHLIGHTS_TOTAL = 16
@@ -404,7 +408,7 @@ function detectShellActions(command: string): ShellActionMatch[] {
       } else if (sub === 'switch' || sub === 'checkout') {
         if (!rest.includes('-h') && !rest.includes('--help')) {
           const branchArg = rest.find(item => !item.startsWith('-'))
-          const label = branchArg !== undefined ? `git ${sub} ${clipLabel(branchArg, 14)}` : `git ${sub}`
+          const label = branchArg !== undefined ? `${bin} ${sub} ${clipLabel(branchArg, 14)}` : `${bin} ${sub}`
           matches.push({ kind: 'git-write', dedupeKey: 'git:branch', label, tone: 'neutral', icon: 'github', priority: 1 })
         }
       } else if (sub === 'branch') {
@@ -632,7 +636,7 @@ function runNodeExtractors(
 function extractNonToolHighlights(
   nodes: readonly ProcessHighlightNode[],
   turnEndReason: string | undefined,
-  options: ProcessHighlightExtractOptions,
+  options: HighlightOptions,
   nodeExtractors: readonly NodeExtractorEntry[],
   byDedupe: Map<string, ProcessHighlight>,
   fallbackCallId: string,
@@ -884,8 +888,9 @@ function extractNonToolHighlights(
 
   if (retryAttempts > 0 && firstRetryKey !== '') {
     const significant = retryAttempts >= 2 || retryRateLimited || retryDelayMs >= RETRY_SIGNIFICANT_DELAY_MS
-    const suffix = retryRateLimited ? (isZh ? ' · 限流' : ' · 429') : ''
-    const label = isZh ? `重试 ×${retryAttempts}${suffix}` : `Retried ×${retryAttempts}${suffix}`
+    const label = options.t(retryRateLimited ? 'message.highlight.retryRateLimited' : 'message.highlight.retry', {
+      count: retryAttempts,
+    })
     mergeHighlight(byDedupe, {
       id: `retry:${firstRetryKey}`,
       dedupeKey: 'builtin:retry',
@@ -902,14 +907,14 @@ function extractNonToolHighlights(
 /**
  * Summarize tool calls, collapsed non-tool nodes, and Turn end state for collapsed Chat bars.
  * @param source - tool call trees, non-tool process nodes, and optional Turn end reason.
- * @param options - locale for labels and optional working and home directories for display paths.
+ * @param options - Chat translator, extractor locale, and optional directories for display paths.
  * @param extractors - additional tool-specific or wildcard extractors, in registration order.
  * @param nodeExtractors - additional non-tool node extractors, in registration order.
  * @returns up to 16 highlights in priority order, deduplicated by key, or an empty list if none apply.
  */
 export function extractProcessHighlights(
   source: ProcessHighlightSource,
-  options: ProcessHighlightExtractOptions,
+  options: HighlightOptions,
   extractors: readonly ExtractorEntry[] = [],
   nodeExtractors: readonly NodeExtractorEntry[] = [],
 ): readonly ProcessHighlight[] {
@@ -1118,13 +1123,12 @@ export function extractProcessHighlights(
 
   if (failures.length > 0) {
     const recovered = recoveredToolFailures(options.turnBlocks ?? blocks, options.cwd)
-    const labels = processHighlightLabels[options.locale]
     for (const resolved of [false, true]) {
       const items = failures.filter(item => recovered.has(item.callId) === resolved)
       const first = items[0]
       if (first === undefined) continue
       const count = items.length
-      const summary = resolved ? labels.recovered(count) : labels.failed(count)
+      const summary = options.t(resolved ? 'message.highlight.recovered' : 'message.highlight.failed', { count })
       const detail = items.slice(0, MAX_DETAIL_ITEMS)
         .map(item => `${shortToolName(item.toolName, options.locale)}${item.reason !== '' ? `: ${item.reason}` : ''}`)
         .join('\n')
@@ -1254,10 +1258,10 @@ export function extractProcessHighlights(
   }
 
   if (subagentCount > 0 && firstSubagentCallId !== '') {
-    const singleName = subagentCount === 1 ? subagentLabels[0] : undefined
-    const label = isZh
-      ? (subagentCount > 1 ? `子智能体 ×${subagentCount}` : singleName !== undefined ? `子智能体 · ${singleName}` : '子智能体')
-      : (subagentCount > 1 ? `Subagents ×${subagentCount}` : singleName !== undefined ? `Subagent · ${singleName}` : 'Subagent')
+    const name = subagentLabels[0]
+    const label = subagentCount > 1
+      ? options.t('message.highlight.subagents', { count: subagentCount })
+      : name !== undefined ? options.t('message.highlight.namedSubagent', { name }) : options.t('message.highlight.subagent')
     mergeHighlight(byDedupe, {
       id: `agent:${firstSubagentCallId}`,
       dedupeKey: 'builtin:subagents',
@@ -1314,13 +1318,13 @@ export function extractProcessHighlights(
 /**
  * Summarize tool calls for collapsed Chat bars.
  * @param blocks - tool call trees to scan, visiting each call ID at most once.
- * @param options - locale for labels and optional working and home directories for display paths.
+ * @param options - Chat translator, extractor locale, and optional directories for display paths.
  * @param extractors - additional tool-specific or wildcard extractors, in registration order.
  * @returns up to 16 highlights in priority order, deduplicated by key, or an empty list if none apply.
  */
 export function extractToolHighlights(
   blocks: readonly ToolCallBlock[],
-  options: ProcessHighlightExtractOptions,
+  options: HighlightOptions,
   extractors: readonly ExtractorEntry[] = [],
 ): readonly ProcessHighlight[] {
   return extractProcessHighlights({ blocks }, options, extractors)
@@ -1328,9 +1332,10 @@ export function extractToolHighlights(
 
 /**
  * Create a scoped Cordis registry for collapsed-bar tool and process-node highlights.
+ * @param t - Chat translator bound to the active locale.
  * @returns a fresh registry with built-in highlights and no custom extractors.
  */
-export function createChatToolHighlights(): ChatToolHighlights {
+export function createChatToolHighlights(t: ChatFlowSlotProps['t']): ChatToolHighlights {
   const entries: ExtractorEntry[] = []
   const nodeEntries: NodeExtractorEntry[] = []
   const revision = createSnapshotStore(0)
@@ -1369,10 +1374,10 @@ export function createChatToolHighlights(): ChatToolHighlights {
       }
     },
     extract(blocks: readonly ToolCallBlock[], options: ProcessHighlightExtractOptions): readonly ProcessHighlight[] {
-      return extractToolHighlights(blocks, options, entries)
+      return extractToolHighlights(blocks, { ...options, t }, entries)
     },
     extractProcess(source: ProcessHighlightSource, options: ProcessHighlightExtractOptions): readonly ProcessHighlight[] {
-      return extractProcessHighlights(source, options, entries, nodeEntries)
+      return extractProcessHighlights(source, { ...options, t }, entries, nodeEntries)
     },
   }
 }

@@ -22,7 +22,7 @@ function NoConversationWidthControls() {
 export function ConversationContent(props: ConversationContentProps) {
   const {
     sessionId, phase, hero, useSession, useSessions, useSessionStatus,
-    useWorkspaces, useInput, useComposerBlock, renderSlot, renderSlotChain,
+    useWorkspaces, useInput, useComposerBlock, useWorkspaceMark, renderSlot, renderSlotChain,
     moveDraft, t, useFactorySlot,
   } = props
   const session = useSession(snapshot => snapshot)
@@ -62,6 +62,7 @@ export function ConversationContent(props: ConversationContentProps) {
   // A plugin this package cannot import (ui-model-selection) says this session cannot
   // send; its reason is already localized by whoever raised it.
   const composerBlock = useComposerBlock(block => block)
+  const marked = useWorkspaceMark(registered => registered)
 
   // Publishes the two live measurements floating View chrome reads off the
   // scroll body: the seat's height as --dsh-composer-height, so controls clear
@@ -152,8 +153,8 @@ export function ConversationContent(props: ConversationContentProps) {
 
   const toggleWorkspacePicker = useCallback((): void => { setPickerOpen(open => !open) }, [])
   const heroShellElement = useMemo(
-    () => (hero ? <HeroShell t={t} renderSlot={renderSlot} headline={props.headline} /> : null),
-    [hero, t, renderSlot, props.headline],
+    () => (hero ? <HeroShell t={t} renderSlot={renderSlot} headline={props.headline} standalone={props.variant !== 'embedded'} /> : null),
+    [hero, t, renderSlot, props.headline, props.variant],
   )
   const viewsElement = useMemo(
     () => (sessionId === undefined ? null : <Views />),
@@ -169,6 +170,10 @@ export function ConversationContent(props: ConversationContentProps) {
       <WorkspaceChip
         buttonRef={pickerAnchor}
         label={chipTitle}
+        renderSlot={renderSlot}
+        // A mark describes this Session, so it shows only while the control names this Session's workspace: not on
+        // the placeholder, and not while a picked workspace is waiting for its own Session.
+        marked={marked && sessionId !== undefined && chipTitle !== undefined && !pendingWorkspaceExists}
         menuOpen={pickerOpen}
         onClick={toggleWorkspacePicker}
         t={t}

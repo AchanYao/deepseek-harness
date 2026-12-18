@@ -10,7 +10,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
   ChatToolHighlights, ProcessHighlight, ProcessHighlightIcon, ProcessHighlightNode,
 } from '../contract/process-highlights.ts'
-import type { OpenFileOptions } from '../contract/slots.ts'
+import type { ChatFlowSlotProps, OpenFileOptions } from '../contract/slots.ts'
 import { extractProcessHighlights } from '../conversation-nodes/process-highlights.ts'
 import { MAX_TOOL_CALL_TREE_DEPTH } from '../model/tool-call-tree.ts'
 import css from './ProcessHighlightsBar.module.css'
@@ -282,6 +282,7 @@ export function useProcessHighlights(
   toolHighlights: ChatToolHighlights | undefined,
   blocks: readonly ToolCallBlock[] | undefined,
   active: boolean,
+  t: ChatFlowSlotProps['t'],
   locale: 'zh' | 'en',
   cwd?: string,
   nodes?: readonly ProcessHighlightNode[],
@@ -309,8 +310,8 @@ export function useProcessHighlights(
       }
       return hasBlocks ? toolHighlights.extract(blocks, options) : EMPTY_HIGHLIGHTS
     }
-    return extractProcessHighlights(source, options)
-  }, [active, blocks, nodes, turnEndReason, cwd, locale, revision, toolHighlights, turnBlocks])
+    return extractProcessHighlights(source, { ...options, t })
+  }, [active, blocks, nodes, turnEndReason, cwd, t, locale, revision, toolHighlights, turnBlocks])
 }
 
 export interface ProcessHighlightsBarProps {

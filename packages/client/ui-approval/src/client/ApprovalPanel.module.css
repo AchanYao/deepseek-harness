@@ -204,6 +204,10 @@
   font-size: 11px;
 }
 
+.reject {
+  font-variant-numeric: tabular-nums;
+}
+
 @media (hover: hover) {
   .reject:hover:not(:disabled) {
     background: var(--dsw-alias-interactive-bg-hover-danger);

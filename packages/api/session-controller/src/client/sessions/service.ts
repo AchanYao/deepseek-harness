@@ -522,7 +522,7 @@ export class ClientSessions implements ISessions {
    *   turn is balanced Host-side with synthetic closers, and omission selects
    *   the latest completed-turn prefix), and whether to increment an
    *   inherited durable title, skipping numbers Host-listed titles already use,
-   *   before resolving, plus permission to start source migration and the child origin.
+   *   before resolving, plus permission to start source migration.
    *   `onCreated` observes a stored child even after Agent startup or Workspace attachment failed.
    * @returns the child session id.
    * @throws {SessionForkError} with the source id and creation outcome.
@@ -533,7 +533,6 @@ export class ClientSessions implements ISessions {
     increaseTitle?: boolean
     onCreated?: (childId: SessionId) => void
     allowMigration?: boolean
-    origin?: 'side'
   }): Promise<SessionId> {
     const sourceTitle = opts.increaseTitle
       ? this.list.getSnapshot().byId[opts.sessionId]?.title
@@ -542,7 +541,6 @@ export class ClientSessions implements ISessions {
       sessionId: opts.sessionId,
       ...(opts.atSeq === undefined ? {} : { atSeq: SessionSeq(opts.atSeq) }),
       ...(opts.allowMigration === undefined ? {} : { allowMigration: opts.allowMigration }),
-      ...(opts.origin === undefined ? {} : { origin: opts.origin }),
     }).catch((cause: unknown) => ({ ok: false as const, error: unexpectedForkFailure(cause) }))
     let childId: SessionId
     let failure: SessionForkError | undefined

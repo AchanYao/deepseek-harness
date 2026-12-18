@@ -275,8 +275,11 @@ Factory: conversation.content [ConversationContent]
 ├─ conversation.hero.frame [hoc]
 │  └─ id=pixel-whale [PixelWhale]
 ├─ conversation.hero.brand.mark
+├─ conversation.hero.headline [hoc]
+│  └─ id=account-greeting [HeroGreeting]
 ├─ conversation.hero.workspace
 │  └─ conversation.hero.workspace.directoryFlow
+├─ conversation.hero.workspace.mark [list, inline]
 ├─ conversation.hero.agentPreset
 └─ conversation.hero.options
 

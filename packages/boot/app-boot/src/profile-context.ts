@@ -13,6 +13,8 @@ export interface ProfilePnpmInvocation {
 
 /** Current profile facts; scheduling and mutation belong to their callers. */
 export interface ProfileContext {
+  /** Running dsh release when provided by the launcher. */
+  readonly runtimeVersion?: string
   readonly name: string
   /** Packaged applications supply their bundled runtime instead of a PATH executable. */
   readonly packageManager?: ProfilePnpmInvocation

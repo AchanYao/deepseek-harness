@@ -560,21 +560,20 @@ export class SessionManager {
    * Contract session.fork; on success merge the child into summaries
    * immediately (same synchronous-addressability guarantee as create).
    * Blankness starts provisionally true so the authoritative Host summary can
-   * preserve it or lower it after an exact cut before the first `turn/start`;
-   * only a `side` child records its source, as `parentSessionId`. Include a
-   * stored child even if Agent startup or Workspace attachment failed.
-   * @param opts - source session, optional exact inclusive boundary seq, permission to start migration, and child origin.
+   * preserve it or lower it after an exact cut before the first `turn/start`.
+   * The child records no source. A stored child is listed even if Agent
+   * startup or Workspace attachment failed.
+   * @param opts - source session, optional exact inclusive boundary seq, and permission to start migration.
    * @returns the fork result (the child session id).
    */
   async fork(
-    opts: { sessionId: SessionId; atSeq?: SessionSeq; allowMigration?: boolean; origin?: 'side' },
+    opts: { sessionId: SessionId; atSeq?: SessionSeq; allowMigration?: boolean },
   ): Promise<RemoteResult<{ sessionId: SessionId }>> {
     const source = this.summaries.find(s => s.sessionId === opts.sessionId)
     const result = await this.remote.session.fork({
       sessionId: opts.sessionId,
       ...opts.atSeq === undefined ? {} : { atSeq: opts.atSeq },
       ...opts.allowMigration === undefined ? {} : { allowMigration: opts.allowMigration },
-      ...opts.origin === undefined ? {} : { origin: opts.origin },
     })
     const childId = result.ok ? result.value.sessionId : publishedSessionId(result.error)
     if (childId !== undefined) {
@@ -582,7 +581,6 @@ export class SessionManager {
         agentAvailable: result.ok || result.error.code !== 'session/fork-start-failed',
         sessionId: childId, updatedAt: Date.now(), running: false, blank: true,
         ...(source?.cwd !== undefined ? { cwd: source.cwd } : {}),
-        ...(opts.origin === 'side' ? { origin: opts.origin, parentSessionId: opts.sessionId } : {}),
       } })
     }
     return result
