@@ -30,6 +30,7 @@ export const TurnProcessNodeView = memo(function TurnProcessNodeView({
     toolHighlights,
     turnProcess.toolBlocks,
     !open && canCollapse,
+    t,
     locale,
     cwd,
     turnProcess.processNodes,

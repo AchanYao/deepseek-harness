@@ -95,10 +95,6 @@
             {
               "type": "text",
               "text": "{{system}}"
-            },
-            {
-              "type": "text",
-              "text": "{{system}}"
             }
           ],
           "source": {
@@ -123,22 +119,16 @@
                 "contentIndex": 2
               },
               {
-                "name": "tool:workflow",
-                "order": 2600,
-                "state": "active",
-                "contentIndex": 3
-              },
-              {
                 "name": "tool:subagent",
                 "order": 2800,
                 "state": "active",
-                "contentIndex": 4
+                "contentIndex": 3
               },
               {
                 "name": "tools:sdk",
                 "order": 5000,
                 "state": "active",
-                "contentIndex": 5
+                "contentIndex": 4
               }
             ]
           },
@@ -1097,10 +1087,6 @@
                 {
                   "type": "text",
                   "text": "{{system}}"
-                },
-                {
-                  "type": "text",
-                  "text": "{{system}}"
                 }
               ],
               "source": {
@@ -1125,22 +1111,16 @@
                     "contentIndex": 2
                   },
                   {
-                    "name": "tool:workflow",
-                    "order": 2600,
-                    "state": "active",
-                    "contentIndex": 3
-                  },
-                  {
                     "name": "tool:subagent",
                     "order": 2800,
                     "state": "active",
-                    "contentIndex": 4
+                    "contentIndex": 3
                   },
                   {
                     "name": "tools:sdk",
                     "order": 5000,
                     "state": "active",
-                    "contentIndex": 5
+                    "contentIndex": 4
                   }
                 ]
               },

@@ -20,8 +20,18 @@ export interface TextRefRange {
   readonly trigger: '/' | '@'
 }
 
-/** Token matcher: a trigger char at line start or after whitespace, then a word-ish name (never crosses \n). */
-const TEXT_REF_RE = /(^|\s)([/@])([\w-]+)/g
+/** `@name` lexicon token matcher: `@` at line start or after whitespace, then a word-ish name. */
+const AT_REF_RE = /(^|\s)@([\w-]+)/g
+const SLASH_CJK_PUNCT = '，。？！；：、（）【】「」『』《》〈〉“”‘’'
+const SLASH_LEAD = `(?<=^|[\\s,;!?([{${SLASH_CJK_PUNCT}])`
+const SLASH_TRAIL_CLASS = `[\\s,;!?)\\]}${SLASH_CJK_PUNCT}]`
+const SLASH_TRAIL = `(?=$|${SLASH_TRAIL_CLASS}|[.:](?=$|${SLASH_TRAIL_CLASS}))`
+/**
+ * `/name` lexicon token matcher: delimited by text edges, whitespace, or prose
+ * punctuation (matching `dsh-tool-skill` and `dsh-client-ui-skill`), while
+ * keeping paths (`/nfs-hg/xxx`, `./plan`, `/plan.md`) and fractions (`5/8`) out.
+ */
+const SLASH_REF_RE = new RegExp(`${SLASH_LEAD}\\/([\\w-]+)${SLASH_TRAIL}`, 'gu')
 /** One `@` path token: a quoted path through its closing quote or line end, or an unquoted run. */
 const PATH_TOKEN_RE = /(^|\s)(@(?:"[^"\n]*"?|[^\s"]\S*))/g
 /**
@@ -59,18 +69,10 @@ function pathEnd(draft: string, start: number, token: string): number | undefine
   return next === draft.length || /\s/u.test(draft.charAt(next)) ? start + slash + 1 : undefined
 }
 /**
- * What may follow a `/name` token: whitespace or the draft end, the boundary
- * the host skill gesture (`dsh-tool-skill`) requires, so `/nfs-hg/xxx`,
- * `/plan.md`, and `/plan。` are prose, never a reference.
- */
-const SLASH_TOKEN_END_RE = /^(?:\s|$)/
-
-/**
  * Scan the draft for plain-text reference tokens against the hot lexicons.
- * Word-boundary discipline: the trigger must sit at the draft
- * start or after whitespace ('x/name' never matches); the name must be an
- * exact lexicon member; a `/name` token must end at whitespace or the draft
- * end ('/name/x' is a path, '/name。' is prose).
+ * A `/name` token must sit between text edges, whitespace, or prose punctuation
+ * ('x/name', '/name/x', and '/name.md' never match); an `@name` token must sit
+ * at the draft start or after whitespace; the name must be an exact lexicon member.
  * @param draft - draft text.
  * @param lexicon - per-trigger name lists; missing catalogs match no named tokens.
  * @returns matched ranges in draft order.
@@ -80,15 +82,27 @@ export function scanTextRefs(
 ): TextRefRange[] {
   if (draft === '') return []
   const out: TextRefRange[] = []
-  TEXT_REF_RE.lastIndex = 0
-  let m: RegExpExecArray | null
-  while ((m = TEXT_REF_RE.exec(draft)) !== null) {
-    const trigger = m[2] as '/' | '@'
-    const name = m[3] ?? ''
-    if (trigger === '/' && !SLASH_TOKEN_END_RE.test(draft.slice(m.index + m[0].length))) continue
-    if (lexicon.get(trigger)?.includes(name)) {
-      const start = m.index + (m[1]?.length ?? 0)
-      out.push({ start, end: start + 1 + name.length, trigger })
+  const slashNames = lexicon.get('/')
+  if (slashNames !== undefined && slashNames.length > 0) {
+    SLASH_REF_RE.lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = SLASH_REF_RE.exec(draft)) !== null) {
+      const name = m[1] ?? ''
+      if (slashNames.includes(name)) {
+        out.push({ start: m.index, end: m.index + 1 + name.length, trigger: '/' })
+      }
+    }
+  }
+  const atNames = lexicon.get('@')
+  if (atNames !== undefined && atNames.length > 0) {
+    AT_REF_RE.lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = AT_REF_RE.exec(draft)) !== null) {
+      const name = m[2] ?? ''
+      if (atNames.includes(name)) {
+        const start = m.index + (m[1]?.length ?? 0)
+        out.push({ start, end: start + 1 + name.length, trigger: '@' })
+      }
     }
   }
   PATH_TOKEN_RE.lastIndex = 0

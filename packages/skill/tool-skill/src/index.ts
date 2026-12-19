@@ -5,7 +5,7 @@
  */
 
 import type {} from '@deepseek-ai/dsh-working-directory'
-import type {} from '@deepseek-ai/dsh-tool-exec-host'
+import type {} from '@deepseek-ai/dsh-exec-host-policy'
 import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -53,6 +53,14 @@ declare module '@deepseek-ai/dsh-llm' {
   }
 }
 
+/**
+ * One lookup's options, with the host-switch decision its filter and rendering both use.
+ * @property switchable - whether the agent's model can run tool calls on more than one machine.
+ */
+interface SkillLookup extends SkillViewOptions {
+  readonly switchable: boolean
+}
+
 /** Durable entry list mirroring the rendered catalog lines, for non-model consumers. */
 function catalogSourceEntries(
   skills: SkillSummary[],
@@ -94,29 +102,34 @@ export function apply(ctx: Context, config: Config = {}): void {
   }
 
   // Project skills come from the checkout the agent's tool calls target. The agent is its own scope
-  // key, so the lookup resolves the layered registry exactly as this agent's composition sees it.
-  const lookupFor = async (agent: Agent, signal: AbortSignal): Promise<SkillViewOptions> => {
+  // key, so the lookup resolves the layered registry exactly as this agent's composition sees it. The
+  // host-switch decision is taken once, so a list recorded while the lookup awaits changes neither the filter
+  // nor the rendered directory of its results.
+  const lookupFor = async (agent: Agent, signal: AbortSignal): Promise<SkillLookup> => {
+    const canSwitch = ctx.get('execHostPolicy')?.canSwitchHosts(agent.session)
+    // Without the service nothing reports a switch, so no host is treated as the agent's only machine.
+    const switchable = canSwitch === true
+    const hostIsOnlyMachine = canSwitch === false
     const host = ctx.workingDirectory.host(agent.session)
-    return host === undefined
-      ? { cwd: await ctx.workingDirectory.ensure(agent, signal), signal, scope: agent }
-      : { cwd: host.cwd, host: host.id, signal, scope: agent }
+    if (host === undefined) return { cwd: await ctx.workingDirectory.ensure(agent, signal), switchable, signal, scope: agent }
+    return { cwd: host.cwd, host: host.id, hostIsOnlyMachine, switchable, signal, scope: agent }
   }
 
-  // While the model cannot switch hosts, the execution host a lookup names is the agent's only machine: a skill
-  // qualifies when its resources are in a directory on that host or at a URL, or when it has no resource base.
+  // On an agent's only machine, a skill qualifies when its resources are in a directory on that host or at a URL,
+  // or when it has no resource base.
   const usable = (lookup: SkillViewOptions, skill: SkillSummary): boolean => {
-    if (lookup.host === undefined || ctx.get('toolExecHosts')?.allowHostSwitch !== false) return true
+    if (lookup.host === undefined || lookup.hostIsOnlyMachine !== true) return true
     const base = skill.resourceBase
     return base === undefined || base.kind === 'url' || (base.kind === 'directory' && base.host === lookup.host)
   }
 
-  // A base directory names its host only while the model can switch hosts; one without a host is on this machine.
-  const located = (base: SkillResourceBase | undefined): { resourceBase?: SkillResourceBase } => {
+  // A base directory names its host only while the agent's model can switch hosts; one without a host is on this machine.
+  const located = (base: SkillResourceBase | undefined, lookup: SkillLookup): { resourceBase?: SkillResourceBase } => {
     if (base === undefined) return {}
     if (base.kind !== 'directory') return { resourceBase: { ...base } }
-    const toolExecHosts = ctx.get('toolExecHosts')
-    if (toolExecHosts?.allowHostSwitch !== true) return { resourceBase: { kind: 'directory', path: base.path } }
-    return { resourceBase: { kind: 'directory', path: base.path, host: base.host ?? toolExecHosts.localAlias } }
+    const execHostPolicy = ctx.get('execHostPolicy')
+    if (!lookup.switchable || execHostPolicy === undefined) return { resourceBase: { kind: 'directory', path: base.path } }
+    return { resourceBase: { kind: 'directory', path: base.path, host: base.host ?? execHostPolicy.localAlias } }
   }
 
   const skillTool = defineTool({
@@ -171,7 +184,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       if (!isSkillName(args.name)) {
         throw new ToolArgsError([`invalid skill name "${args.name}"`])
       }
-      const lookup = exec.agent === undefined ? { signal: exec.signal } : await lookupFor(exec.agent, exec.signal)
+      const lookup = exec.agent === undefined ? { signal: exec.signal, switchable: false } : await lookupFor(exec.agent, exec.signal)
       const summary = (await ctx.skills.list(lookup)).find(skill => skill.name === args.name && usable(lookup, skill))
       if (!summary || excludedSkills.has(args.name)) {
         throw new SkillError(`skill "${args.name}" is unknown or no longer available`, 'SKILL_NOT_FOUND')
@@ -189,7 +202,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       return {
         name: skill.name,
         provider: skill.provider,
-        ...located(skill.resourceBase),
+        ...located(skill.resourceBase, lookup),
         content: skill.content,
       }
     },
@@ -234,7 +247,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       if (skill === undefined || !isUserInvocable(skill) || !usable(lookup, skill)) continue
       const source: SkillInvocationSource = { kind: 'skill-invocation', name, form: 'instructions' }
       injections.push(createUserMessage({
-        content: [{ type: 'text', text: renderSkillContent({ ...skill, ...located(skill.resourceBase) }) }],
+        content: [{ type: 'text', text: renderSkillContent({ ...skill, ...located(skill.resourceBase, lookup) }) }],
         source,
       }))
     }
@@ -448,14 +461,19 @@ function assertPositiveInteger(name: string, value: number, minimum = 1): void {
   }
 }
 
+const SKILL_CJK_PUNCT = '，。？！；：、（）【】「」『』《》〈〉“”‘’'
+const SKILL_LEAD = `(?<=^|[\\s,;!?([{${SKILL_CJK_PUNCT}])`
+const SKILL_TRAIL_CLASS = `[\\s,;!?)\\]}${SKILL_CJK_PUNCT}]`
+const SKILL_TRAIL = `(?=$|${SKILL_TRAIL_CLASS}|[.:](?=$|${SKILL_TRAIL_CLASS}))`
 /**
- * A whitespace-bounded `/name` token (the public skill-name grammar) anywhere
- * in the text — the same word-boundary shape the transcript chip decoration
- * uses, so a gesture reads as one wherever it sits in the sentence. A second
- * `/` or any non-boundary character breaks the match, which keeps file paths
- * (`/usr/bin`) and fractions (`5/8`) out.
+ * A `/name` token (the public skill-name grammar) anywhere in the text,
+ * delimited by text edges, whitespace, or prose punctuation — matching the
+ * composer decoration and transcript chip matchers. A second `/`, word
+ * character, path or URL prefix (`.`, `~`, `@`, `#`, `:`, `\`), or extension
+ * suffix (`.md`, `:bar`) breaks the match, keeping paths (`/usr/bin`,
+ * `./plan`, `/plan.md`), URLs (`https://a.b/c`), and fractions (`5/8`) out.
  */
-const SKILL_GESTURE = /(^|\s)\/([a-z0-9]+(?:-[a-z0-9]+)*)(?=\s|$)/g
+const SKILL_GESTURE = new RegExp(`${SKILL_LEAD}\\/([a-z0-9]+(?:-[a-z0-9]+)*)${SKILL_TRAIL}`, 'gu')
 
 /**
  * `/name` gesture tokens from the claimed user messages, deduplicated in
@@ -471,7 +489,7 @@ function invokedSkillNames(messages: readonly UserMessage[]): string[] {
     for (const block of message.content) {
       if (block.type !== 'text') continue
       for (const match of block.text.matchAll(SKILL_GESTURE)) {
-        const name = match[2]
+        const name = match[1]
         if (name !== undefined && !names.includes(name)) names.push(name)
       }
     }

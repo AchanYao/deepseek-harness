@@ -483,6 +483,10 @@ it('keeps the macOS sidebar toggle in its top strip', () => {
   expect(screen.getByTestId('custom-brand-mark')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'New session' }))
   expect(shell.startSession).toHaveBeenCalledOnce()
+  expect(document.querySelector('[data-window-drag]')?.className).toContain('topStrip')
+  cleanup()
+  mountShell({ collapsed: true, width: 0 })
+  expect(document.querySelector('[class*="topStrip"]')?.hasAttribute('data-window-drag')).toBe(false)
 })
 
 it('wires the shell.leading controls to the shared sidebar actions', () => {

@@ -309,3 +309,21 @@ it('unsubscribes the lexicon and refuses the old binding after Session disposal'
   expect(b.shell.requestDraftInitialization({ prompt: 'late edit', clearPreviousDraft: true })).toBe('blocked')
   expect(() => b.hub.requestDraftInitialization(b.binding, { prompt: 'late edit' })).toThrow('retained Session binding')
 })
+
+it('prepends a separating space when insertText completes a slash token after non-whitespace', async () => {
+  const b = await fixture({ text: '看看条件？/pot', references: [] })
+  const source = catalog(['poteto-mode'])
+  const provider = b.ctx.plugin(TriggerProvider, { controller: controller(() => source.source) })
+  await provider.await()
+  expect(b.shell.insertText('/poteto-mode ', {
+    start: '看看条件？'.length, end: '看看条件？/pot'.length, draftRev: b.shell.snapshot.draftRev,
+  })).toBe(true)
+  expect(b.shell.draftSnapshot.text).toBe('看看条件？ /poteto-mode ')
+  await vi.waitFor(() => { expect(textReferences(b.shell)).toEqual(['/poteto-mode']) })
+
+  b.shell.setDraft('看看条件 /pot')
+  expect(b.shell.insertText('/poteto-mode ', {
+    start: '看看条件 '.length, end: '看看条件 /pot'.length, draftRev: b.shell.snapshot.draftRev,
+  })).toBe(true)
+  expect(b.shell.draftSnapshot.text).toBe('看看条件 /poteto-mode ')
+})

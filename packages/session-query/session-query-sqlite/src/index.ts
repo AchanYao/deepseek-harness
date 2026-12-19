@@ -57,6 +57,7 @@ import {
   requestFingerprint,
   sanitizeFtsText,
   SQLITE_MAX_PAGE_LIMIT,
+  SQLITE_PORTABLE_VARIABLE_LIMIT,
 } from './query.ts'
 
 export {
@@ -505,16 +506,22 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       try {
         db.exec('BEGIN IMMEDIATE')
         began = true
-        for (const id of persistentDeletes) this._deleteSession('persisted', id)
+        this._deleteSessions('persisted', [
+          ...persistentDeletes,
+          ...persistentChanges.map(entry => entry.loaded.header.id).filter(id => persistedById.has(id)),
+        ])
         for (const entry of persistentChanges) {
-          this._replacePersistedSession(entry.loaded, entry.revision, nextMainGeneration)
+          this._insertPersistedSession(entry.loaded, entry.revision, nextMainGeneration)
         }
         if (persistentChanges.length > 0 || persistentDeletes.length > 0) {
           db.prepare('UPDATE search_state SET global_generation = ? WHERE singleton = 1').run(nextMainGeneration)
         }
-        for (const row of liveDeletes) this._deleteSession('live', row.id as SessionId)
+        this._deleteSessions('live', [
+          ...liveDeletes.map(row => row.id),
+          ...liveChanges.map(entry => entry.header.id).filter(id => liveById.has(id)),
+        ])
         for (const { entry, generation, persisted } of liveReplacements) {
-          this._replaceLiveSession(entry, generation, persisted)
+          this._insertLiveSession(entry, generation, persisted)
         }
         db.exec('COMMIT')
       } catch (error: unknown) {
@@ -554,8 +561,9 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     try {
       db.exec('BEGIN IMMEDIATE')
       began = true
+      this._deleteSessions('persisted', batch.map(entry => entry.loaded.header.id).filter(id => persistedById.has(id)))
       for (const entry of batch) {
-        this._replacePersistedSession(entry.loaded, entry.revision, nextMainGeneration)
+        this._insertPersistedSession(entry.loaded, entry.revision, nextMainGeneration)
       }
       db.prepare('UPDATE search_state SET global_generation = ? WHERE singleton = 1').run(nextMainGeneration)
       db.exec('COMMIT')
@@ -747,23 +755,23 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     return row.global_generation
   }
 
-  private _deleteSession(source: 'persisted' | 'live', id: SessionId): void {
+  // FTS5 stores session_id UNINDEXED. Delete a whole batch per scan, not once per session.
+  private _deleteSessions(source: 'persisted' | 'live', ids: readonly string[]): void {
     const db = this._requireDb()
-    if (source === 'persisted') {
-      db.prepare('DELETE FROM persisted_docs WHERE session_id = ?').run(id)
-      db.prepare('DELETE FROM persisted_sessions WHERE id = ?').run(id)
-    } else {
-      db.prepare('DELETE FROM temp.live_docs WHERE session_id = ?').run(id)
-      db.prepare('DELETE FROM temp.live_sessions WHERE id = ?').run(id)
+    const prefix = source === 'persisted' ? 'persisted' : 'temp.live'
+    for (let start = 0; start < ids.length; start += SQLITE_PORTABLE_VARIABLE_LIMIT) {
+      const batch = ids.slice(start, start + SQLITE_PORTABLE_VARIABLE_LIMIT)
+      const placeholders = batch.map(() => '?').join(', ')
+      db.prepare(`DELETE FROM ${prefix}_docs WHERE session_id IN (${placeholders})`).run(...batch)
+      db.prepare(`DELETE FROM ${prefix}_sessions WHERE id IN (${placeholders})`).run(...batch)
     }
   }
 
-  private _replacePersistedSession(
+  private _insertPersistedSession(
     entry: ObservedPersistedData,
     revision: SessionPersistenceRevision,
     generation: number,
   ): void {
-    this._deleteSession('persisted', entry.header.id)
     const db = this._requireDb()
     db.prepare(`
       INSERT INTO persisted_sessions
@@ -792,8 +800,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     }
   }
 
-  private _replaceLiveSession(entry: ObservedSession, generation: number, persisted: boolean): void {
-    this._deleteSession('live', entry.header.id)
+  private _insertLiveSession(entry: ObservedSession, generation: number, persisted: boolean): void {
     const db = this._requireDb()
     db.prepare(`
       INSERT INTO temp.live_sessions

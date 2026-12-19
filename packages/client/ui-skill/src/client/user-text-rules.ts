@@ -13,12 +13,18 @@ declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
   }
 }
 
-/** Return one nearest confirmed slash token, retaining its original word boundaries. */
+const SKILL_CJK_PUNCT = '，。？！；：、（）【】「」『』《》〈〉“”‘’'
+const SKILL_LEAD = `(?<=^|[\\s,;!?([{${SKILL_CJK_PUNCT}])`
+const SKILL_TRAIL_CLASS = `[\\s,;!?)\\]}${SKILL_CJK_PUNCT}]`
+const SKILL_TRAIL = `(?=$|${SKILL_TRAIL_CLASS}|[.:](?=$|${SKILL_TRAIL_CLASS}))`
+const SKILL_TOKEN_SOURCE = `${SKILL_LEAD}\\/([\\w-]+)${SKILL_TRAIL}`
+
+/** Return one nearest confirmed slash token delimited by text edges, whitespace, or prose punctuation. */
 export const skillReferenceRule: UserTextRule<'skill'> = {
   id: 'skill',
   order: 20,
   match(text, from, context) {
-    const tokens = /(?<!\S)\/([\w-]+)(?!\S)/gu
+    const tokens = new RegExp(SKILL_TOKEN_SOURCE, 'gu')
     tokens.lastIndex = from
     let names: readonly string[] | undefined
     for (let token = tokens.exec(text); token !== null; token = tokens.exec(text)) {

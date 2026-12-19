@@ -116,12 +116,11 @@ describe('UserText projection', () => {
     expect(host.querySelectorAll('[data-ref-chip="session"]').length).toBe(2)
   })
 
-  it('keeps a punctuation-glued slash token plain and skips degenerate tokens', () => {
-    // The host skill gesture ends at whitespace or the text end, so `/plan。`
-    // never loads a skill; the bubble must not suggest otherwise.
-    const host = project('用 /plan。 试试 @。', [], ['plan'])
-    expect(host.querySelectorAll('[data-ref-chip]').length).toBe(0)
-    expect(host.textContent).toBe('用 /plan。 试试 @。')
+  it('decorates a punctuation-bounded slash token and skips degenerate tokens', () => {
+    const host = project('条件？/plan。 试试 @。', [], ['plan'])
+    expect([...host.querySelectorAll('[data-ref-chip]')].map(c => [c.getAttribute('data-ref-chip'), c.textContent]))
+      .toEqual([['skill', '/plan']])
+    expect(host.textContent).toBe('条件？/plan。 试试 @。')
   })
 
   it('decorates a slash token only when the host resolved it as a skill in that step', () => {

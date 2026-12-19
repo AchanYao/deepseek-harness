@@ -1,12 +1,7 @@
 /**
- * SessionInput shell: owns the per-session Lexical editor (text + chip
- * truth) and the pure SubmitMachine (phase/claim/attempt), and choreographs
- * everything between them — projections and InputState publication, the
- * scoped-event application verbs, the submit transaction plumbing
- * (adjudicate via the session's InputTriggerController; claim.submit; default
- * sink), the notice channel, and the draft persistence mirror.
- * Package-private; the hub alone constructs it and wires the scoped event
- * listeners onto it.
+ * Coordinates the Session's Lexical editor, submit state and draft persistence. The input hub owns
+ * construction and scoped event wiring.
+ * @see [Shell and standard props](../../../README.md#shell-and-standard-props)
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
@@ -659,7 +654,8 @@ export class SessionInputShell implements SessionInput {
    * Insert plain reference text over the pick-time span (scoped insert-text
    * event listener body; the plain-text reference path). The editor gains
    * ordinary characters — no chip node; the chip look is a scan-derived
-   * decoration, never state.
+   * decoration, never state. A completed `/name` insertion prepends a separating
+   * space when the character immediately before `span.start` is non-whitespace.
    * @param text - the plain reference text to splice in (e.g. `/name `).
    * @param span - pick-time span snapshot (detect coordinates).
    * @param keepCompleting - contract passenger; completion re-opening is
@@ -669,9 +665,12 @@ export class SessionInputShell implements SessionInput {
    * @returns whether the text was applied.
    */
   insertText(text: string, span: TokenSpan, keepCompleting = false): boolean {
-    void keepCompleting
     if (span.draftRev !== this.rev) return false
-    return this.draftEditor.replaceText(span, text)
+    const prev = span.start > 0 ? this.projection.detectText.slice(span.start - 1, span.start) : ''
+    const nextText = !keepCompleting && text.startsWith('/') && prev !== '' && !/\s/u.test(prev)
+      ? ` ${text}`
+      : text
+    return this.draftEditor.replaceText(span, nextText)
   }
 
   /**

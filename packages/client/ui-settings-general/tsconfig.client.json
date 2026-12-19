@@ -51,7 +51,7 @@
       "path": "../shortcuts/tsconfig.client.json"
     },
     {
-      "path": "../modules"
+      "path": "../modules/tsconfig.client.json"
     },
     {
       "path": "../ui-layout"

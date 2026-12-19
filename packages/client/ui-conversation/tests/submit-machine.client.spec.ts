@@ -424,8 +424,11 @@ describe('decorations: scanTextRefs', () => {
     expect(scanTextRefs('/goal/x /goal/ /goal.md', lexicon)).toEqual([])
   })
 
-  it('a "/" token glued to punctuation is not a reference: the host gesture is whitespace-bounded', () => {
-    expect(scanTextRefs('/goal。 then /goal, now', lexicon)).toEqual([])
+  it('a "/" token bounded by prose punctuation matches like the host gesture', () => {
+    const text = '条件？/goal。 then /goal, (/goal)'
+    expect(scanTextRefs(text, lexicon).map(r => text.slice(r.start, r.end))).toEqual([
+      '/goal', '/goal', '/goal',
+    ])
   })
 
   it('word boundary: a trigger glued to text never matches', () => {

@@ -25,7 +25,7 @@ Agents can discover and load skills during a session. For every Agent in the sco
 <a id="use-this-package"></a>
 ## Use this package
 
-Skill discovery, catalog updates, and explicit skill invocation use the Session's current working directory, or the checkout of the execution host its calls target, such as after `change_host`: the lookup names that execution host so a provider reads project skills there while installed skills stay on the local host. While the optional `ctx.toolExecHosts` service of the [tool execution hosts plugin](../../experimental/tool-exec-host/README.md) reports that the model can switch hosts, a loaded skill's base directory names its host. While it reports that the model cannot switch hosts, the selected execution host is the agent's only machine: the catalog, the `skill` tool, and `/name` invocation keep only skills whose resources are in a directory on that host or at a URL, or that have no resource base, and the filesystem provider reads that host's home skill roots instead of this machine's.
+Skill discovery, catalog updates, and explicit skill invocation use the Session's current working directory, or the checkout of the execution host its calls target, such as after `change_host`: the lookup names that execution host so a provider reads project skills there while installed skills stay on the local host. While the optional `ctx.execHostPolicy` service of the [tool execution hosts plugin](../../experimental/exec-host-policy/README.md) reports that the model can switch hosts, a loaded skill's base directory names its host. While it reports that the model cannot switch hosts, the selected execution host is the agent's only machine: the catalog, the `skill` tool, and `/name` invocation keep only skills whose resources are in a directory on that host or at a URL, or that have no resource base, and the filesystem provider reads that host's home skill roots instead of this machine's.
 
 Mount the plugin alongside the skill registry to give agents a session skill catalog and the `skill` loader tool. It requires `ctx.agents`, `ctx.tools`, and `ctx.skills`.
 
@@ -87,7 +87,7 @@ At each eligible `agent/pre-step` in the scopes that inherit its registration, t
 
 ### Invocation boundary
 
-The `/name` gesture listener scans only claimed user messages: a whitespace-bounded token naming a user-invocable skill in the workspace catalog injects the same `<skill_content>` rendering as a `user`-role instructions context appended after every other injection. Unknown names and user-disabled skills stay ordinary prose. This is the only entry point for `disable-model-invocation` skills, which the catalog and the `skill` tool never expose.
+The `/name` gesture listener scans only claimed user messages: a token delimited by text edges, whitespace, or prose punctuation naming a user-invocable skill in the workspace catalog injects the same `<skill_content>` rendering as a `user`-role instructions context appended after every other injection. Unknown names and user-disabled skills stay ordinary prose. This is the only entry point for `disable-model-invocation` skills, which the catalog and the `skill` tool never expose.
 
 </details>
 
@@ -244,7 +244,7 @@ Append-only; newly visible content follows the reusable request prefix and does 
 
 #### What the model sees
 
-A whitespace-bounded `/name` token anywhere in a claimed user message, naming a user-invocable skill in the workspace catalog, injects that skill's full `<skill_content>` rendering (the exact result-template shape above) as a `user`-role instructions context appended after every other injection of that step — background first, the material to act on last. Only direct user input is scanned, the check runs on the loaded definition, and unknown or user-disabled names stay ordinary prose. This is the sole entry point for `disable-model-invocation` skills, which the catalog and the `skill` tool never expose; the catalog's closing sentence tells the model to follow the injected block instead of re-loading it.
+A `/name` token delimited by text edges, whitespace, or prose punctuation anywhere in a claimed user message, naming a user-invocable skill in the workspace catalog, injects that skill's full `<skill_content>` rendering (the exact result-template shape above) as a `user`-role instructions context appended after every other injection of that step — background first, the material to act on last. Only direct user input is scanned, the check runs on the loaded definition, and unknown or user-disabled names stay ordinary prose. This is the sole entry point for `disable-model-invocation` skills, which the catalog and the `skill` tool never expose; the catalog's closing sentence tells the model to follow the injected block instead of re-loading it.
 
 #### Token effect
 

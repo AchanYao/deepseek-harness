@@ -193,7 +193,7 @@ export function apply(ctx: Context): void {
   const performancePolicy = new PerformanceUsagePolicy(chatSettings)
   ctx.effect(() => () => { transcriptView.dispose(); performancePolicy.dispose() })
   const performanceUsage = performancePolicy.mode
-  const chatToolHighlights = createChatToolHighlights()
+  const chatToolHighlights = createChatToolHighlights(t)
   ctx.provide('chatToolHighlights', chatToolHighlights)
   registerChatNodeRenderers(ctx, performanceUsage, chatToolHighlights)
   ctx.slots.registerFactory({

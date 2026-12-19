@@ -213,7 +213,7 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({
   const { toolBlocks, processNodes } = useGroupHighlightInputs(members, nodeStore, !open && data !== undefined)
   const locale: 'zh' | 'en' = t('message.turnProcess.worked') === '已完成' ? 'zh' : 'en'
   const highlights = useProcessHighlights(
-    toolHighlights, toolBlocks, !open && data !== undefined, locale, cwd, processNodes, undefined, turnBlocks,
+    toolHighlights, toolBlocks, !open && data !== undefined, t, locale, cwd, processNodes, undefined, turnBlocks,
   )
   if (data === undefined) return null
   const label = data.closed ? processTitle(data.summary, t)
