@@ -55,6 +55,7 @@ export class McpToolLoader {
     this.name = publicToolName(serverName, LOADER_RAW_NAME)
     this.tool = defineTool({
       name: this.name,
+      host: 'independent',
       description: `Add tools from MCP server ${serverName} to your tool list. The system prompt lists them under "On-demand tools from MCP server ${serverName}".`,
       guidance: { section: `mcp:${serverName}:tools`, order: 'MCP_SERVERS', text: () => this.catalog() },
       parameters: {

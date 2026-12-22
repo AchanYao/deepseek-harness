@@ -429,6 +429,7 @@ export function createMcpToolDefinition(
   const projections = new WeakMap<ToolExecution, PreparedProjection>()
   return {
     name,
+    host: 'independent',
     description,
     parameters: inputSchema,
     output: createOutput(rawName, supportedOutputSchema(options.outputSchema)),
