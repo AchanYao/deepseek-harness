@@ -157,6 +157,18 @@ const PROMPT_CACHE_KEY_MODE_GATE: Record<PiAiPromptCacheKeyMode, true> = {
 /** The `prompt_cache_key` modes a profile may name. */
 export const PROMPT_CACHE_KEY_MODES = Object.keys(PROMPT_CACHE_KEY_MODE_GATE) as readonly PiAiPromptCacheKeyMode[]
 
+/** How a Google model receives its thinking setting. */
+export type PiAiGoogleThinkingConfig = NonNullable<GoogleCompat['thinkingConfig']>
+
+/** Drift gate over {@link PiAiGoogleThinkingConfig}; a new upstream format fails compilation until named. */
+const GOOGLE_THINKING_CONFIG_GATE: Record<PiAiGoogleThinkingConfig, true> = {
+  level: true,
+  budget: true,
+}
+
+/** The Google `thinkingConfig` formats a profile may name. */
+export const GOOGLE_THINKING_CONFIGS = Object.keys(GOOGLE_THINKING_CONFIG_GATE) as readonly PiAiGoogleThinkingConfig[]
+
 /** The request-state placeholders a `chat_template_kwargs` value may name. */
 export type PiAiChatTemplateVar = Extract<ChatTemplateKwargValue, object>['$var']
 
@@ -358,6 +370,8 @@ const MISTRAL_COMPAT_GATE = {
 /** Disposition of every `GoogleCompat` field, which both Google protocols share. */
 const GOOGLE_COMPAT_GATE = {
   supportsStrictMode: 'offer',
+  thinkingConfig: 'offer',
+  requiresToolCallId: 'offer',
 } as const satisfies Record<keyof GoogleCompat, CompatDisposition>
 
 /**
@@ -555,6 +569,19 @@ export interface PiAiCompatProfile {
    * list. `anthropic-messages`.
    */
   supportsMidConvoToolChanges?: boolean
+  /**
+   * How a Google model takes its thinking setting: `level` sends
+   * `thinkingConfig.thinkingLevel` (Gemini 3+ and Gemma 4), while `budget`
+   * sends `thinkingConfig.thinkingBudget` in tokens (Gemini 2.5). Unset lets
+   * pi-ai infer from the model id; `google-generative-ai`, `google-vertex`.
+   */
+  thinkingConfig?: PiAiGoogleThinkingConfig
+  /**
+   * Whether Google function calls and responses must carry the tool call id.
+   * Unset lets pi-ai infer from the model id; `google-generative-ai`,
+   * `google-vertex`.
+   */
+  requiresToolCallId?: boolean
 }
 
 /** Compile-time constraint that `T` is `never`. */
