@@ -218,15 +218,8 @@ export function AppFrame({
   // Track-level transitions pause for the whole gesture: eased tracks would
   // detach the column edge from the pointer (AppFrame.module.css).
   const [dragging, setDragging] = useState(false)
-  // Track easing is scoped to discrete open/close and fold changes: data-animating
-  // goes up when the sidebar presentation or the rightbar track flips and comes down
-  // at transition end (timeout as the reduced-motion/covered-frame fallback).
-  // Steady-state viewport updates stay instant (AppFrame.module.css), and so
-  // does a toggle arriving together with a viewport change — that is the
-  // responsive auto-collapse firing mid window-resize, where easing would
-  // chase the live window edge. Adjusting state during render avoids a second
-  // synchronous child commit before paint while restarting the settle window on
-  // re-toggles.
+  // Animate discrete toggles only. A simultaneous viewport change indicates responsive collapse and
+  // must track resizing immediately. Restart the fallback timer when another toggle interrupts.
   const trackToggle = `${sidebarCollapsed}:${layoutInfo.rightbarTrack}:${centeredSidebar}`
   const [trackAnimation, setTrackAnimation] = useState({ token: 0, toggle: trackToggle, viewport })
   if (trackAnimation.viewport !== viewport) {

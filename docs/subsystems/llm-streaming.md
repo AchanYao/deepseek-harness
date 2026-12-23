@@ -214,6 +214,13 @@ type StreamChunk =
     reason: FinishReason
     /** Replay metadata for a successful response; see {@link ReplayEnvelope}. */
     replayState?: ReplayEnvelope
+    /**
+     * Opaque provider-issued request identifier of a successful response, for diagnostics.
+     * An `error` or `aborted` finish carries its identifiers in `reason.failure`.
+     */
+    requestId?: ProviderRequestId
+    /** Opaque provider-issued trace identifier of a successful response, for diagnostics. */
+    traceId?: ProviderTraceId
   }
 ```
 
@@ -225,13 +232,13 @@ type StreamChunk =
 
 `snapshot()` returns a detached immutable stream. `expandAssistantStream()` strictly checks record keys, member counts, indexes, timestamps, tool-call identity, and lossless JSON before recreating the exact timed chunk sequence. The Session log embeds this stream in `assistant/message` for a surface result or `assistant/attempt` for an attempt with no surface message.
 
-Process-local `agent/assistant-stream` frames carry live presentation. Durable replay and restore validation still expand the embedded settlement; token accounting and Host folds read the compact records directly. Record-level readers (`assistantStreamFirstTokenTime`, `assistantStreamHasVisibleContent`, `assistantStreamHasVisibleText`, `lastAssistantStreamChunk`, `assistantStreamChunks`, `joinAssistantStreamText`, `assembleAssistantStream`, and the per-run `runFirstTokenTime` and `runFirstVisibleTime`) answer consumer questions in one pass over the records with early exit, so a large history costs O(records) per settlement instead of O(members) expansion ([fold reference](../../packages/llm/llm/README.md)). `expandAssistantStream()` remains the validating path for records read at a durable boundary and for consumers that need every member.
+Process-local `agent/assistant-stream` frames carry live presentation. Durable replay and restore validation still expand the embedded settlement; telemetry, token accounting, and Host folds read the compact records directly. Record-level readers (`assistantStreamFirstTokenTime`, `assistantStreamHasVisibleContent`, `assistantStreamHasVisibleText`, `lastAssistantStreamChunk`, `assistantStreamChunks`, `joinAssistantStreamText`, `assembleAssistantStream`, and the per-run `runFirstTokenTime` and `runFirstVisibleTime`) answer consumer questions in one pass over the records with early exit, so a large history costs O(records) per settlement instead of O(members) expansion ([fold reference](../../packages/llm/llm/README.md)). `expandAssistantStream()` remains the validating path for records read at a durable boundary and for consumers that need every member.
 
 <a id="llmfailure"></a>
 
 ## `LlmFailure`
 
-Every thrown or in-band final-adapter failure normalizes to one serializable provider-neutral payload. `providerRetryAfterMs` is a validated positive delay requested by the provider, not a retry decision; `ProviderRequestId` is an opaque branded string for diagnostics.
+Every thrown or in-band final-adapter failure normalizes to one serializable provider-neutral payload. `providerRetryAfterMs` is a validated positive delay requested by the provider, not a retry decision; `ProviderRequestId` and `ProviderTraceId` are opaque branded strings for diagnostics, and a response may carry either, both, or neither. A failed response reports them in `LlmFailure.requestId` and `LlmFailure.traceId`; a successful response reports them as `requestId` and `traceId` on its `finish` chunk, and both reach the Session log inside the attempt's stream.
 
 ```ts type-equiv
 /** Serializable provider or transport failure facts; policy decides whether they are retryable. */
@@ -246,6 +253,8 @@ interface LlmFailure {
   readonly providerRetryAfterMs?: number
   /** Opaque provider-issued request identifier for diagnostics. */
   readonly requestId?: ProviderRequestId
+  /** Opaque provider-issued trace identifier for diagnostics; a response can carry it without a request identifier. */
+  readonly traceId?: ProviderTraceId
   /**
    * With code `IMAGE_OFFLOAD_REQUIRED`: how many more of the oldest retained
    * image occurrences the route needs offloaded before the same request fits
@@ -301,7 +310,7 @@ Every adapter MUST obey these, and every consumer may rely on them:
 
 - **`usage` before `finish`, nothing after `finish`.** Defer both to the provider's end-of-stream marker so a trailing usage-only chunk can't violate the ordering.
 - **Tool-call `arguments` stay raw JSON strings end-to-end.** Partial fragments stream via `argumentsDelta`; a provider that hands back parsed objects re-stringifies at `block-end`.
-- **Two sanctioned error paths, one `LlmFailure` type.** A failure may either THROW from `stream()` (transport/protocol errors) **or** end the stream with `finish {kind:'error'|'aborted', failure}` (provider in-band errors, for adapters that can't throw mid-stream). `LlmError.failure` carries the same `LlmFailure`. After the call selects its adapter, the stream preserves the exact thrown `Error` object and associates immutable facts plus the serving registration's immutable retry policy with that call; the agent loop commits the attempt stream as `assistant/attempt`, closes the failed step, and offers the error, facts, immutable prior-retried facts, serving policy, and turn signal to `agent/request-error`. A handling listener returns `{ kind: 'retry' }` after its awaited repair; absent recovery the structured failure becomes the turn error, and no surface Assistant message or tool side effect is committed for that attempt.
+- **Two sanctioned error paths, one `LlmFailure` type.** A failure may either THROW from `stream()` (transport/protocol errors) **or** end the stream with `finish {kind:'error'|'aborted', failure}` (provider in-band errors, for adapters that can't throw mid-stream). `LlmError.failure` carries the same `LlmFailure`. After the call selects its adapter, the stream preserves the exact thrown `Error` object and associates immutable facts plus the serving registration's immutable retry policy with that call; the agent loop commits the attempt stream as `assistant/attempt`, closes the failed step, and offers the error, facts, immutable prior-retried facts, serving policy, and turn signal to `agent/request-finish`. A handling listener returns `{ kind: 'retry' }` after its awaited repair; absent recovery the structured failure becomes the turn error, and no surface Assistant message or tool side effect is committed for that attempt.
 - **One adapter call is one provider attempt.** Adapters disable library retries. Agent-level recovery opens another durable numbered turn; direct `ctx.llm.stream()` callers remain single-attempt.
 - **Provider stalls are bounded at the transport.** Both shipping remote adapters expose positive finite `streamIdleTimeoutMs` with a five-minute default. The watchdog arms only while iterator `next()` is outstanding, uses one stable signal for the whole request, maps its own expiry to `TIMEOUT`, and keeps an earlier caller abort as `ABORTED`.
 - **Context overflow has one canonical code.** Both DeepSeek adapters classify explicit provider detail through `isContextWindowExceededError()` and surface `CONTEXT_WINDOW_EXCEEDED`, whether the failure arrives as a thrown HTTP `LlmError` or an in-band finish error. Consumers route on the code, never provider text.
@@ -315,7 +324,7 @@ Retry configuration resolves before route registration into an immutable discrim
 
 ## `AppIdentity` — app attribution
 
-[`attributionHeaders()`](../../packages/llm/llm/src/attribution.ts) builds the `User-Agent` header from the public product name, package version and repository URL in `APP_IDENTITY`. The header does not include the profile name, Session identity or user information.
+The static public application identity every adapter sends to providers ([`packages/llm/llm/src/attribution.ts`](../../packages/llm/llm/src/attribution.ts)). `attributionHeaders(identity?)` maps it to the standard `User-Agent` header only; OpenRouter-specific app attribution headers are intentionally not supported by this contract. The default `APP_IDENTITY` sources its version from the package manifest; every field is a public product fact - no secrets, paths, session ids, or per-user identifiers, and nothing per-request may influence the values. `APP_IDENTITY.suffix` reads `DSH_USER_AGENT_SUFFIX` on each use, and `userAgent()` appends it after the comment; a value that is not an RFC 9110 product token fails the request. The `dsh` launcher sets it to `dsh-profile/<profile>` before any plugin loads, percent-encoding profile-name bytes outside `tchar` and `%` itself, so Desktop sends `deepseek-harness/<version> (+<url>) dsh-profile/desktop` and a profile named `my web` sends `dsh-profile/my%20web`. A dsh subagent child reports its own profile, because child processes do not inherit `DSH_*` variables.
 
 ```ts type-equiv
 /**
@@ -332,6 +341,8 @@ interface AppIdentity {
   version: string
   /** Repository home URL of the app, used as the `User-Agent` comment. */
   url: string
+  /** RFC 9110 product token appended after the comment, such as `dsh-profile/web`. */
+  suffix?: string | undefined
 }
 ```
 
@@ -339,11 +350,11 @@ interface AppIdentity {
 
 ## `TokenUsage`
 
-When `outputTokensScope` is `turn`, `outputTokens` covers the entire turn. Do not use the last step’s timing to calculate its decode rate. Counts are **disjoint**: `inputTokens` is uncached input only; cached input is reported separately, and billed input is the sum of the three. Adapters whose providers fold cache hits into a single prompt total (DeepSeek's `prompt_tokens`) subtract them back out. Optional `totalTokens` is an exact aggregate prompt-plus-output count preserved from the provider or reconstructed from authoritative aggregate counters; adapters omit it when unavailable or inconsistent. `reasoningTokens`, when present, is informational detail already included in `outputTokens`; totals must not add it again.
+Per-call token accounting. Counts are **disjoint**: `inputTokens` is uncached input only; cached input is reported separately, and billed input is the sum of the three. Adapters whose providers fold cache hits into a single prompt total (DeepSeek's `prompt_tokens`) subtract them back out. Optional `totalTokens` is an exact aggregate prompt-plus-output count preserved from the provider or reconstructed from authoritative aggregate counters; adapters omit it when unavailable or inconsistent. `reasoningTokens`, when present, is informational detail already included in `outputTokens`; totals must not add it again.
 
 ```ts type-equiv
 /**
- * Token accounting reported by an adapter (cache fields are optional).
+ * Token accounting for one model call (cache fields are optional).
  *
  * Counts are DISJOINT: `inputTokens` is uncached input only; cached input is
  * reported separately as `cacheReadTokens`/`cacheWriteTokens` (billed input =
@@ -353,10 +364,8 @@ When `outputTokensScope` is `turn`, `outputTokens` covers the entire turn. Do no
 interface TokenUsage {
   inputTokens: number
   outputTokens: number
-  /** Output spans the adapter’s whole turn rather than the current step. */
-  outputTokensScope?: 'turn'
   /**
-   * Exact total including aggregate prompt and output tokens.
+   * Exact full-call total including aggregate prompt and output tokens.
    *
    * Adapters preserve a provider total or derive it from authoritative
    * aggregate prompt/output counters; they omit it when unavailable or
@@ -721,7 +730,11 @@ Why a model response stopped is a merge-extensible reason. Terminal provider fai
 interface FinishReasonMap {
   'stop': { kind: 'stop' }
   'tool-calls': { kind: 'tool-calls' }
-  'max-tokens': { kind: 'max-tokens' }
+  /**
+   * The response reached its output cap. `maxTokens` is the cap the adapter received when `LlmRuntime`
+   * lowered it below the request's `maxTokens` to fit the context window; absent when it sent the request's cap.
+   */
+  'max-tokens': { kind: 'max-tokens'; maxTokens?: number }
   'aborted': { kind: 'aborted'; failure: LlmFailure }
   'error': { kind: 'error'; failure: LlmFailure }
 }
@@ -866,10 +879,6 @@ interface LlmCallConfigAdapterDefaults {
 }
 ```
 
-## Official DeepSeek request extensions
-
-The official DeepSeek adapter sends `x-deepseek-harness-compact` for compaction requests. It does not attach session logs or plugin package inventories.
-
 ## Pi-ai request headers
 
 `PiAiRequestHeaderContext` contains the prepared call's provider, model, resolved model `baseURL`, and optional Session id and auxiliary purpose. It is immutable, contains no messages or authentication fields, and accompanies a request-owned `Headers` object in the synchronous `llm-pi-ai/request-headers` waterfall. The [adapter's request-header documentation](../../packages/llm/llm-pi-ai/README.md#request-headers) defines contribution ownership, attribution precedence, and failure behavior. This extension point is specific to pi-ai inference requests.
@@ -1000,6 +1009,38 @@ declare abstract class LlmAdapter {
 ## Cordis API
 
 Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnpm run verify-cordis-catalog` in doc-sync; regenerate with `pnpm run gen-cordis-catalog`) — the language sides differ only in locale-specific paired document paths. Signature blocks use a `ts cordis-catalog` fence and keep the original source JSDoc; dispatch modes are defined in the [primer](../cordis-primer.md#dispatch-modes), and the framework-inherited `ctx` API lives in [cordis-api/inherited.md](../cordis-api/inherited.md).
+
+<a id="ctxauxiliarymodel--auxiliarymodel"></a>
+
+### `ctx.auxiliaryModel` — `AuxiliaryModel`
+
+Profile preferences and active declarations for auxiliary tasks.
+
+```ts cordis-catalog
+/**
+ * Read active task metadata without querying any provider.
+ * @returns tasks in declaration order.
+ */
+list(): AuxiliarySlotDescriptor[]
+
+/**
+ * Preview Automatic against already loaded provider listings without contacting a provider.
+ * @param catalog - advertised models by provider. A null list marks a provider lookup failure.
+ * @returns the first listed route, 'primary' after exhausting the candidates, or null on a blocked lookup.
+ */
+previewAutomatic( catalog: ReadonlyMap<string, readonly { id: string }[] | null>, ): { provider: string; model: string } | 'primary' | null
+
+/**
+ * Attach one independently configured preference row. The task may load before or after it.
+ * @param task - stable name passed to bindSlot.
+ * @param read - read this row's current model and effort at the start of each operation.
+ * @returns a disposer that restores the task's declared defaults.
+ * @throws If another row already supplies preferences for the same task.
+ */
+registerPreference(task: string, read: () => AuxiliaryTaskPreference): () => void
+```
+
+Source: [`packages/llm/auxiliary-model/src/index.ts`](../../packages/llm/auxiliary-model/src/index.ts)
 
 <a id="ctxllm--llmruntime"></a>
 
@@ -1201,6 +1242,26 @@ register(provider: string, profile: PiAiProviderProfile): PiAiProviderRegistrati
 ```
 
 Source: [`packages/llm/llm-pi-ai/src/registry.ts`](../../packages/llm/llm-pi-ai/src/registry.ts)
+
+<a id="auxiliary-model-events"></a>
+
+### `auxiliary-model/*` events
+
+<a id="auxiliary-modelchanged--emit"></a>
+
+#### `auxiliary-model/changed` — emit
+
+Active auxiliary tasks changed. Read the current declarations with list().
+
+```ts cordis-catalog
+/**
+ * Active auxiliary tasks changed. Read the current declarations with list().
+ * @mode emit
+ */
+'auxiliary-model/changed'(): void
+```
+
+Source: [`packages/llm/auxiliary-model/src/types.ts`](../../packages/llm/auxiliary-model/src/types.ts)
 
 <a id="llm-events"></a>
 

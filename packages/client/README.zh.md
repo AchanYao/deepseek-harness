@@ -47,6 +47,7 @@ kind: "package-group"
 | [`ui-session-status/`](ui-session-status/README.zh.md) | 在宿主内存中保存阅读提醒，并把运行状态、生效的待交互请求和共享提醒汇总为会话状态表，通过 `useSessionStatus` 提供 | `ctx.sessionStatus` / `ctx.uiSession.sessionStatus` |
 | [`ui-theme/`](ui-theme/README.zh.md) | 应用所选颜色主题 | — |
 | [`ui-primitives/`](ui-primitives/README.zh.md) | 提供共享 React 控件、图标与内容渲染器 | — |
+| [`ui-code-viewer/`](ui-code-viewer/README.zh.md) | `code.viewer` Factory 的提供者：带语法高亮、查找与复制的只读 CodeMirror 查看器 | — |
 | [`ui-attachment/`](ui-attachment/README.zh.md) | 注册输入框与消息图片的附件呈现 | — |
 | [`ui-layout/`](ui-layout/README.zh.md) | 排列应用的主要区域 | — |
 | [`ui-device-info/`](ui-device-info/README.zh.md) | 按需读取当前页面的浏览器和设备信息 | `ctx.deviceInfo` |
@@ -98,7 +99,7 @@ kind: "package-group"
 | [`ui-action-cards/`](ui-action-cards/README.zh.md) | 展示已完成回答下方的卡片框架、种类正文，以及隐藏卡片代码块的层 | — |
 | [`ui-creation-recommendations/`](ui-creation-recommendations/README.zh.md) | 展示个性化页面卡片正文、位置选择和撤销 | — |
 | [`ui-plugin-recommendations/`](ui-plugin-recommendations/README.zh.md) | 展示官方插件卡片正文：目录文本与启用 | — |
-| [`ui-directory-picker-browse/`](ui-directory-picker-browse/README.zh.md) | `directory.browser.web` Factory 的提供者：应用内「选择工作区目录」对话框 | — |
+| [`ui-directory-picker-browse/`](ui-directory-picker-browse/README.zh.md) | `directory.browser.web` Factory 的提供者：应用内「选择文件夹」对话框 | — |
 | [`ui-directory-picker-native/`](ui-directory-picker-native/README.zh.md) | `directory.browser.native` Factory 的提供者：无渲染的桌面或 Host OS 选择器驱动器 | — |
 | [`ui-open-in-app/`](ui-open-in-app/README.zh.md) | 在已安装应用中打开工作区目录的会话标题栏拆分按钮，以及文档预览里用默认应用打开单个文件的控件 | — |
 | [`ui-context-menu/`](ui-context-menu/README.zh.md) | 带捕获目标的类型化、可由插件扩展的右键上下文菜单 | `ctx.contextMenus` |

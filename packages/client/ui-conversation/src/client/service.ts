@@ -59,6 +59,12 @@ export interface IConversation {
    */
   updateQueue(itemId: MessageId, action: QueueAction): Promise<void>
   /**
+   * Wake an idle Agent to consume its already-pending queued messages in original
+   * order without inserting a new prompt.
+   * @returns completion; failures reject with the Session RemoteError.
+   */
+  resumeQueue(): Promise<void>
+  /**
    * Cancel the scoped session's in-flight turn while preserving its pending Queue.
    * @returns completion; failures reject as in send.
    */
@@ -574,6 +580,13 @@ export class ConversationController extends Service implements IConversation {
         reason,
       )
     }
+  }
+
+  /** Wake an idle Agent to consume already-pending queued messages in original order. */
+  async resumeQueue(): Promise<void> {
+    const session = this.scopedSession('resumeQueue')
+    const result = await session.resumeQueue()
+    if (!result.ok) throw result.error
   }
 
   /** Cancel the scoped session's in-flight turn while preserving Queue (failures land in promptError and reject, as in send). */

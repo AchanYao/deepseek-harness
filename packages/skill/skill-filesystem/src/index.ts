@@ -661,7 +661,7 @@ class SkillWatchManager {
         entry.listeners.clear()
         try {
           watcher.close()
-        } catch {
+        } catch (_closeError) {
           // Best-effort close on broken native directory watcher; fallback poller remains active.
         }
       })

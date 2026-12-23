@@ -1,4 +1,5 @@
 // Auxiliary-call mechanism adapted from kermanx/dsh-progress-check (MIT).
+import type { AuxiliarySlot } from '@deepseek-ai/dsh-auxiliary-model'
 import type { Context } from '@deepseek-ai/cordis'
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import { ZodError } from 'zod'
@@ -15,6 +16,7 @@ declare module '@deepseek-ai/dsh-llm/types' {
 
 interface SummaryInput {
   draft: IntervalReport
+  slot: AuxiliarySlot
   request: StoredRequest
   children: readonly IntervalReport[]
   previous: Summary | undefined
@@ -139,12 +141,16 @@ export async function summarizeReport(
   signal: AbortSignal,
 ): Promise<Summary> {
   const { draft, request: snapshot, children, previous, settings, record } = input
-  const overrideProvider = settings.reportProvider && settings.reportModel ? settings.reportProvider : undefined
-  const overrideModel = settings.reportProvider && settings.reportModel ? settings.reportModel : undefined
-  const hasModelOverride = overrideProvider !== undefined && overrideModel !== undefined
+  const override = settings.reportProvider && settings.reportModel
+    ? { provider: settings.reportProvider, model: settings.reportModel }
+    : undefined
+  const hasModelOverride = override !== undefined
+  const resolvedSlot = override !== undefined
+    ? undefined
+    : await input.slot.resolve({ provider: snapshot.provider, model: snapshot.model }, signal)
+  const model = resolvedSlot?.route ?? override ?? { provider: snapshot.provider, model: snapshot.model }
   const route = {
-    provider: overrideProvider ?? snapshot.provider,
-    model: overrideModel ?? snapshot.model,
+    ...model,
     purpose: 'timeline-report' as const,
     ...(snapshot.sessionId === undefined ? {} : { sessionId: snapshot.sessionId }),
   }
@@ -203,18 +209,24 @@ export async function summarizeReport(
       signal.throwIfAborted()
       let modelContextWindow: number | undefined
       const prepared = await llm.prepareCall(
-        { provider: route.provider, model: route.model },
+        model,
         signal,
-        (_controls, model) => {
-          const cw = (model as { contextWindow?: number }).contextWindow
+        (controls, info) => {
+          const cw = (info as { contextWindow?: number }).contextWindow
           if (typeof cw === 'number' && Number.isFinite(cw) && cw > 0) modelContextWindow = cw
+          if (resolvedSlot !== undefined) {
+            return {
+              ...resolvedSlot.configure(controls, info),
+              maxTokens: Math.min(info.defaultMaxTokens ?? settings.reportMaxTokens, settings.reportMaxTokens),
+            }
+          }
           const requested = settings.reportReasoningEffort
-          const effort = model.reasoning?.efforts.find(item => item.id === requested)?.id
+          const effort = info.reasoning?.efforts.find(item => item.id === requested)?.id
           if (requested !== undefined && effort === undefined)
             throw new Error(`Timeline report model ${route.model} does not support reasoning effort "${requested}".`)
           return {
             ...(effort === undefined ? {} : { reasoningEffort: effort }),
-            maxTokens: Math.min(model.defaultMaxTokens ?? settings.reportMaxTokens, settings.reportMaxTokens),
+            maxTokens: Math.min(info.defaultMaxTokens ?? settings.reportMaxTokens, settings.reportMaxTokens),
           }
         },
       )
