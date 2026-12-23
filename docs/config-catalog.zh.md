@@ -2880,7 +2880,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-llm-pi-ai`
 
 - `inject`: `llm`
-- `refs`: `Api` (`@earendil-works/pi-ai`) · `CacheRetention` (`@earendil-works/pi-ai`) · `ChatTemplateKwargValue` (`@earendil-works/pi-ai`) · `Model` (`@earendil-works/pi-ai`) · `ModelThinkingLevel` (`@earendil-works/pi-ai`) · `OpenAICompletionsCompat` (`@earendil-works/pi-ai`) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · `ThinkingBudgets` (`@earendil-works/pi-ai`) · `Transport` (`@earendil-works/pi-ai`) · `Volatile` (`@deepseek-ai/cordis`)
+- `refs`: `Api` (`@earendil-works/pi-ai`) · `CacheRetention` (`@earendil-works/pi-ai`) · `ChatTemplateKwargValue` (`@earendil-works/pi-ai`) · `GoogleCompat` (`@earendil-works/pi-ai`) · `Model` (`@earendil-works/pi-ai`) · `ModelThinkingLevel` (`@earendil-works/pi-ai`) · `OpenAICompletionsCompat` (`@earendil-works/pi-ai`) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · `ThinkingBudgets` (`@earendil-works/pi-ai`) · `Transport` (`@earendil-works/pi-ai`) · `Volatile` (`@deepseek-ai/cordis`)
 - `source`: [`packages/llm/llm-pi-ai/src/config.ts`](../packages/llm/llm-pi-ai/src/config.ts)
 
 ```ts config-catalog
@@ -3194,6 +3194,19 @@ export interface PiAiCompatProfile {
    * list. `anthropic-messages`.
    */
   supportsMidConvoToolChanges?: boolean
+  /**
+   * How a Google model takes its thinking setting: `level` sends
+   * `thinkingConfig.thinkingLevel` (Gemini 3+ and Gemma 4), while `budget`
+   * sends `thinkingConfig.thinkingBudget` in tokens (Gemini 2.5). Unset lets
+   * pi-ai infer from the model id; `google-generative-ai`, `google-vertex`.
+   */
+  thinkingConfig?: PiAiGoogleThinkingConfig
+  /**
+   * Whether Google function calls and responses must carry the tool call id.
+   * Unset lets pi-ai infer from the model id; `google-generative-ai`,
+   * `google-vertex`.
+   */
+  requiresToolCallId?: boolean
 }
 
 /** One request modality a pi-ai model may accept. */
@@ -3227,6 +3240,9 @@ export type PiAiThinkingTokenBudgetField = NonNullable<OpenAICompletionsCompat['
 
 /** The conditions under which pi-ai sends `prompt_cache_key`. */
 export type PiAiPromptCacheKeyMode = NonNullable<OpenAICompletionsCompat['promptCacheKeyMode']>
+
+/** How a Google model receives its thinking setting. */
+export type PiAiGoogleThinkingConfig = NonNullable<GoogleCompat['thinkingConfig']>
 
 /** A template value that dispatch fills from the request's thinking state. */
 export interface PiAiChatTemplatePlaceholder {

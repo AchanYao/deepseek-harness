@@ -44,6 +44,7 @@ export function installTools(ctx: Context, config: Config, storage: TimelineStor
       ctx.tools.register(
         defineTool({
           name: 'timeline_tree',
+          host: 'independent',
           description:
             'Start and select a new task tree, or select an existing tree for the goal. Add or edit tasks with timeline_tasks.',
           parameters: {
@@ -122,6 +123,7 @@ export function installTools(ctx: Context, config: Config, storage: TimelineStor
   ctx.effect(() => {
     const tool = defineTool({
       name: 'timeline_tasks',
+      host: 'independent',
       description:
         'Patch tasks in one tree. Send parents and children in the same batch when adding a branch. Groups derive status and progress from their leaves. The batch is atomic and omitted tasks and fields stay unchanged.',
       parameters: {
@@ -269,6 +271,7 @@ export function installTools(ctx: Context, config: Config, storage: TimelineStor
       ctx.tools.register(
         defineTool({
           name: 'timeline_pull',
+          host: 'independent',
           description:
             'Check what remains before closing the current goal. Returns active or pending leaves in priority order, or blocked leaves if none are runnable. Paused leaves are counted but never suggested.',
           parameters: {
@@ -350,6 +353,7 @@ export function installTools(ctx: Context, config: Config, storage: TimelineStor
       ctx.tools.register(
         defineTool({
           name: 'timeline_read',
+          host: 'independent',
           description:
             'Read the selected plan, its discussions, and up to three recent reports. Filter by task for details or status for a short leaf list. Read a report or discussion by ID with report or annotation alone.',
           parameters: {
@@ -500,6 +504,7 @@ export function installTools(ctx: Context, config: Config, storage: TimelineStor
       ctx.tools.register(
         defineTool({
           name: 'timeline_reply',
+          host: 'independent',
           description:
             'Save one reply after addressing a discussion. For pause or continue, record the requested state on affected leaves before confirming it, or reply with the blocker. A reply alone leaves task state unchanged.',
           parameters: {

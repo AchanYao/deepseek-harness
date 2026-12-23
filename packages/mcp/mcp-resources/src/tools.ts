@@ -33,6 +33,7 @@ export function registerResourceTools(ctx: Context, request: RequestResource): (
   const dispose = ctx.effect(function* () {
     yield ctx.tools.register(defineTool({
       name: 'list_mcp_resources',
+      host: 'independent',
       description: 'List resources available from an MCP server.',
       parameters: listParameters,
       output,
@@ -43,6 +44,7 @@ export function registerResourceTools(ctx: Context, request: RequestResource): (
     }))
     yield ctx.tools.register(defineTool({
       name: 'list_mcp_resource_templates',
+      host: 'independent',
       description: 'List parameterized resource URI templates from an MCP server.',
       parameters: listParameters,
       output,
@@ -53,6 +55,7 @@ export function registerResourceTools(ctx: Context, request: RequestResource): (
     }))
     yield ctx.tools.register(defineTool({
       name: 'read_mcp_resource',
+      host: 'independent',
       description: 'Read an MCP resource by URI from the named server. Use a listed URI or an expanded resource template.',
       parameters: {
         server: listParameters.server,
