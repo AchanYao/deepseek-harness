@@ -1,5 +1,6 @@
 /** One standard ACP session's Agent, configuration, prompt, update, and teardown lifecycle. */
 
+import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-fs'
 import type { Context } from '@deepseek-ai/cordis'
 import {
@@ -38,14 +39,21 @@ interface AcpSessionBuildOptions {
   notify: (notification: SessionNotification) => Promise<void>
 }
 
+/** Resolved preset composition plan for an ACP session. */
+export type AcpPresetPlan =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'compose'; readonly presetId: string }
+
 /** Fresh ACP session construction inputs. */
 export interface CreateAcpSessionOptions extends AcpSessionBuildOptions {
   sessionId: SessionId
+  presetPlan: AcpPresetPlan
 }
 
 /** Persisted ACP session construction inputs. */
 export interface ResumeAcpSessionOptions extends AcpSessionBuildOptions {
   sessionId: SessionId
+  resolvePresetPlan: (session: Session) => Promise<AcpPresetPlan>
 }
 
 interface InflightPrompt {
@@ -75,13 +83,44 @@ function internalError(detail: string): RequestError {
   return RequestError.internalError(undefined, detail)
 }
 
+/** Read a structured string error code from an unknown rejection value. */
+function errorCodeOf(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string') {
+    return error.code
+  }
+  return undefined
+}
+
 /**
- * Install switch notices and mount the requested MCP clients in the unpublished Agent scope.
+ * Install switch notices, optionally mount an agent preset, and mount the
+ * requested MCP clients in the unpublished Agent scope.
+ * @param ctx - ACP plugin context carrying the optional preset registry.
  * @param agentCtx - unpublished Agent scope.
+ * @param presetPlan - resolved preset composition plan for this session.
  * @param options - workspace and MCP servers requested for the session.
  */
-async function composeAgent(agentCtx: Context, options: AcpSessionBuildOptions): Promise<void> {
+async function composeAgent(
+  ctx: Context,
+  agentCtx: Context,
+  presetPlan: AcpPresetPlan,
+  options: AcpSessionBuildOptions,
+): Promise<void> {
   installModelSelection(agentCtx)
+  if (presetPlan.kind === 'compose') {
+    const presets = ctx.get('agentPresets')
+    if (presets === undefined) {
+      throw invalidParams(`agent preset "${presetPlan.presetId}" requires the agentPresets service`)
+    }
+    try {
+      await presets.mount(agentCtx, presetPlan.presetId)
+    } catch (error: unknown) {
+      const code = errorCodeOf(error)
+      if (code === 'agent-preset/not-found' || code === 'agent-preset/invalid') {
+        throw invalidParams((error as Error).message)
+      }
+      throw error
+    }
+  }
   await mountAcpMcpServers(agentCtx, options.mcpServers, options.cwd)
 }
 
@@ -122,10 +161,12 @@ export class AcpSession {
     const cwd = fs === undefined ? options.cwd : fs.processPath(await fs.resolve(options.cwd, { signal: options.signal }))
     const handle = await ctx.agents.create({
       sessionId: options.sessionId,
-      meta: { cwd },
+      meta: options.presetPlan.kind === 'compose'
+        ? { cwd, agentPreset: options.presetPlan.presetId }
+        : { cwd },
       agentOptions: options.agentOptions,
       signal: options.signal,
-      setup: agentCtx => composeAgent(agentCtx, options),
+      setup: agentCtx => composeAgent(ctx, agentCtx, options.presetPlan, options),
     })
     return new AcpSession(ctx, handle, options.notify)
   }
@@ -143,7 +184,10 @@ export class AcpSession {
       resumeSessionId: options.sessionId,
       agentOptions: options.agentOptions,
       signal: options.signal,
-      setup: agentCtx => composeAgent(agentCtx, options),
+      setup: async (agentCtx, agent) => {
+        const presetPlan = await options.resolvePresetPlan(agent.session)
+        await composeAgent(ctx, agentCtx, presetPlan, options)
+      },
     })
     return new AcpSession(ctx, handle, options.notify)
   }

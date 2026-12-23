@@ -82,6 +82,23 @@ export interface TypeApiEntry {
 /** Every harness `ctx.<key>` service, sorted by key. */
 export const SERVICE_API: readonly ServiceApiEntry[] = [
   {
+    key: 'acpAppStartup',
+    summary: 'Startup values published on ACP_APP_STARTUP_SERVICE once the invocation parses.',
+    description: 'Startup values published on ACP_APP_STARTUP_SERVICE once the invocation parses.',
+    methods: [
+      {
+        signature: 'accepted: true',
+        description: 'Marker confirming the ACP invocation parsed without help or usage errors.',
+        parameters: [],
+      },
+      {
+        signature: 'preset?: string',
+        description: 'Agent preset id selected for ACP sessions; absent uses the profile default or no preset.',
+        parameters: [],
+      },
+    ],
+  },
+  {
     key: 'actionCards',
     summary: 'Kind registry, skill switch, Session projection, user actions and status notices.',
     description: 'Kind registry, skill switch, Session projection, user actions and status notices.',
@@ -2663,6 +2680,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       {
         signature: 'json: boolean',
         description: 'Whether stdout carries the machine-readable event stream instead of final text.',
+        parameters: [],
+      },
+      {
+        signature: 'preset?: string',
+        description: 'Agent preset id selected for this invocation; absent uses the profile default or no preset.',
         parameters: [],
       },
       {

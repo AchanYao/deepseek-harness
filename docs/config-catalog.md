@@ -19,12 +19,14 @@ Each package entry labels its data with three identifiers: `inject` lists the se
 - `source`: [`packages/acp/acp/src/index.ts`](../packages/acp/acp/src/index.ts)
 
 ```ts config-catalog
-/** Plugin config: the provider/model selection used for each ACP-created agent. */
+/** Plugin config: the provider/model selection and optional preset used for ACP-created agents. */
 export interface AcpConfig {
   /** Provider route for created agents. */
   provider?: string
   /** Model name for created agents. */
   model?: string
+  /** Agent preset id composed for newly created sessions; omitted uses the registry default or no preset. */
+  preset?: string
   /** Maximum summaries returned by one session/list page. */
   sessionListPageSize?: number
   /** Runtime-only transport override; production uses stdio. */
@@ -2419,6 +2421,8 @@ export interface Config {
   sessionId?: string
   /** Whether stdout carries the machine-readable event stream instead of final text. */
   json?: boolean
+  /** Agent preset id to compose for this run; an explicit CLI flag takes precedence. */
+  preset?: string
   /** Permission preset applied before the task; an explicit CLI flag takes precedence. Omission keeps current policy. */
   permissionMode?: string
   /** Approval behavior applied after preset selection; an explicit CLI flag takes precedence. Omission keeps current policy. */

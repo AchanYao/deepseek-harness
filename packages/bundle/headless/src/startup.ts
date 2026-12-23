@@ -31,6 +31,8 @@ export interface HeadlessStartupValues {
   sessionId: string | undefined
   /** Whether stdout carries the machine-readable event stream instead of final text. */
   json: boolean
+  /** Agent preset id selected for this invocation; absent uses the profile default or no preset. */
+  preset?: string
   /** Permission preset to apply before the task; absent preserves session policy. */
   permissionMode?: string
   /** Approval behavior applied after the permission preset; absent keeps the current policy. */
@@ -57,6 +59,7 @@ function headlessCommand(): Command {
     .helpOption('-h, --help', 'show this help')
     .option('--json', 'write newline-delimited run events to stdout instead of the final message')
     .option('--session-id <id>', 'adopt the persisted Session with this id; an unknown id is an error')
+    .option('--preset <id>', 'select a configured agent preset for this task')
     .option('--permission-mode <preset>', 'select a configured permission preset for this task, including on resume')
     .addOption(new Option('--approval-policy <policy>', 'set approval behavior after selecting the permission preset')
       .choices([...APPROVAL_POLICIES]))
@@ -86,7 +89,7 @@ function jsonRequested(argv: readonly string[]): boolean {
     const argument = argv[index]
     if (argument === '--') return false
     if (argument === '--json') return true
-    if (argument === '--session-id' || argument === '--permission-mode' || argument === '--approval-policy' || argument === '--add-dir') index += 1
+    if (argument === '--session-id' || argument === '--preset' || argument === '--permission-mode' || argument === '--approval-policy' || argument === '--add-dir') index += 1
   }
   return false
 }
@@ -129,6 +132,7 @@ export function apply(ctx: Context): void {
     const options = program.opts<{
       json?: boolean
       sessionId?: string
+      preset?: string
       permissionMode?: string
       approvalPolicy?: ApprovalPolicy
       addDir?: string[]
@@ -139,16 +143,21 @@ export function apply(ctx: Context): void {
     if (sessionId !== undefined && sessionId.trim() === '') {
       program.error('error: --session-id requires a non-empty session id')
     }
+    if (options.preset !== undefined && options.preset.trim() === '') {
+      program.error('error: --preset requires a non-empty preset id')
+    }
     if (options.permissionMode !== undefined && options.permissionMode.trim() === '') {
       program.error('error: --permission-mode requires a non-empty preset name')
     }
     if (options.addDir?.some(path => !isAbsolute(path) || path.includes('\0')) === true) {
       program.error('error: --add-dir requires an absolute directory path in the execution environment')
     }
+    const preset = options.preset?.trim()
     ctx.provide(HEADLESS_STARTUP_SERVICE, {
       task,
       sessionId,
       json: options.json === true,
+      ...preset === undefined ? {} : { preset },
       ...options.permissionMode === undefined ? {} : { permissionMode: options.permissionMode.trim() },
       ...options.approvalPolicy === undefined ? {} : { approvalPolicy: options.approvalPolicy },
       ...options.addDir === undefined ? {} : { additionalWritableRoots: [...new Set(options.addDir)] },

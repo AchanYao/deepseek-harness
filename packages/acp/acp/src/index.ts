@@ -45,14 +45,15 @@ import {
   type SessionNotification,
   type Stream,
 } from '@agentclientprotocol/sdk'
-import type { SessionId } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-agent-preset-registry'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 // Side-effect type import: declaration-merges the approval waterfall answered below.
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { supportsAcpImagePrompts } from './content.ts'
 import { AcpMcpConfigError } from './mcp.ts'
 import { AcpModelConfigError } from './model-control.ts'
-import { AcpSession } from './session.ts'
+import { AcpSession, type AcpPresetPlan } from './session.ts'
 
 const DEFAULT_SESSION_LIST_PAGE_SIZE = 100
 
@@ -70,12 +71,14 @@ function internalError(detail: string): RequestError {
   return RequestError.internalError(undefined, detail)
 }
 
-/** Plugin config: the provider/model selection used for each ACP-created agent. */
+/** Plugin config: the provider/model selection and optional preset used for ACP-created agents. */
 export interface AcpConfig {
   /** Provider route for created agents. */
   provider?: string
   /** Model name for created agents. */
   model?: string
+  /** Agent preset id composed for newly created sessions; omitted uses the registry default or no preset. */
+  preset?: string
   /** Maximum summaries returned by one session/list page. */
   sessionListPageSize?: number
   /** Runtime-only transport override; production uses stdio. */
@@ -85,6 +88,7 @@ export interface AcpConfig {
 export const Config: Schema<AcpConfig> = Schema.object({
   provider: Schema.string(),
   model: Schema.string(),
+  preset: Schema.string().description('Configured agent preset id composed for newly created ACP sessions.'),
   sessionListPageSize: Schema.natural().min(1).default(DEFAULT_SESSION_LIST_PAGE_SIZE),
 })
 
@@ -200,10 +204,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
       assertOpen()
       validateWorkspaceParams(params)
       const sessionId = brandString<SessionId>(randomUUID())
-      // No preset composition: the ACP bundle keeps the model-facing rows in
-      // the host plane, so this agent reads them from the global layer. A
-      // deployment that configures a roster has to join one here first
-      // (@deepseek-ai/dsh-agent-preset-registry README, "Composing a child agent").
+      const presetPlan = await resolveNewAcpPreset(ctx, config.preset)
       let record: AcpSession
       try {
         record = await AcpSession.create(ctx, {
@@ -211,6 +212,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
           cwd: params.cwd,
           mcpServers: params.mcpServers,
           agentOptions: agentOptions(config),
+          presetPlan,
           signal,
           notify,
         })
@@ -261,6 +263,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
             cwd: params.cwd,
             mcpServers: params.mcpServers ?? [],
             agentOptions: agentOptions(config),
+            resolvePresetPlan: session => resolveResumedAcpPreset(ctx, session, persisted.agentPreset),
             signal,
             notify,
           })
@@ -446,6 +449,96 @@ function agentOptions(config: AcpConfig): { provider?: string; model?: string } 
     ...config.provider !== undefined ? { provider: config.provider } : {},
     ...config.model !== undefined ? { model: config.model } : {},
   }
+}
+
+/** Read a structured string error code from an unknown rejection value. */
+function errorCodeOf(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string') {
+    return error.code
+  }
+  return undefined
+}
+
+/** Test whether the mounted preset registry declares a preset identity. */
+async function canComposePreset(
+  presets: Context['agentPresets'],
+  presetId: string,
+): Promise<boolean> {
+  if (typeof presets.list !== 'function') return false
+  const available = await presets.list()
+  return available.some(preset => preset.id === presetId)
+}
+
+/** Resolve one explicit preset id, turning missing or broken presets into invalid-params errors. */
+async function resolvePresetById(
+  presets: Context['agentPresets'],
+  presetId: string,
+): Promise<AcpPresetPlan> {
+  try {
+    const resolved = await presets.resolve(presetId)
+    if (resolved.broken !== undefined) {
+      throw invalidParams(`agent preset "${resolved.id}" is broken: ${resolved.broken}`)
+    }
+    return { kind: 'compose', presetId: resolved.id }
+  } catch (error: unknown) {
+    const code = errorCodeOf(error)
+    if (code === 'agent-preset/not-found' || code === 'agent-preset/invalid') {
+      throw invalidParams((error as Error).message)
+    }
+    throw error
+  }
+}
+
+/** Resolve the preset composition plan for a newly created ACP session. */
+async function resolveNewAcpPreset(
+  ctx: Context,
+  requestedPreset: string | undefined,
+): Promise<AcpPresetPlan> {
+  const presets = ctx.get('agentPresets')
+  if (requestedPreset !== undefined) {
+    const trimmed = requestedPreset.trim()
+    if (trimmed === '') throw invalidParams('agent preset must not be blank')
+    if (presets === undefined) {
+      throw invalidParams('agent preset selection requires the agentPresets service')
+    }
+    return resolvePresetById(presets, trimmed)
+  }
+  if (presets === undefined || typeof presets.resolve !== 'function') {
+    return { kind: 'none' }
+  }
+  try {
+    const resolved = await presets.resolve(undefined)
+    if (resolved.broken !== undefined) {
+      throw invalidParams(`agent preset "${resolved.id}" is broken: ${resolved.broken}`)
+    }
+    return { kind: 'compose', presetId: resolved.id }
+  } catch (error: unknown) {
+    const code = errorCodeOf(error)
+    if (code === 'agent-preset/no-default') return { kind: 'none' }
+    if (code === 'agent-preset/not-found' || code === 'agent-preset/invalid') {
+      throw invalidParams((error as Error).message)
+    }
+    throw error
+  }
+}
+
+/** Resolve the preset composition plan for a resumed ACP session from its recorded state. */
+async function resolveResumedAcpPreset(
+  ctx: Context,
+  session: Session,
+  headerPreset: string | undefined,
+): Promise<AcpPresetPlan> {
+  const presets = ctx.get('agentPresets')
+  const recordedPreset = presets !== undefined && typeof presets.presetForSession === 'function'
+    ? presets.presetForSession(session)
+    : (session.header.agentPreset ?? headerPreset ?? null)
+  if (recordedPreset === null) return { kind: 'none' }
+  if (presets === undefined || !await canComposePreset(presets, recordedPreset)) {
+    throw invalidParams(
+      `session "${session.id}" runs under agent preset "${recordedPreset}", which this ACP deployment does not compose`,
+    )
+  }
+  return resolvePresetById(presets, recordedPreset)
 }
 
 interface SessionListCursor {

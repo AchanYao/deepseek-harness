@@ -19,6 +19,9 @@
     - id: headless-startup
       name: '@deepseek-ai/dsh-headless/startup'
 
+    - id: mcp-manager
+      name: '@deepseek-ai/dsh-mcp-manager'
+
     # Reads its task and run options from the ordinary headlessStartup provider.
     - id: headless-runner
       name: '@deepseek-ai/dsh-headless'
@@ -27,6 +30,7 @@
         task: !!js ctx.headlessStartup.task
         sessionId: !!js ctx.headlessStartup.sessionId
         json: !!js ctx.headlessStartup.json
+        preset: !!js ctx.headlessStartup.preset
 
 # Replacing config retains the base mode/root defaults while adding the CLI grants.
 - id: sandbox-policy
