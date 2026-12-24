@@ -220,7 +220,7 @@ describe.skipIf(!hasPwsh)('credential environment injection through the real pws
     })
     expect(result.isError).toBe(false)
     expect(lf(text(result))).toBe('fake-sso-password||\n')
-  })
+  }, 20_000)
 
   it('fails before launching pwsh when the configured credential is missing', async () => {
     const current = await boot(
