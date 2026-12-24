@@ -14,6 +14,8 @@ import z from '@deepseek-ai/schemastery'
 import { defineTool, TOOL_ABORTED, ToolArgsError, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, TerminalCallView, ToolDefinition, ToolExecution, ToolResult, ToolResultView } from '@deepseek-ai/dsh-tools'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
+import { credentialRef, isCredentialRefName, resolveCredentialRef } from '@deepseek-ai/dsh-credentials'
+import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type { JobId, JobRegistry, JobView } from '@deepseek-ai/dsh-jobs'
 import type {} from '@deepseek-ai/dsh-shell-env'
 import type {} from '@deepseek-ai/dsh-user-approval'
@@ -22,11 +24,14 @@ import { ESCALATION_SCHEMA_FIELDS, ESCALATION_TARGETS, approveEscalation, valida
 import { subprocessSpawnFailure } from '@deepseek-ai/dsh-subprocess'
 import type { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
 import type { ShellExecRequest, ShellExecSpec, ShellExecution, ShellRunResult } from '@deepseek-ai/dsh-shell'
-import { parseExitStatus } from '@deepseek-ai/dsh-shell'
+import { DSH_ENV_PREFIX, parseExitStatus } from '@deepseek-ai/dsh-shell'
 import { processJob, processOutcome, processSources, ringDelta } from './background.ts'
 import type { ProcessJobHooks } from './background.ts'
+import { PwshToolError } from './error.ts'
 import { renderPwshJobRead, renderPwshPromoted, renderPwshResult } from './render.ts'
 import type { RenderablePwshResult } from './render.ts'
+
+export { PwshToolError, type PwshToolErrorCode } from './error.ts'
 
 declare module '@deepseek-ai/dsh-jobs' {
   interface JobKindMap {
@@ -55,14 +60,100 @@ export interface Config {
    * controller) also runs under the deadline kill.
    */
   promoteOnTimeout?: boolean
+  /**
+   * Environment variables resolved from credentials and forwarded to each
+   * pwsh child as `target variable name → credential reference name` (default
+   * `{}`). Each call resolves every reference through the credentials seam,
+   * falling back to the launch environment when no credentials service is
+   * mounted, and merges the values into the executor's explicit post-scrub
+   * `env` layer. Configuration carries names only, never plaintext values; an
+   * unresolved or empty reference fails the call before spawning. Model tool
+   * arguments cannot add entries.
+   */
+  credentialEnv?: Record<string, string>
 }
 
 /** Runtime configuration schema for the pwsh tool plugin. */
 export const Config: z<Config> = z.object({
   enableRunInBackground: z.boolean().default(true),
   promoteOnTimeout: z.boolean().default(true),
+  credentialEnv: z.dict(z.string().role('credential-ref')).default({}),
 })
 /* jscpd:ignore-end */
+
+/** Grammar shared by environment-variable names and credential-reference names. */
+const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+/** One configured target environment variable and the credential reference that supplies its value. */
+interface CredentialBinding {
+  target: string
+  ref: CredentialRef
+}
+
+/**
+ * Validate the configured `credentialEnv` map at plugin load.
+ * @param raw - configured `target → credential reference` pairs.
+ * @returns validated bindings in configuration order.
+ */
+function parseCredentialBindings(raw: Readonly<Record<string, string>>): readonly CredentialBinding[] {
+  const bindings: CredentialBinding[] = []
+  const foldedTargets = new Set<string>()
+  for (const [target, ref] of Object.entries(raw)) {
+    if (!ENV_NAME_PATTERN.test(target)) {
+      throw new PwshToolError(
+        `tool-pwsh: credentialEnv target "${target}" must match ${String(ENV_NAME_PATTERN)}`,
+        'PWSH_INVALID_CREDENTIAL_ENV',
+      )
+    }
+    const folded = target.toUpperCase()
+    if (folded.startsWith(DSH_ENV_PREFIX)) {
+      throw new PwshToolError(
+        `tool-pwsh: credentialEnv target "${target}" cannot use the managed ${DSH_ENV_PREFIX}* namespace`,
+        'PWSH_INVALID_CREDENTIAL_ENV',
+      )
+    }
+    if (foldedTargets.has(folded)) {
+      throw new PwshToolError(
+        `tool-pwsh: credentialEnv target "${target}" collides case-insensitively with another target`,
+        'PWSH_INVALID_CREDENTIAL_ENV',
+      )
+    }
+    if (!isCredentialRefName(ref)) {
+      throw new PwshToolError(
+        `tool-pwsh: credentialEnv target "${target}" must name a credential reference matching ${String(ENV_NAME_PATTERN)}, not a literal value`,
+        'PWSH_INVALID_CREDENTIAL_ENV',
+      )
+    }
+    foldedTargets.add(folded)
+    bindings.push({ target, ref: credentialRef(ref) })
+  }
+  return bindings
+}
+
+/**
+ * Resolve every configured credential reference for one call.
+ * @param ctx - context providing the optional credentials service and launch environment.
+ * @param bindings - validated target-to-reference bindings.
+ * @returns the explicit environment map, or `undefined` when nothing is configured.
+ */
+async function resolveCredentialEnv(
+  ctx: Context,
+  bindings: readonly CredentialBinding[],
+): Promise<Record<string, string> | undefined> {
+  if (bindings.length === 0) return undefined
+  const env: Record<string, string> = {}
+  for (const { target, ref } of bindings) {
+    const value = await resolveCredentialRef(ctx, ref)
+    if (value === undefined || value.length === 0) {
+      throw new PwshToolError(
+        `tool-pwsh: no value resolved for credentialEnv target "${target}" from credential reference "${ref}"; store the credential through the credentials service or set "${ref}" in the launching environment`,
+        'PWSH_CREDENTIAL_ENV_UNAVAILABLE',
+      )
+    }
+    env[target] = value
+  }
+  return env
+}
 
 /** Parsed tool args; execute validates value constraints absent from ParameterSchemaSpec. */
 interface PwshToolArgs {
@@ -245,6 +336,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   // Keeping a timed-out command needs the whole background surface: the job
   // tools to collect and stop it, and the registry itself at execution time.
   const promoteOnTimeout = (config.promoteOnTimeout ?? true) && backgroundEnabled
+  const credentialBindings = parseCredentialBindings(config.credentialEnv ?? {})
   const defaultMode = ctx.shell.sandboxMode
   const escalationModes: readonly SandboxMode[] = defaultMode === undefined ? [] : ESCALATION_TARGETS
   const sandboxPolicy: SandboxPolicyService | undefined = defaultMode === undefined ? undefined : ctx.get('sandboxPolicy')
@@ -519,6 +611,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       /* jscpd:ignore-start -- the execute path mirrors dsh-tool-bash's by design (see the pwsh-tool-and-executor Agent Note). */
       async execute(args: PwshToolArgs, exec) {
         validatePwshArgs(args, { escalation: escalationModes.length > 0, background: backgroundEnabled })
+        const credentialEnv = await resolveCredentialEnv(ctx, credentialBindings)
         // Description is display metadata; workdir defaults to the caller's session.
         const standingPolicy = sandboxPolicy?.resolve({
           ...exec.agent === undefined ? {} : { session: exec.agent.session },
@@ -536,6 +629,7 @@ export function apply(ctx: Context, config: Config = {}): void {
           command: args.command,
           ...workdir !== undefined ? { workdir } : {},
           ...args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {},
+          ...credentialEnv !== undefined ? { env: credentialEnv } : {},
           dshEnv: ctx.shellEnv.collect(exec),
           ...policy !== undefined ? { sandboxPolicy: policy } : {},
         }

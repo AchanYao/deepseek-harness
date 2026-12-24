@@ -5716,6 +5716,17 @@ export interface Config {
    * controller) also runs under the deadline kill.
    */
   promoteOnTimeout?: boolean
+  /**
+   * Environment variables resolved from credentials and forwarded to each
+   * pwsh child as `target variable name → credential reference name` (default
+   * `{}`). Each call resolves every reference through the credentials seam,
+   * falling back to the launch environment when no credentials service is
+   * mounted, and merges the values into the executor's explicit post-scrub
+   * `env` layer. Configuration carries names only, never plaintext values; an
+   * unresolved or empty reference fails the call before spawning. Model tool
+   * arguments cannot add entries.
+   */
+  credentialEnv?: Record<string, string>
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-tool-pwsh -->

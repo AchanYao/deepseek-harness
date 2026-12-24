@@ -31,6 +31,7 @@ import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import { ShellExecutor } from '@deepseek-ai/dsh-shell'
 import type { ShellExecRequest, ShellExecSpec, ShellExecution, ShellProcess, ShellRunResult } from '@deepseek-ai/dsh-shell'
+import { createLaunchEnvironmentSnapshot, DSH_LAUNCH_ENVIRONMENT_KEY } from '@deepseek-ai/dsh-launch-environment'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
@@ -602,6 +603,135 @@ describe('execution through the bash seam', () => {
     const result = await call(ctx, 'pwsh', { command: 'Start-Sleep -Seconds 60', description: 'sleep' })
     expect(result.isError).toBe(true)
     expect(result.error).toMatchObject({ info: { name: 'AbortError', code: TOOL_ABORTED } })
+  })
+})
+
+describe('credential environment injection', () => {
+  it('resolves configured references through the credentials service on every call', async () => {
+    const { ctx, bash } = await setup({
+      credentialEnv: { BEISEN_SSO_PASSWORD: 'TEST_SSO_PASSWORD' },
+    })
+    bash.handler = () => runResult('ok\n')
+    let value = 'first-secret'
+    const resolve = vi.fn(async () => ({ value, source: 'file' }))
+    ctx.provide('credentials', { resolve, describe: vi.fn() } as never)
+
+    await call(ctx, 'pwsh', { command: 'Write-Output ok', description: 'ok' })
+    expect(bash.requests[0]?.env).toEqual({ BEISEN_SSO_PASSWORD: 'first-secret' })
+    expect(resolve).toHaveBeenCalledWith('TEST_SSO_PASSWORD')
+
+    value = 'second-secret'
+    await call(ctx, 'pwsh', { command: 'Write-Output ok', description: 'ok' })
+    expect(bash.requests[1]?.env).toEqual({ BEISEN_SSO_PASSWORD: 'second-secret' })
+    expect(resolve).toHaveBeenCalledTimes(2)
+  })
+
+  it('injects resolved credentials into background requests too', async () => {
+    const { ctx, bash } = await setupWithJobs({
+      credentialEnv: { BEISEN_SSO_PASSWORD: 'TEST_SSO_PASSWORD' },
+    })
+    bash.backgroundHandler = () => fakeProcess()
+    ctx.provide('credentials', {
+      resolve: async () => ({ value: 'background-secret', source: 'file' }),
+      describe: vi.fn(),
+    } as never)
+
+    const result = await call(ctx, 'pwsh', { command: 'Write-Output ok', description: 'ok', run_in_background: true })
+    expect(result.isError).toBe(false)
+    expect(bash.requests[0]?.env).toEqual({ BEISEN_SSO_PASSWORD: 'background-secret' })
+    expect(bash.specs[0]?.env).toEqual({ BEISEN_SSO_PASSWORD: 'background-secret' })
+  })
+
+  it('falls back to the launch environment when no credentials service is mounted', async () => {
+    const { ctx, bash } = await setup({
+      credentialEnv: { BEISEN_SSO_PASSWORD: 'BEISEN_SSO_PASSWORD' },
+    })
+    bash.handler = () => runResult('ok\n')
+    ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([
+      { source: 'process', values: { BEISEN_SSO_PASSWORD: 'launch-secret' } },
+    ]))
+
+    await call(ctx, 'pwsh', { command: 'Write-Output ok', description: 'ok' })
+    expect(bash.requests[0]?.env).toEqual({ BEISEN_SSO_PASSWORD: 'launch-secret' })
+  })
+
+  it('ignores model-supplied env and keeps env absent without configured bindings', async () => {
+    const injected = await setup({
+      credentialEnv: { DECLARED_PASSWORD: 'TEST_DECLARED_PASSWORD' },
+    })
+    injected.ctx.provide('credentials', {
+      resolve: async () => ({ value: 'configured-secret', source: 'file' }),
+      describe: vi.fn(),
+    } as never)
+    injected.bash.handler = () => runResult('ok\n')
+    await call(injected.ctx, 'pwsh', {
+      command: 'Write-Output ok',
+      description: 'ok',
+      env: { DECLARED_PASSWORD: 'model-secret', INJECTED_PASSWORD: 'model-injected' },
+    })
+    expect(injected.bash.requests[0]?.env).toEqual({ DECLARED_PASSWORD: 'configured-secret' })
+
+    const plain = await setup()
+    plain.bash.handler = () => runResult('ok\n')
+    await call(plain.ctx, 'pwsh', {
+      command: 'Write-Output ok',
+      description: 'ok',
+      env: { INJECTED_PASSWORD: 'model-injected' },
+    })
+    expect(plain.bash.requests[0]).not.toHaveProperty('env')
+  })
+
+  it.each(['missing', 'empty'] as const)('fails before spawning when a configured reference is %s', async (kind) => {
+    const { ctx, bash } = await setup({
+      credentialEnv: { DECLARED_PASSWORD: 'TEST_DECLARED_PASSWORD' },
+    })
+    ctx.provide('credentials', {
+      resolve: async () => (kind === 'missing' ? undefined : { value: '', source: 'file' }),
+      describe: vi.fn(),
+    } as never)
+
+    const result = await call(ctx, 'pwsh', { command: 'Write-Output ok', description: 'ok' })
+    expect(result).toMatchObject({
+      isError: true,
+      error: { info: { name: 'PwshToolError', code: 'PWSH_CREDENTIAL_ENV_UNAVAILABLE' } },
+    })
+    expect(text(result)).toContain('DECLARED_PASSWORD')
+    expect(text(result)).toContain('TEST_DECLARED_PASSWORD')
+    expect(bash.requests).toHaveLength(0)
+    expect(bash.specs).toHaveLength(0)
+  })
+
+  it('rejects invalid credentialEnv configuration at load', async () => {
+    const ctx = new Context()
+    provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolRegistry)
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(BashEnvPlugin)
+    await ctx.plugin(FakeBash)
+    try {
+      for (const [credentialEnv, message] of [
+        [{ 'BAD-NAME': 'VALID_REF' }, 'credentialEnv target "BAD-NAME"'],
+        [{ DSH_HOME: 'VALID_REF' }, 'cannot use the managed DSH_* namespace'],
+        [{ VALID: 'not-a-ref' }, 'must name a credential reference'],
+        [{ VALID: 'A', valid: 'B' }, 'collides case-insensitively'],
+      ] as const) {
+        const rejection: unknown = await ctx.plugin(ToolPwsh, { credentialEnv }).then(
+          () => undefined,
+          (error: unknown) => error,
+        )
+        expect(rejection).toMatchObject({
+          name: 'PwshToolError',
+          code: 'PWSH_INVALID_CREDENTIAL_ENV',
+        })
+        expect((rejection as { message?: string }).message).toContain(message)
+      }
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })
 

@@ -49,8 +49,22 @@ The config fields govern the background surface.
 |---|---|---|
 | `enableRunInBackground` | `true` | Expose `run_in_background` while a job registry is composed; when `false`, forced background calls are rejected |
 | `promoteOnTimeout` | `true` | Keep a foreground command that reaches its timeout running as its background job instead of killing it |
+| `credentialEnv` | `{}` | Map of target environment variable name to credential reference name; resolved per call through credentials and merged after the scrub |
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-tool-pwsh) is the exhaustive source for every accepted field and its JSDoc; the generated [tool catalog](../../../docs/tool-catalog.md#deepseek-aidsh-tool-pwsh) carries the full argument schema.
+
+### Credential environment
+
+Ambient variables matching the credential scrub pattern never reach the child. To forward a credential, map the **target environment variable name** to a **credential reference name** in `credentialEnv`; never put a secret value in configuration:
+
+```yaml
+- name: '@deepseek-ai/dsh-tool-pwsh'
+  config:
+    credentialEnv:
+      BEISEN_SSO_PASSWORD: BEISEN_SSO_PASSWORD
+```
+
+Each call resolves every reference through the credentials seam (`ctx.credentials`) or the launch environment when no service is mounted, and passes the resolved value in the executor's explicit post-scrub environment. Model tool arguments cannot add entries. A missing or empty reference fails the call with `PwshToolError` (`PWSH_CREDENTIAL_ENV_UNAVAILABLE`) before any process starts; targets must be valid environment names, cannot start with `DSH_`, and values must be credential reference names. `dsh-tool-pwsh-persistent` does not read this setting.
 
 ### Running a command
 
