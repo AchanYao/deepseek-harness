@@ -129,7 +129,7 @@ export const de: Record<ActionCardKey, string> = {
 
 /** Russian card frame, fallback and settings copy. */
 export const ru: Record<ActionCardKey, string> = {
-  expandBrief: 'Показать больше', collapseBrief: 'Показать меньше',
+  expandBrief: 'Показать больше', collapseBrief: 'Свернуть',
   dismiss: 'Не сейчас', dismissed: 'Отклонено',
   preparing: 'Подготовка действия…', preparingHint: 'Доступно после завершения генерации',
   recorded: 'Действие записано',

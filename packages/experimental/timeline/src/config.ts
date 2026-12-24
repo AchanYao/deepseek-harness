@@ -184,6 +184,9 @@ Object.defineProperty(Config, '~standard', {
       const result = standard.validate(value)
       if ('value' in result) {
         const input = result.value as PluginConfig
+        if ('reportReasoningEffort' in input)
+          return { issues: [{ path: ['reportReasoningEffort'],
+            message: 'Move reportReasoningEffort to config.reasoningEffort in the auxiliary-model-timeline-report entry.' }] }
         const cadence = { intervalMs: input.intervalMs.get(), rollupFactors: input.rollupFactors.get() }
         if (!validReportPeriods(reportPeriods(cadence)))
           return { issues: [{ path: ['rollupFactors'], message: 'Timeline report periods must increase and stay within seven days.' }] }

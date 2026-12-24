@@ -29,9 +29,16 @@
         sandbox: danger-full-access
         approval: ask
 
+- id: agent-preset-registry
+  disabled: false
+
 - insert:
     - id: acp-app-startup
       name: '@deepseek-ai/dsh-acp-app'
+
+    - id: mcp-manager
+      name: '@deepseek-ai/dsh-mcp-manager'
+      inject: [credentials]
 
     - id: acp
       name: '@deepseek-ai/dsh-acp'
@@ -39,6 +46,7 @@
       config:
         provider: deepseek-official
         model: deepseek-v4-flash
+        preset: !!js ctx.acpAppStartup.preset
 
 - id: hmr
   disabled: true

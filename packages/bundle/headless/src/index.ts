@@ -53,6 +53,8 @@ export interface Config {
   sessionId?: string
   /** Whether stdout carries the machine-readable event stream instead of final text. */
   json?: boolean
+  /** Agent preset id to compose for this run; an explicit CLI flag takes precedence. */
+  preset?: string
   /** Permission preset applied before the task; an explicit CLI flag takes precedence. Omission keeps current policy. */
   permissionMode?: string
   /** Approval behavior applied after preset selection; an explicit CLI flag takes precedence. Omission keeps current policy. */
@@ -63,9 +65,15 @@ export const Config: z<Config> = z.object({
   task: z.string(),
   sessionId: z.string(),
   json: z.boolean(),
+  preset: z.string().description('Configured agent preset id to compose for this run.'),
   permissionMode: z.string(),
   approvalPolicy: z.union([...APPROVAL_POLICIES]),
 })
+
+/** Resolved agent preset composition plan for one headless run. */
+type HeadlessPresetPlan =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'compose'; readonly presetId: string }
 
 /** Outcome of one owned run interval. */
 interface RunOutcome {
@@ -174,6 +182,14 @@ interface AdoptableHeader {
   origin?: SessionOrigin | undefined
 }
 
+/** Read a structured string error code from an unknown rejection value. */
+function errorCodeOf(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string') {
+    return error.code
+  }
+  return undefined
+}
+
 /**
  * The registry whose projection records the preset a Session currently runs
  * under. The header names only the creation-time preset, which a blank Session
@@ -187,16 +203,116 @@ function requirePresets(ctx: Context): Context['agentPresets'] {
   return presets
 }
 
-/** Reject a Session the one-shot runner must not adopt. */
-function assertAdoptable(header: AdoptableHeader, preset: string | null, sessionId: SessionId, cwd: string): void {
-  if (preset !== null) {
-    // This bundle composes no preset roster, so resuming the session here would
-    // silently run it under the headless tools and prompts instead of the
-    // composition its log records.
+/**
+ * Test whether the mounted preset registry declares a preset identity.
+ * @param presets - mounted agent preset registry.
+ * @param presetId - preset identity to look up in the declared roster.
+ * @returns true when the registry declares `presetId`.
+ */
+async function canComposePreset(
+  presets: Context['agentPresets'],
+  presetId: string,
+): Promise<boolean> {
+  if (typeof presets.list !== 'function') return false
+  const available = await presets.list()
+  return available.some(preset => preset.id === presetId)
+}
+
+/**
+ * Resolve the agent preset plan for a fresh headless session.
+ * @param ctx - plugin context carrying the optional agent preset registry.
+ * @param requestedPreset - explicit preset id from CLI or config, if any.
+ * @returns whether to compose a resolved preset or run without preset composition.
+ */
+async function resolveHeadlessPreset(
+  ctx: Context,
+  requestedPreset: string | undefined,
+): Promise<HeadlessPresetPlan> {
+  const presets = ctx.get('agentPresets')
+  if (requestedPreset !== undefined) {
+    if (presets === undefined) {
+      throw new Error('headless --preset requires the agentPresets service; the dsh-headless bundle mounts it')
+    }
+    const resolved = await presets.resolve(requestedPreset)
+    if (resolved.broken !== undefined) {
+      throw new Error(`agent preset "${resolved.id}" is broken: ${resolved.broken}`)
+    }
+    return { kind: 'compose', presetId: resolved.id }
+  }
+  if (presets === undefined || typeof presets.resolve !== 'function') {
+    return { kind: 'none' }
+  }
+  try {
+    const resolved = await presets.resolve(undefined)
+    if (resolved.broken !== undefined) {
+      throw new Error(`agent preset "${resolved.id}" is broken: ${resolved.broken}`)
+    }
+    return { kind: 'compose', presetId: resolved.id }
+  } catch (error: unknown) {
+    if (errorCodeOf(error) === 'agent-preset/no-default') return { kind: 'none' }
+    throw error
+  }
+}
+
+/** Build the stable refusal when a Session records a preset absent from this profile. */
+function uncomposedPresetError(sessionId: SessionId, preset: string): Error {
+  return new Error(
+    `session "${sessionId}" runs under agent preset "${preset}", which the one-shot runner does not compose`,
+  )
+}
+
+/** Resolve the preset composition plan for adopting a persisted or live Session. */
+async function resolveResumePresetPlan(
+  presets: Context['agentPresets'],
+  observedPreset: string | null,
+  requestedPreset: string | undefined,
+  sessionId: SessionId,
+): Promise<HeadlessPresetPlan> {
+  if (observedPreset === null) {
+    if (requestedPreset !== undefined) {
+      throw new Error(
+        `session "${sessionId}" has no recorded agent preset and cannot be resumed under preset "${requestedPreset}"`,
+      )
+    }
+    return { kind: 'none' }
+  }
+  if (!await canComposePreset(presets, observedPreset)) {
+    throw uncomposedPresetError(sessionId, observedPreset)
+  }
+  if (requestedPreset !== undefined && requestedPreset !== observedPreset) {
+    throw new Error(`session "${sessionId}" runs under agent preset "${observedPreset}", not "${requestedPreset}"`)
+  }
+  const resolved = await presets.resolve(observedPreset)
+  if (resolved.broken !== undefined) {
+    throw new Error(`agent preset "${resolved.id}" is broken: ${resolved.broken}`)
+  }
+  return { kind: 'compose', presetId: resolved.id }
+}
+
+/** Verify the adopted Session still records the exact preset composition this run mounted. */
+async function assertResumedPresetMatches(
+  presets: Context['agentPresets'],
+  actualPreset: string | null,
+  plan: HeadlessPresetPlan,
+  sessionId: SessionId,
+): Promise<void> {
+  const expectedPreset = plan.kind === 'compose' ? plan.presetId : null
+  if (actualPreset === expectedPreset) return
+  if (actualPreset !== null) {
+    if (!await canComposePreset(presets, actualPreset)) {
+      throw uncomposedPresetError(sessionId, actualPreset)
+    }
     throw new Error(
-      `session "${sessionId}" runs under agent preset "${preset}", which the one-shot runner does not compose`,
+      expectedPreset === null
+        ? `session "${sessionId}" switched to agent preset "${actualPreset}" during adoption`
+        : `session "${sessionId}" switched agent preset from "${expectedPreset}" to "${actualPreset}" during adoption`,
     )
   }
+  throw new Error(`session "${sessionId}" no longer records agent preset "${expectedPreset ?? ''}"`)
+}
+
+/** Reject a Session whose origin or working directory does not match this invocation. */
+function assertAdoptableHeader(header: AdoptableHeader, sessionId: SessionId, cwd: string): void {
   if (header.origin === 'subagent') {
     throw new Error(`session "${sessionId}" is a subagent session and cannot be driven directly`)
   }
@@ -217,18 +333,20 @@ function assertAdoptable(header: AdoptableHeader, preset: string | null, session
  * @param agents - the core Agent registry.
  * @param sessionId - exact Session identity to adopt.
  * @param agentOptions - provider/model pair for this run.
- * @param setup - per-Agent scope setup installing the model selection.
+ * @param createSetup - factory building the per-Agent scope setup for the resolved preset plan.
  * @param cwd - working directory resolved in the mounted filesystem.
- * @returns the resumed Agent.
+ * @param requestedPreset - explicit preset id passed on CLI or config, if any.
+ * @returns the resumed Agent and its verified preset composition plan.
  */
 async function resolveAgent(
   ctx: Context,
   agents: Context['agents'],
   sessionId: SessionId,
   agentOptions: AgentOptions,
-  setup: (agentCtx: Context, agent: Agent) => void | Promise<void>,
+  createSetup: (plan: HeadlessPresetPlan) => (agentCtx: Context, agent: Agent) => void | Promise<void>,
   cwd: string,
-): Promise<Agent> {
+  requestedPreset: string | undefined,
+): Promise<{ readonly agent: Agent; readonly presetPlan: HeadlessPresetPlan }> {
   // Resuming promises the caller a log a later process can continue. Without a
   // durable log the run would succeed, print the id, and still lose the whole
   // history at exit, so a miscomposed profile fails loud before the resume.
@@ -250,7 +368,8 @@ async function resolveAgent(
     // The runner cannot claim an exclusive interval over an Agent it did not
     // create, so it refuses the identity; the adoptability rules run first so a
     // real mismatch is named instead of the generic refusal.
-    assertAdoptable(live.session.header, presets.presetForSession(live.session), sessionId, cwd)
+    await resolveResumePresetPlan(presets, presets.presetForSession(live.session), requestedPreset, sessionId)
+    assertAdoptableHeader(live.session.header, sessionId, cwd)
     throw new Error(`session "${sessionId}" is live in this process, so the one-shot runner cannot own an exclusive run interval`)
   }
   try {
@@ -259,13 +378,19 @@ async function resolveAgent(
     if (observedPreset === undefined) {
       throw new Error(`session "${sessionId}" was observed without its agent preset projection, so it cannot be adopted`)
     }
-    assertAdoptable(observation.header, observedPreset, sessionId, cwd)
-    const { agent } = await agents.resume({ resumeSessionId: sessionId, agentOptions, setup })
+    const presetPlan = await resolveResumePresetPlan(presets, observedPreset, requestedPreset, sessionId)
+    assertAdoptableHeader(observation.header, sessionId, cwd)
+    const { agent } = await agents.resume({
+      resumeSessionId: sessionId,
+      agentOptions,
+      setup: createSetup(presetPlan),
+    })
     // The observation is a snapshot: another writer may have appended a preset
     // selection before this process took the write lease. Re-check the Session
     // resume actually attached, now that no other process can append.
-    assertAdoptable(agent.session.header, presets.presetForSession(agent.session), sessionId, cwd)
-    return agent
+    await assertResumedPresetMatches(presets, presets.presetForSession(agent.session), presetPlan, sessionId)
+    assertAdoptableHeader(agent.session.header, sessionId, cwd)
+    return { agent, presetPlan }
   } catch (error: unknown) {
     if (!(error instanceof SessionQueryError) || error.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') throw error
     // --session-id resumes a conversation that already exists; starting a new
@@ -308,6 +433,11 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
   }
 
   const startup = ctx.get('headlessStartup')
+  const requestedPresetRaw = startup?.preset ?? config.preset
+  if (requestedPresetRaw !== undefined && requestedPresetRaw.trim() === '') {
+    throw new Error('headless-runner: preset must not be blank')
+  }
+  const requestedPreset = requestedPresetRaw?.trim()
   const permissionMode = startup?.permissionMode ?? config.permissionMode
   const approvalPolicy = startup?.approvalPolicy ?? config.approvalPolicy
   const approval = ctx.get('approval')
@@ -336,11 +466,7 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
 
   const selection = defaultModel.currentSelection()
   const agentOptions: AgentOptions = { ...selection }
-  // This bundle composes no preset roster, so the model-facing rows sit in the
-  // host plane and the agent reads them from the global layer. A deployment
-  // that DOES configure one has to join it here first
-  // (@deepseek-ai/dsh-agent-preset-registry README, "Composing a child agent").
-  const setup = (agentCtx: Context, agent: Agent): void => {
+  const createSetup = (plan: HeadlessPresetPlan) => async (agentCtx: Context, agent: Agent): Promise<void> => {
     // A resumed Session continues with this run's configured model.
     if (config.sessionId !== undefined) {
       const previous = agent.model.current()
@@ -353,24 +479,40 @@ async function run(ctx: Context, config: Config, io: HeadlessIo): Promise<void> 
       agent.model.select(configured)
     }
     installModelSelection(agentCtx)
+    if (plan.kind === 'compose') {
+      const presets = ctx.get('agentPresets')
+      if (presets === undefined) {
+        throw new Error(`headless preset "${plan.presetId}" requires the agentPresets service`)
+      }
+      await presets.mount(agentCtx, plan.presetId)
+    }
   }
   const sessionId = brandString<SessionId>(config.sessionId ?? `session-${randomUUID()}`)
   const fs = ctx.get('fs')
   const cwd = fs === undefined ? process.cwd() : fs.processPath(await fs.resolve('.'))
-  const agent = config.sessionId === undefined
-    ? (await agents.create({
+  let agent: Agent
+  let resumedPlan: HeadlessPresetPlan | undefined
+  if (config.sessionId === undefined) {
+    const presetPlan = await resolveHeadlessPreset(ctx, requestedPreset)
+    agent = (await agents.create({
       sessionId,
-      meta: { cwd },
+      meta: presetPlan.kind === 'compose' ? { cwd, agentPreset: presetPlan.presetId } : { cwd },
       agentOptions,
-      setup,
+      setup: createSetup(presetPlan),
     })).agent
-    : await resolveAgent(ctx, agents, sessionId, agentOptions, setup, cwd)
+  } else {
+    const resumed = await resolveAgent(ctx, agents, sessionId, agentOptions, createSetup, cwd, requestedPreset)
+    agent = resumed.agent
+    resumedPlan = resumed.presetPlan
+  }
   await agent.whenIdle()
-  if (config.sessionId !== undefined) {
+  if (resumedPlan !== undefined) {
     // The resume-time check read a snapshot; an overlay can still append a
     // preset selection between it and the interval this run now owns, so
     // re-read the Session the runner holds before submitting the task.
-    assertAdoptable(agent.session.header, requirePresets(ctx).presetForSession(agent.session), sessionId, cwd)
+    const presets = requirePresets(ctx)
+    await assertResumedPresetMatches(presets, presets.presetForSession(agent.session), resumedPlan, sessionId)
+    assertAdoptableHeader(agent.session.header, sessionId, cwd)
   }
   if (permissionMode !== undefined && permissions !== undefined) permissions.set(agent.session, permissionMode)
   if (approvalPolicy !== undefined && approval?.overrideOf(agent.session) !== approvalPolicy) {
