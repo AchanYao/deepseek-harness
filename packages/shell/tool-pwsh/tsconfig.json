@@ -33,6 +33,9 @@
       "path": "../../shell/shell-env"
     },
     {
+      "path": "../../credentials/credentials"
+    },
+    {
       "path": "../../jobs/jobs"
     },
     {

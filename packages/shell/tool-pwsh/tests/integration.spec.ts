@@ -14,7 +14,7 @@ import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -27,6 +27,7 @@ import ToolRuntime, { TOOL_ABORTED } from '@deepseek-ai/dsh-tools'
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local'
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
+import { createLaunchEnvironmentSnapshot, DSH_LAUNCH_ENVIRONMENT_KEY } from '@deepseek-ai/dsh-launch-environment'
 import { PwshLocalExecutor, resolvePwshPath } from '@deepseek-ai/dsh-pwsh-local'
 import * as ToolPwsh from '@deepseek-ai/dsh-tool-pwsh'
 import * as BashEnvPlugin from '@deepseek-ai/dsh-shell-env'
@@ -163,5 +164,79 @@ describe.skipIf(!hasPwsh)('pwsh tool over the real pwsh executor', () => {
     }
     expect(output).toContain('bg-done')
     expect(output).toContain('[status: completed, exit code: 0]')
+  })
+})
+
+describe.skipIf(!hasPwsh)('credential environment injection through the real pwsh executor', () => {
+  let dir: string
+  let ctx: Context | undefined
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'dsh-tool-pwsh-cred-'))
+  })
+
+  afterEach(async () => {
+    vi.unstubAllEnvs()
+    if (ctx !== undefined) await ctx.fiber.dispose()
+    ctx = undefined
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  async function boot(toolConfig: Partial<ToolPwsh.Config>, launchValues: Record<string, string>): Promise<Context> {
+    const current = new Context()
+    ctx = current
+    provideWorkingDirectoryFixture(current)
+    await current.plugin(PersistedSessionDataService)
+    await current.plugin(SessionProjectionRegistry)
+    await current.plugin(SystemPrompt)
+    await current.plugin(ToolRuntime)
+    await current.plugin(NativeToolRegistry)
+    await current.plugin(LocalJobRegistry)
+    await current.plugin(ToolJobs)
+    await current.plugin(LocalSubprocessRuntime)
+    await current.plugin(BashEnvPlugin)
+    await current.plugin(PwshLocalExecutor, { timeoutMs: 20_000, graceMs: 200 })
+    current.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([
+      { source: 'process', values: launchValues },
+    ]))
+    await current.plugin(ToolPwsh, { promoteOnTimeout: false, ...toolConfig })
+    return current
+  }
+
+  it('injects declared credentials, scrubs undeclared credential variables, and ignores model env', async () => {
+    vi.stubEnv('DSH_TEST_UNDECLARED_PASSWORD', 'ambient-secret')
+    const current = await boot(
+      { credentialEnv: { BEISEN_SSO_PASSWORD: 'BEISEN_SSO_PASSWORD' } },
+      { BEISEN_SSO_PASSWORD: 'fake-sso-password' },
+    )
+    const result = await executeToolFixture(current, {
+      signal: testToolSignal,
+      callId: brandString<ToolCallId>('cred-env-real'),
+      name: 'pwsh',
+      arguments: {
+        command: 'Write-Output "$env:BEISEN_SSO_PASSWORD|$env:DSH_TEST_UNDECLARED_PASSWORD|$env:MODEL_INJECTED_PASSWORD"',
+        description: 'read credential environment',
+        env: { BEISEN_SSO_PASSWORD: 'model-override', MODEL_INJECTED_PASSWORD: 'model-secret' },
+      },
+    })
+    expect(result.isError).toBe(false)
+    expect(lf(text(result))).toBe('fake-sso-password||\n')
+  })
+
+  it('fails before launching pwsh when the configured credential is missing', async () => {
+    const current = await boot(
+      { credentialEnv: { BEISEN_SSO_PASSWORD: 'BEISEN_SSO_PASSWORD' } },
+      {},
+    )
+    const result = await executeToolFixture(current, {
+      signal: testToolSignal,
+      callId: brandString<ToolCallId>('cred-env-missing'),
+      name: 'pwsh',
+      arguments: { command: 'Write-Output ok', description: 'should not run' },
+    })
+    expect(result).toMatchObject({
+      isError: true,
+      error: { info: { name: 'PwshToolError', code: 'PWSH_CREDENTIAL_ENV_UNAVAILABLE' } },
+    })
   })
 })

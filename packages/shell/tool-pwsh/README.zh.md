@@ -49,8 +49,22 @@ kind: "package-reference"
 |---|---|---|
 | `enableRunInBackground` | `true` | 组合中有 job 注册表时暴露 `run_in_background`；为 `false` 时拒绝强制后台调用 |
 | `promoteOnTimeout` | `true` | 到达超时的前台命令继续作为它的后台任务运行，而不是杀掉它 |
+| `credentialEnv` | `{}` | 目标环境变量名到凭据引用名的映射；每次调用经凭据解析并在清洗之后合并 |
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-tool-pwsh)是每个受支持字段及其 JSDoc 的穷尽式真源；生成的[工具目录](../../../docs/tool-catalog.zh.md#deepseek-aidsh-tool-pwsh)携带完整参数 schema。
+
+### 凭据环境
+
+匹配凭据清洗模式的常规环境变量不会进入子进程。要转发凭据，请在 `credentialEnv` 中把**目标环境变量名**映射到**凭据引用名**；切勿在配置中写明文密钥：
+
+```yaml
+- name: '@deepseek-ai/dsh-tool-pwsh'
+  config:
+    credentialEnv:
+      BEISEN_SSO_PASSWORD: BEISEN_SSO_PASSWORD
+```
+
+每次调用通过凭据 seam（`ctx.credentials`）解析每个引用；未挂载该服务时回退到启动环境，并把解析值放进执行器的显式环境（在清洗之后合并）。模型工具参数不能添加条目。引用缺失或为空时，调用会在任何进程启动前以 `PwshToolError`（`PWSH_CREDENTIAL_ENV_UNAVAILABLE`）失败；目标必须是合法环境变量名、不能以 `DSH_` 开头，值必须是凭据引用名。`dsh-tool-pwsh-persistent` 不读取该设置。
 
 ### 运行命令
 
