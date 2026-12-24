@@ -282,7 +282,7 @@ export async function summarizeReport(
         throw new Error(`Timeline summary failed with ${code}: ${message}`)
       }
       if (!finished || assembler.finish.kind !== 'stop')
-        throw new Error('Timeline summary did not finish normally')
+        throw new Error(`Timeline summary did not finish normally (finished=${finished}, finishKind=${assembler.finish.kind})`)
       return assembler
         .blocks()
         .filter(block => block.type === 'text')

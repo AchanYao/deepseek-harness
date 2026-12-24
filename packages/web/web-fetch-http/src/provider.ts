@@ -90,8 +90,9 @@ export class HttpFetchProvider implements WebFetchProvider {
         try {
           validatedTarget = validateFetchUrl(target.toString())
           if (!isSameOrigin(validatedTarget, currentUrl)) {
+            const sanitizedTarget = `${validatedTarget.origin}${validatedTarget.pathname}`
             throw new WebError(
-              `cross-origin redirect to ${validatedTarget.origin} is not followed automatically; retry against that URL directly`,
+              `cross-origin redirect to ${sanitizedTarget} is not followed automatically; retry against that URL directly`,
               'WEB_REDIRECT_BLOCKED',
             )
           }

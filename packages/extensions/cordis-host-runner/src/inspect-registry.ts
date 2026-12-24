@@ -71,6 +71,9 @@ interface PendingClientQuery {
   request: CordisInspectQueryRequest
   method: CordisInspectMethodManifest
   failure?: string
+  failureCount: number
+  expectedFailures?: number
+  timedOut?: boolean
   settle(resolution: CordisInspectQueryResolution): void
 }
 
@@ -204,9 +207,18 @@ export class CordisInspectRegistryService extends Service {
   ): CordisInspectResolveAck {
     const pending = this.pending.get(requestId)
     if (pending === undefined || pending.request.agentId !== sessionId) return { accepted: false }
-    // A failed page must not prevent another page from supplying a valid result.
+    // A failed page must not prevent another page from supplying a valid result,
+    // unless every live page connected at dispatch time has already reported failure.
     if (!resolution.ok) {
       pending.failure ??= `${resolution.reason}: ${resolution.message}`
+      pending.failureCount += 1
+      if (pending.expectedFailures !== undefined && pending.failureCount >= pending.expectedFailures) {
+        pending.settle({
+          ok: false,
+          reason: resolution.reason,
+          message: `Client failure: ${pending.failure}`,
+        })
+      }
       return { accepted: false }
     }
     try {
@@ -216,6 +228,14 @@ export class CordisInspectRegistryService extends Service {
       }
     } catch (error) {
       pending.failure ??= error instanceof Error ? error.message : String(error)
+      pending.failureCount += 1
+      if (pending.expectedFailures !== undefined && pending.failureCount >= pending.expectedFailures) {
+        pending.settle({
+          ok: false,
+          reason: 'provider-error',
+          message: `Client failure: ${pending.failure}`,
+        })
+      }
       return { accepted: false }
     }
     pending.settle(resolution)
@@ -243,6 +263,7 @@ export class CordisInspectRegistryService extends Service {
         'INSPECT_CLIENT_UNAVAILABLE',
       )
     }
+    const liveClients = typeof gateway?.liveClientCount === 'function' ? gateway.liveClientCount() : undefined
     const requestId = `inspect-${this.nextRequest++}` as CordisInspectRequestId
     const request: CordisInspectQueryRequest = {
       requestId,
@@ -251,10 +272,13 @@ export class CordisInspectRegistryService extends Service {
       method: methodName,
       ...input === undefined ? {} : { input },
     }
+    let pendingEntry!: PendingClientQuery
     const result = new Promise<CordisInspectQueryResolution>((resolve) => {
-      this.pending.set(requestId, {
+      pendingEntry = {
         request,
         method,
+        failureCount: 0,
+        ...(liveClients !== undefined && liveClients > 0 ? { expectedFailures: liveClients } : {}),
         settle: (resolution) => {
           this.pending.delete(requestId)
           resolve(resolution)
@@ -264,7 +288,8 @@ export class CordisInspectRegistryService extends Service {
             console.error('[cordis-host-runner] notifying Client inspect completion failed:', error)
           }
         },
-      })
+      }
+      this.pending.set(requestId, pendingEntry)
     })
     const onAbort = (): void => {
       this.pending.get(requestId)?.settle({
@@ -276,6 +301,7 @@ export class CordisInspectRegistryService extends Service {
     const timer = setTimeout(() => {
       const pending = this.pending.get(requestId)
       if (pending === undefined) return
+      pending.timedOut = true
       const detail = pending.failure === undefined
         ? 'Open or reconnect the Harness page, then retry.'
         : `Client failure: ${pending.failure}`
@@ -292,8 +318,9 @@ export class CordisInspectRegistryService extends Service {
       const resolution = await result
       if (!resolution.ok) {
         signal.throwIfAborted()
-        // Locally settled failures: the response deadline, or registry disposal reported as cancellation.
-        const code = resolution.reason === 'cancelled' ? 'INSPECT_CLIENT_UNAVAILABLE' : 'INSPECT_TIMEOUT'
+        const code = resolution.reason === 'cancelled'
+          ? 'INSPECT_CLIENT_UNAVAILABLE'
+          : pendingEntry.timedOut ? 'INSPECT_TIMEOUT' : 'INSPECT_FAILED'
         throw new InspectError(`${providerId}.${methodName}: ${resolution.message}`, code)
       }
       return resolution.data
