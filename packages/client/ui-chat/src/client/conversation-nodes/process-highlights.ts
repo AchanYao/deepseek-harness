@@ -1,5 +1,6 @@
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ToolCallBlock, ToolResultNode } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { diffTotals, type DiffHunk } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { abbreviateHomePath, relativizeToCwd } from '@deepseek-ai/dsh-util-workspace-path'
 import { isRunningTool } from '../contract/chat-nodes.ts'
 import type {
@@ -55,12 +56,6 @@ interface NodeExtractorEntry {
   readonly extractor: NodeHighlightExtractor
 }
 
-interface DiffSummary {
-  readonly added: number
-  readonly removed: number
-  readonly paths: readonly string[]
-}
-
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -109,52 +104,46 @@ function displayPath(rawPath: string, cwd?: string, home?: string): string {
   return abbreviateHomePath(relativizeToCwd(rawPath, cwd), home)
 }
 
-function countLines(text: string): number {
-  if (text === '') return 0
-  return text.endsWith('\n') ? text.split('\n').length - 1 : text.split('\n').length
-}
-
-function diffSummaryFromMeta(meta: unknown): DiffSummary {
-  if (!isPlainRecord(meta) || !Array.isArray(meta.diffs)) {
-    return { added: 0, removed: 0, paths: [] }
-  }
-  let added = 0
-  let removed = 0
-  const paths: string[] = []
-  const seen = new Set<string>()
+function diffHunksFromMeta(meta: unknown): DiffHunk[] {
+  if (!isPlainRecord(meta) || !Array.isArray(meta.diffs)) return []
+  const hunks: DiffHunk[] = []
   for (const entry of meta.diffs) {
     if (!isPlainRecord(entry)) continue
-    const path = nonEmptyString(entry.path)
-    if (path !== '' && !seen.has(path)) {
-      seen.add(path)
-      paths.push(path)
-    }
-    const oldText = typeof entry.oldText === 'string' ? entry.oldText : ''
-    const newText = typeof entry.newText === 'string' ? entry.newText : ''
-    if (oldText !== newText) {
-      if (oldText === '') added += countLines(newText)
-      else if (newText === '') removed += countLines(oldText)
-      else {
-        const oldLines = oldText.split('\n')
-        const newLines = newText.split('\n')
-        let prefix = 0
-        while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
-          prefix += 1
-        }
-        let suffix = 0
-        while (
-          suffix < oldLines.length - prefix
-          && suffix < newLines.length - prefix
-          && oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
-        ) {
-          suffix += 1
-        }
-        removed += Math.max(0, oldLines.length - prefix - suffix)
-        added += Math.max(0, newLines.length - prefix - suffix)
-      }
+    const oldText = entry.oldText
+    const newText = entry.newText
+    const hasOld = typeof oldText === 'string'
+    const hasNew = typeof newText === 'string'
+    if (!hasOld && !hasNew) continue
+    if (oldText !== null && oldText !== undefined && !hasOld) continue
+    if (newText !== undefined && !hasNew) continue
+    hunks.push({
+      path: nonEmptyString(entry.path),
+      oldText: typeof oldText === 'string' ? oldText : null,
+      newText: typeof newText === 'string' ? newText : '',
+    })
+  }
+  return hunks
+}
+
+function diffPathsFromHunks(hunks: readonly DiffHunk[]): string[] {
+  const paths: string[] = []
+  const seen = new Set<string>()
+  for (const hunk of hunks) {
+    if (hunk.path !== '' && !seen.has(hunk.path)) {
+      seen.add(hunk.path)
+      paths.push(hunk.path)
     }
   }
-  return { added, removed, paths }
+  return paths
+}
+
+function writeFallbackHunk(block: ToolResultNode, paths: readonly string[]): DiffHunk | null {
+  const meta = isPlainRecord(block.meta) ? block.meta : undefined
+  if (meta?.diffOmitted !== undefined) return null
+  const content = block.args.text('content')
+  if (content === undefined) return null
+  const path = paths[0] ?? nonEmptyString(meta?.path)
+  return { path, oldText: null, newText: content }
 }
 
 function parsePatchPaths(patchText: string): string[] {
@@ -170,10 +159,14 @@ function parsePatchPaths(patchText: string): string[] {
   return paths
 }
 
-function filePathsFromTool(toolName: string, block: ToolResultNode): string[] {
+function filePathsFromTool(
+  toolName: string,
+  block: ToolResultNode,
+  metaHunks: readonly DiffHunk[],
+): string[] {
+  const fromDiffs = diffPathsFromHunks(metaHunks)
+  if (fromDiffs.length > 0) return fromDiffs
   const meta = isPlainRecord(block.meta) ? block.meta : undefined
-  const fromDiffs = diffSummaryFromMeta(meta).paths
-  if (fromDiffs.length > 0) return [...fromDiffs]
   const metaPath = nonEmptyString(meta?.path)
   if (metaPath !== '') return [metaPath]
   const piFile = isPlainRecord(meta?.piFile) ? nonEmptyString(meta.piFile.path) : ''
@@ -928,7 +921,7 @@ export function extractProcessHighlights(
   const byDedupe = new Map<string, ProcessHighlight>()
   const failures: { readonly callId: string; readonly toolName: string; readonly reason: string }[] = []
   const blockedCalls: { readonly callId: string; readonly toolName: string; readonly reason: string }[] = []
-  const mutatedPaths = new Map<string, { readonly callId: string; readonly rawPath: string }>()
+  const mutatedPaths = new Map<string, { readonly callId: string; readonly rawPath: string; added: number; removed: number }>()
   const dshFsCommitPaths = new Set<string>()
   const scheduleOps: { readonly callId: string; readonly label: string }[] = []
   const imSends: { readonly callId: string; readonly detail: string }[] = []
@@ -936,8 +929,8 @@ export function extractProcessHighlights(
   const terminalOps: { readonly callId: string; readonly label: string }[] = []
   const subagentLabels: string[] = []
   const gitCommits: { readonly callId: string; readonly detail: string }[] = []
-  let totalAdded = 0
-  let totalRemoved = 0
+  let unattributedAdded = 0
+  let unattributedRemoved = 0
   let subagentCount = 0
   let firstSubagentCallId = ''
 
@@ -962,13 +955,27 @@ export function extractProcessHighlights(
           if (commit.pathKey !== '') dshFsCommitPaths.add(commit.pathKey)
           mergeHighlight(byDedupe, commit.highlight, true)
         } else if (FILE_MUTATION_TOOLS.has(toolName)) {
-          const paths = filePathsFromTool(toolName, block)
-          const diff = diffSummaryFromMeta(block.meta)
-          totalAdded += diff.added
-          totalRemoved += diff.removed
+          const metaHunks = diffHunksFromMeta(block.meta)
+          const paths = filePathsFromTool(toolName, block, metaHunks)
           for (const rawPath of paths) {
             if (!mutatedPaths.has(rawPath)) {
-              mutatedPaths.set(rawPath, { callId: block.callId, rawPath })
+              mutatedPaths.set(rawPath, { callId: block.callId, rawPath, added: 0, removed: 0 })
+            }
+          }
+          const fallback = metaHunks.length === 0 && toolName === 'write'
+            ? writeFallbackHunk(block, paths)
+            : null
+          const hunks = fallback !== null ? [fallback] : metaHunks
+          for (const hunk of hunks) {
+            const totals = diffTotals([hunk])
+            const targetPath = hunk.path !== '' ? hunk.path : (paths.length === 1 ? (paths[0] ?? '') : '')
+            const entry = targetPath !== '' ? mutatedPaths.get(targetPath) : undefined
+            if (entry !== undefined) {
+              entry.added += totals.added
+              entry.removed += totals.removed
+            } else {
+              unattributedAdded += totals.added
+              unattributedRemoved += totals.removed
             }
           }
         } else if (SCHEDULE_WRITE_TOOLS.has(toolName)) {
@@ -1224,6 +1231,12 @@ export function extractProcessHighlights(
   }
 
   const remainingMutations = [...mutatedPaths.values()].filter(item => !dshFsCommitPaths.has(item.rawPath))
+  let totalAdded = unattributedAdded
+  let totalRemoved = unattributedRemoved
+  for (const item of remainingMutations) {
+    totalAdded += item.added
+    totalRemoved += item.removed
+  }
   const firstMutation = remainingMutations[0]
   if (remainingMutations.length === 1 && firstMutation !== undefined) {
     const diffSuffix = totalAdded > 0 || totalRemoved > 0 ? ` +${totalAdded} -${totalRemoved}` : ''
