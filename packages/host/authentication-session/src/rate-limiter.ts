@@ -1,0 +1,263 @@
+/**
+ * Brute-force login rate limiter and short-lived single-use 2FA challenge tracker.
+ * @module @deepseek-ai/dsh-host-authentication-session/rate-limiter
+ */
+
+import { createHash, randomBytes } from 'node:crypto'
+
+interface FailureBucket {
+  attempts: number[]
+  lockedUntil: number
+}
+
+/** Pending step-2 TOTP challenge created only after primary password verification succeeded. */
+export interface PendingTotpChallenge {
+  readonly username: string
+  readonly ipAddress: string
+  readonly userAgent: string
+  readonly expiresAt: number
+  attempts: number
+}
+
+/** Pending TOTP enrollment secret bound to one authenticated session. */
+export interface PendingTotpSetup {
+  readonly username: string
+  readonly sessionId: string
+  readonly secret: string
+  readonly issuer: string
+  readonly expiresAt: number
+}
+
+const CHALLENGE_TTL_MS = 5 * 60 * 1000
+const CHALLENGE_MAX_ATTEMPTS = 5
+const SETUP_TTL_MS = 10 * 60 * 1000
+const MAX_PENDING_CHALLENGES = 1024
+
+function hashChallengeToken(token: string): string {
+  return createHash('sha256').update('dsh-totp-challenge-v1\0').update(token).digest('hex')
+}
+
+/**
+ * Dual-dimension (IP and username) sliding-window brute-force limiter.
+ */
+export class LoginRateLimiter {
+  private readonly ipBuckets = new Map<string, FailureBucket>()
+  private readonly userBuckets = new Map<string, FailureBucket>()
+
+  /**
+   * @param maxFailures - Maximum failures permitted within windowMs before lockout.
+   * @param windowMs - Sliding failure observation window in milliseconds.
+   * @param lockoutMs - Lockout duration in milliseconds once maxFailures is reached.
+   */
+  constructor(
+    private readonly maxFailures: number,
+    private readonly windowMs: number,
+    private readonly lockoutMs: number,
+  ) {}
+
+  /**
+   * Check whether either the client IP or normalized username is currently locked out.
+   * @param ip - Remote IP address.
+   * @param username - Normalized username (may be empty if syntactically invalid).
+   * @param nowMs - Reference timestamp.
+   * @returns Remaining lockout seconds when blocked, or 0 when permitted.
+   */
+  checkBlocked(ip: string, username: string | undefined, nowMs = Date.now()): number {
+    const ipRetry = this.bucketRetryAfter(this.ipBuckets, ip, nowMs)
+    const userRetry = username === undefined ? 0 : this.bucketRetryAfter(this.userBuckets, username, nowMs)
+    return Math.max(ipRetry, userRetry)
+  }
+
+  /**
+   * Record one failed authentication attempt for both IP and username dimensions.
+   * @param ip - Remote IP address.
+   * @param username - Normalized username when present.
+   * @param nowMs - Reference timestamp.
+   */
+  recordFailure(ip: string, username: string | undefined, nowMs = Date.now()): void {
+    this.touchFailure(this.ipBuckets, ip, nowMs)
+    if (username !== undefined) {
+      this.touchFailure(this.userBuckets, username, nowMs)
+    }
+  }
+
+  /**
+   * Clear accumulated failure records after a successful full login.
+   * @param ip - Remote IP address.
+   * @param username - Authenticated username.
+   */
+  recordSuccess(ip: string, username: string): void {
+    this.ipBuckets.delete(ip)
+    this.userBuckets.delete(username)
+  }
+
+  private bucketRetryAfter(map: Map<string, FailureBucket>, key: string, nowMs: number): number {
+    const bucket = map.get(key)
+    if (bucket === undefined) return 0
+    if (bucket.lockedUntil > nowMs) {
+      return Math.max(1, Math.ceil((bucket.lockedUntil - nowMs) / 1000))
+    }
+    const cutoff = nowMs - this.windowMs
+    bucket.attempts = bucket.attempts.filter(ts => ts > cutoff)
+    if (bucket.attempts.length === 0) {
+      map.delete(key)
+    }
+    return 0
+  }
+
+  private touchFailure(map: Map<string, FailureBucket>, key: string, nowMs: number): void {
+    const cutoff = nowMs - this.windowMs
+    const bucket = map.get(key) ?? { attempts: [], lockedUntil: 0 }
+    bucket.attempts = bucket.attempts.filter(ts => ts > cutoff)
+    bucket.attempts.push(nowMs)
+    if (bucket.attempts.length >= this.maxFailures) {
+      bucket.lockedUntil = nowMs + this.lockoutMs
+      bucket.attempts = []
+    }
+    map.set(key, bucket)
+  }
+}
+
+/**
+ * In-memory manager for single-use 2FA login challenges and pending TOTP setups.
+ */
+export class TotpFlowStore {
+  private readonly challenges = new Map<string, PendingTotpChallenge>()
+  private readonly pendingSetups = new Map<string, PendingTotpSetup>()
+
+  /**
+   * Mint a short-lived challenge token after password verification succeeded.
+   * @param input - Verified user and transport metadata.
+   * @returns Opaque challenge token and expiration timestamp.
+   */
+  createChallenge(input: {
+    readonly username: string
+    readonly ipAddress: string
+    readonly userAgent: string
+    readonly nowMs?: number
+  }): { readonly token: string; readonly expiresAt: number } {
+    const now = input.nowMs ?? Date.now()
+    this.prune(now)
+    if (this.challenges.size >= MAX_PENDING_CHALLENGES) {
+      const oldest = this.challenges.keys().next().value
+      if (oldest !== undefined) this.challenges.delete(oldest)
+    }
+    const token = randomBytes(32).toString('base64url')
+    const expiresAt = now + CHALLENGE_TTL_MS
+    this.challenges.set(hashChallengeToken(token), {
+      username: input.username,
+      ipAddress: input.ipAddress,
+      userAgent: input.userAgent,
+      expiresAt,
+      attempts: 0,
+    })
+    return { token, expiresAt }
+  }
+
+  /**
+   * Look up a valid pending challenge bound to the caller's IP address.
+   * @param token - Candidate challenge token.
+   * @param ipAddress - Caller IP address that must match challenge creation.
+   * @param nowMs - Reference timestamp.
+   * @returns Challenge record, or undefined if absent, expired, or IP-mismatched.
+   */
+  getChallenge(token: string, ipAddress: string, nowMs = Date.now()): PendingTotpChallenge | undefined {
+    const key = hashChallengeToken(token)
+    const entry = this.challenges.get(key)
+    if (entry === undefined) return undefined
+    if (entry.expiresAt <= nowMs || entry.ipAddress !== ipAddress) {
+      if (entry.expiresAt <= nowMs) this.challenges.delete(key)
+      return undefined
+    }
+    return entry
+  }
+
+  /**
+   * Increment failed TOTP attempt count and invalidate the challenge once exhausted.
+   * @param token - Pending challenge token.
+   * @returns True if the challenge has been exhausted and deleted.
+   */
+  recordChallengeFailure(token: string): boolean {
+    const key = hashChallengeToken(token)
+    const entry = this.challenges.get(key)
+    if (entry === undefined) return true
+    entry.attempts += 1
+    if (entry.attempts >= CHALLENGE_MAX_ATTEMPTS) {
+      this.challenges.delete(key)
+      return true
+    }
+    return false
+  }
+
+  /**
+   * Consume a challenge token immediately upon successful 2FA verification.
+   * @param token - Pending challenge token.
+   */
+  consumeChallenge(token: string): void {
+    this.challenges.delete(hashChallengeToken(token))
+  }
+
+  /**
+   * Store a pending TOTP enrollment secret bound to one authenticated session.
+   * @param input - Username, active session publicId, generated secret, and issuer.
+   * @returns Pending setup expiration timestamp.
+   */
+  setPendingSetup(input: {
+    readonly username: string
+    readonly sessionId: string
+    readonly secret: string
+    readonly issuer: string
+    readonly nowMs?: number
+  }): number {
+    const now = input.nowMs ?? Date.now()
+    const expiresAt = now + SETUP_TTL_MS
+    this.pendingSetups.set(input.sessionId, {
+      username: input.username,
+      sessionId: input.sessionId,
+      secret: input.secret,
+      issuer: input.issuer,
+      expiresAt,
+    })
+    return expiresAt
+  }
+
+  /**
+   * Retrieve a non-expired pending TOTP setup for the authenticated session.
+   * @param sessionId - Current session publicId.
+   * @param username - Current authenticated username.
+   * @param nowMs - Reference timestamp.
+   * @returns Active pending setup, or undefined if missing or expired.
+   */
+  getPendingSetup(sessionId: string, username: string, nowMs = Date.now()): PendingTotpSetup | undefined {
+    const entry = this.pendingSetups.get(sessionId)
+    if (entry === undefined) return undefined
+    if (entry.expiresAt <= nowMs || entry.username !== username) {
+      if (entry.expiresAt <= nowMs) this.pendingSetups.delete(sessionId)
+      return undefined
+    }
+    return entry
+  }
+
+  /**
+   * Clear any pending TOTP setup tied to a session (on confirm or session revocation).
+   * @param sessionId - Session publicId.
+   */
+  clearPendingSetup(sessionId: string): void {
+    this.pendingSetups.delete(sessionId)
+  }
+
+  /** Clear all in-memory challenges and setups on plugin unload. */
+  clearAll(): void {
+    this.challenges.clear()
+    this.pendingSetups.clear()
+  }
+
+  private prune(nowMs: number): void {
+    for (const [key, entry] of this.challenges) {
+      if (entry.expiresAt <= nowMs) this.challenges.delete(key)
+    }
+    for (const [key, entry] of this.pendingSetups) {
+      if (entry.expiresAt <= nowMs) this.pendingSetups.delete(key)
+    }
+  }
+}

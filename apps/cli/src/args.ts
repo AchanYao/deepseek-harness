@@ -47,6 +47,13 @@ interface PluginInvocation {
   args: string[]
 }
 
+/** Manage local Web authentication users, TOTP 2FA recovery, and SQLite sessions. */
+interface AuthInvocation {
+  mode: 'auth'
+  /** Subcommand arguments following `dsh auth`. */
+  args: string[]
+}
+
 /**
  * {@link parseDshArgs} has already printed help, the version, or usage
  * diagnostics. The caller sets `process.exitCode` and returns so Node drains
@@ -58,7 +65,13 @@ interface ExitInvocation {
 }
 
 /** The resolved `dsh` invocation. */
-export type DshInvocation = ProfileInvocation | DumpConfigInvocation | DumpConfigSchemaInvocation | PluginInvocation | ExitInvocation
+export type DshInvocation =
+  | ProfileInvocation
+  | DumpConfigInvocation
+  | DumpConfigSchemaInvocation
+  | PluginInvocation
+  | AuthInvocation
+  | ExitInvocation
 
 /** Launcher flags for profile boot and configuration dumps. */
 interface BootOptions {
@@ -97,6 +110,8 @@ Examples:
   dsh tui --resume <session>                arguments after the launcher flags reach the app
   dsh web --help                            the web app's own flags and help
   dsh plugin --profile tui add <package>    install a plugin into the tui profile
+  dsh auth set-user <username>              create or update a Web login account (fail-closed until configured)
+  dsh auth list-sessions                    list active Web login sessions stored in SQLite
 `
 
 /**
@@ -145,6 +160,9 @@ function resolveBoot(program: Command, profile: string, options: BootOptions, ar
  */
 export function parseDshArgs(argv: readonly string[], version: string, manageDesktopProfile = false): DshInvocation {
   const first = argv[0]
+  if (first === 'auth') {
+    return { mode: 'auth', args: argv.slice(1) }
+  }
   let resolved: DshInvocation | undefined
   // Annotated, not inferred: the actions below call back into `program`, and an
   // inferred type would be circular through its own chain.

@@ -1,7 +1,7 @@
 /** Node half: registers the /api prefix route bridging to the api gateway. */
-import { EventEmitter, once } from 'node:events'
+import { EventEmitter } from 'node:events'
 import { createServer, request as httpRequest } from 'node:http'
-import { PassThrough, Readable } from 'node:stream'
+import { Readable } from 'node:stream'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
@@ -23,8 +23,7 @@ import {
 } from '../src/index.ts'
 import { DEFAULT_MAX_REQUEST_BODY_BYTES } from '../src/http-bridge.ts'
 import { provideBrowserCredentials } from './browser-credentials.ts'
-import * as Token from '@deepseek-ai/dsh-host-authentication-token'
-import { BrowserAuth } from '@deepseek-ai/dsh-host-authentication-token/src/browser-auth.ts'
+import { randomBytes } from 'node:crypto'
 
 /** The Peer an index render speaks for; this listener reads no field of it. */
 const PAGE_PEER = { principal: { kind: 'owner' } } as Parameters<WebServer['renderIndex']>[1]
@@ -120,19 +119,32 @@ function fakeResponse(): {
   return { response, state }
 }
 
-async function mountConnection(ctx: Context, config?: ConnectionConfig & { cookieMaxAgeDays?: number }) {
+const testCookies = new WeakMap<Context, Map<string, { cookie: string; peer: PeerScope }>>()
+
+async function mountConnection(ctx: Context, config?: ConnectionConfig) {
   const connection = ctx.plugin({ inject: [...inject], apply }, config)
   await connection.await()
-  const token = ctx.plugin(Token, { cookieMaxAgeDays: config?.cookieMaxAgeDays ?? 30 })
-  await token.await()
+  const sessions = new Map<string, { cookie: string; peer: PeerScope }>()
+  testCookies.set(ctx, sessions)
+  ctx.connection.authentication.register({
+    authenticate(request) {
+      const raw = request.headers instanceof Headers ? request.headers.get('cookie') : request.headers.cookie
+      if (typeof raw !== 'string') return undefined
+      const parts = raw.split(';').map(part => part.trim())
+      for (const entry of sessions.values()) {
+        if (parts.includes(entry.cookie)) return entry.peer
+      }
+      return undefined
+    },
+  })
   return {
     await: async () => {},
-    dispose: async () => { await token.dispose(); await connection.dispose() },
+    dispose: async () => { testCookies.delete(ctx); await connection.dispose() },
   }
 }
 
 async function mounted(
-  config?: ConnectionConfig & { cookieMaxAgeDays?: number },
+  config?: ConnectionConfig,
   protocol: WebServer['protocol'] = 'http:',
   credentials?: CredentialProvider,
 ): Promise<{
@@ -159,21 +171,16 @@ async function mounted(
   }
 }
 
-/** Read the test root's token implementation without a production URL service. */
-async function loginUrl(ctx: Context, base: string): Promise<URL> {
-  const auth = await BrowserAuth.create(ctx[Context.root], ctx.credentials, 30)
-  return new URL(auth.authenticatedUrl(base))
-}
-
-/** Exchange the root token through the owning plugin's HTTP middleware. */
+/** Issue a test session cookie registered with the mounted test AuthenticationProvider. */
 async function browserCookie(ctx: Context, authority: string): Promise<string> {
-  const url = await loginUrl(ctx, `http://${authority}`)
-  const exchanged = fakeResponse()
-  await ctx.waterfall('webserver/request',
-    fakeRequest({ host: authority }, `${url.pathname}${url.search}`), exchanged.response, async () => {})
-  const setCookie = exchanged.state.headers?.['set-cookie']
-  if (setCookie === undefined) throw new Error('browser token exchange did not set a cookie')
-  return setCookie.split(';', 1)[0]!
+  const sessions = testCookies.get(ctx)
+  if (sessions === undefined) throw new Error('test connection not mounted')
+  const existing = sessions.get(authority)
+  if (existing !== undefined) return existing.cookie
+  const cookie = `dsh-session=${randomBytes(24).toString('base64url')}`
+  const peer = ctx.connection.createPeer({ principal: { kind: 'owner' } })
+  sessions.set(authority, { cookie, peer })
+  return cookie
 }
 
 describe('connection node half', () => {
@@ -288,11 +295,7 @@ describe('connection node half', () => {
     try {
       await fiber.await()
       const connection = ctx.get('connection') as HostConnectionHandle
-      const auth = await BrowserAuth.create(ctx[Context.root], ctx.credentials, 30)
-      const exchange = fakeResponse()
-      await auth.authorizeIndex(fakeRequest({ host: 'localhost' }, auth.authenticatedUrl('http://localhost/')), exchange.response)
-      const cookie = exchange.state.headers?.['set-cookie']?.split(';', 1)[0]
-      if (cookie === undefined) throw new Error('default cookie missing')
+      const cookie = await browserCookie(ctx, 'localhost')
       const admitted = connection.admit(fakeRequest({ host: 'localhost', cookie }))
       if ('rejection' in admitted) throw new Error('carrier-neutral authentication failed')
       expect(admitted.peer.principal).toEqual({ kind: 'owner' })
@@ -335,29 +338,6 @@ describe('connection node half', () => {
       expect(connection.admit(fakeRequest({ host: 'tls.example:444' }))).toEqual({ rejection: 403 })
     } finally {
       await dispose()
-    }
-  })
-
-  it('marks the minted browser cookie Secure from the mounted listener protocol', async () => {
-    for (const [protocol, secure] of [['http:', false], ['https:', true]] as const) {
-      const { ctx, connection, dispose } = await mounted(undefined, protocol)
-      try {
-        const url = await loginUrl(ctx, 'http://127.0.0.1:3080')
-        const exchanged = fakeResponse()
-        await ctx.waterfall('webserver/request',
-          fakeRequest({ host: '127.0.0.1:3080', 'x-forwarded-proto': secure ? 'http' : 'https' }, `${url.pathname}${url.search}`),
-          exchanged.response, async () => {},
-        )
-        const setCookie = exchanged.state.headers?.['set-cookie']
-        expect(setCookie?.endsWith('; Secure'), protocol).toBe(secure)
-        if (setCookie === undefined) throw new Error('browser token exchange did not set a cookie')
-        expect(connection.admit(fakeRequest({
-          host: '127.0.0.1:3080',
-          cookie: setCookie.split(';', 1)[0]!,
-        }))).toHaveProperty('peer')
-      } finally {
-        await dispose()
-      }
     }
   })
 
@@ -429,9 +409,9 @@ describe('connection node half', () => {
     expect(upgrades).toHaveLength(0)
   })
 
-  it('registers the API and connect HTTP routes and removes them with the fiber', async () => {
+  it('registers the API HTTP route and removes it with the fiber', async () => {
     const { routes, upgrades, dispose } = await mounted()
-    expect(routes).toHaveLength(2)
+    expect(routes).toHaveLength(1)
     expect(routes[0]).toMatchObject({ kind: 'prefix', path: API_PATH })
     expect(upgrades).toHaveLength(0)
     await dispose()
@@ -527,7 +507,7 @@ describe('connection node half', () => {
     ctx.provide('webServer', fakeHttpServer(ctx, routes, []) as WebServer)
     const fiber = await mountConnection(ctx)
     await fiber.await()
-    expect(routes).toHaveLength(2)
+    expect(routes).toHaveLength(1)
     expect(routes[0]).toMatchObject({ kind: 'prefix', path: API_PATH })
 
     const connection = ctx.get('connection') as HostConnectionHandle
@@ -564,7 +544,7 @@ describe('connection node half', () => {
     expect(() => connection.rpc.handle('/rpc', async () => ({ ok: true, value: null })))
       .toThrow(/duplicate route/)
     await remove()
-    expect(routes.map(candidate => candidate.path)).toEqual([API_PATH, '/connect'])
+    expect(routes.map(candidate => candidate.path)).toEqual([API_PATH])
     await fiber.dispose()
     expect(routes).toHaveLength(0)
   })
@@ -771,228 +751,6 @@ describe('connection node half', () => {
       .toThrow('invalid or reserved RPC channel')
     await remove()
     await fiber.dispose()
-  })
-})
-
-describe('operator-scoped connect', () => {
-  async function connect(
-    host: Awaited<ReturnType<typeof mounted>>,
-    query = '',
-    headers: Record<string, string> = {},
-  ): Promise<{ cookie: string; state: ReturnType<typeof fakeResponse>['state'] }> {
-    const token = (await loginUrl(host.ctx, 'http://localhost')).search
-    const response = fakeResponse()
-    await host.routes.find(route => route.path === '/connect')!.handler(
-      fakeRequest({ host: 'localhost', ...headers }, `/connect${token}${query}`), response.response,
-    )
-    return { cookie: response.state.headers?.['set-cookie']?.split(';', 1)[0] ?? '', state: response.state }
-  }
-
-  function admitted(connection: HostConnectionHandle, cookie: string): PeerScope {
-    const admission = connection.admit(fakeRequest({ host: 'localhost', cookie }))
-    if ('rejection' in admission) throw new Error(`operator refused: ${admission.rejection}`)
-    return admission.peer
-  }
-
-  it('defaults API callers to none regardless of Accept and honors explicit declarations', async () => {
-    const host = await mounted()
-    try {
-      for (const [query, headers, interactions, status, location] of [
-        ['', {}, 'none', 302, './api/remote.mux'],
-        ['&interactions=none', {}, 'none', 302, './api/remote.mux'],
-        ['&interactions=answer', {}, 'answer', 302, './api/remote.mux'],
-        ['', { accept: 'text/html,application/xhtml+xml' }, 'none', 302, './api/remote.mux'],
-        ['&interactions=answer', { accept: 'text/html' }, 'answer', 302, './api/remote.mux'],
-      ] as const) {
-        const result = await connect(host, query, headers)
-        expect(result.state).toMatchObject({ status, headers: { location, 'cache-control': 'no-store' } })
-        expect(admitted(host.connection, result.cookie).interactions).toBe(interactions)
-      }
-      const rootCookie = await browserCookie(host.ctx, 'localhost')
-      expect(admitted(host.connection, rootCookie).interactions).toBe('answer')
-    } finally { await host.dispose() }
-  })
-
-  it('reuses the Peer for one browser login and gives each new browser login and API connection its own Peer', async () => {
-    const host = await mounted()
-    try {
-      const cookie = await browserCookie(host.ctx, 'localhost')
-      const browserPeer = admitted(host.connection, cookie)
-      expect(browserPeer).not.toBe(host.connection.browserPeer)
-      const otherCookie = await browserCookie(host.ctx, 'localhost')
-      expect(admitted(host.connection, otherCookie)).not.toBe(browserPeer)
-      expect(admitted(host.connection, cookie)).toBe(browserPeer)
-      const api = await connect(host, '', { cookie })
-      expect(admitted(host.connection, api.cookie)).not.toBe(browserPeer)
-      const second = await connect(host, '', { cookie: api.cookie })
-      expect(admitted(host.connection, second.cookie)).not.toBe(admitted(host.connection, api.cookie))
-      expect(host.ctx.connection.authentication.authenticate({ headers: { host: 'localhost', cookie: api.cookie } }))
-        .toEqual({ peer: admitted(host.connection, api.cookie) })
-    } finally { await host.dispose() }
-  })
-
-  it('refuses invalid declarations, authentication, and untrusted connect requests without a cookie', async () => {
-    const host = await mounted()
-    try {
-      for (const query of ['&interactions=observe', '&interactions=', '&interactions=none&interactions=answer']) {
-        const result = await connect(host, query)
-        expect(result.state.status).toBe(400)
-        expect(result.cookie).toBe('')
-      }
-      for (const headers of [{ host: 'untrusted.example' }, { origin: 'http://untrusted.example' }]) {
-        expect((await connect(host, '', headers)).state.status).toBe(403)
-      }
-      const route = host.routes.find(route => route.path === '/connect')!
-      for (const request of [
-        fakeRequest({ host: 'localhost' }, '/connect?token=invalid'),
-        fakePost({ host: 'localhost' }, '/connect', {}),
-      ]) {
-        const response = fakeResponse()
-        await route.handler(request, response.response)
-        expect(response.state.status).toBe(401)
-        expect(response.state.headers?.['set-cookie']).toBeUndefined()
-      }
-    } finally { await host.dispose() }
-  })
-
-  it('does not create an API credential for a cancelled connect request', async () => {
-    const host = await mounted()
-    try {
-      const cancellation = new AbortController()
-      cancellation.abort()
-      const request = fakeRequest({ host: 'localhost' }, (await loginUrl(host.ctx, 'http://localhost/connect')).href)
-      Object.assign(request, { signal: cancellation.signal })
-      const response = fakeResponse()
-      await host.routes.find(route => route.path === '/connect')!.handler(request, response.response)
-      expect(response.state).toEqual({})
-      expect(response.response.writableEnded).toBe(false)
-    } finally { await host.dispose() }
-  })
-
-  it('refuses a captured connect request after the owning fiber is disposed', async () => {
-    const host = await mounted()
-    try {
-      const route = host.routes.find(candidate => candidate.path === '/connect')!
-      const request = fakeRequest({ host: 'localhost' }, (await loginUrl(host.ctx, 'http://localhost/connect')).href)
-      await host.dispose()
-      const response = fakeResponse()
-
-      await route.handler(request, response.response)
-
-      expect(response.state).toEqual({ status: 401, body: 'unauthorized' })
-      expect(response.response.writableEnded).toBe(true)
-    } finally { await host.dispose() }
-  })
-
-  it('dispatches HTTP before a socket and lets an admitted call finish after socket release', async () => {
-    const host = await mounted()
-    const finish = Promise.withResolvers<undefined>()
-    const started = Promise.withResolvers<AbortSignal>()
-    try {
-      const first = await connect(host)
-      const second = await connect(host)
-      const peer = admitted(host.connection, first.cookie)
-      expect(admitted(host.connection, second.cookie).id).not.toBe(peer.id)
-      host.connection.rpc.intercept('/api', () => true, async (_endpoint, _payload, signal, caller) => {
-        expect(caller).toBe(peer)
-        if (_endpoint === 'fixture/held') {
-          started.resolve(signal)
-          await finish.promise
-        }
-        return { ok: true, value: { id: caller.id } }
-      })
-      const api = host.routes.find(route => route.path === '/api')!
-      const post = (method: string): IncomingMessage => fakePost({ host: 'localhost', cookie: first.cookie }, `/api/${method}`, {
-        type: 'client-request', rpcId: 'connect-test', method, payload: {},
-      })
-      const beforeSocket = fakeResponse()
-      await api.handler(post('fixture/now'), beforeSocket.response)
-      expect(JSON.parse(String(beforeSocket.state.body))).toMatchObject({ result: { ok: true, value: { id: peer.id } } })
-
-      const pendingResponse = fakeResponse()
-      const pending = api.handler(post('fixture/held'), pendingResponse.response)
-      const signal = await started.promise
-      const socket = new PassThrough()
-      const closed = once(socket, 'close')
-      const accepted = vi.fn(async () => {})
-      await host.ctx.waterfall('webserver/upgrade', fakeRequest({ host: 'localhost', cookie: first.cookie }, '/api/remote.mux'),
-        socket, Buffer.alloc(0), peer, accepted)
-      expect(accepted).toHaveBeenCalledOnce()
-      const duplicate = new PassThrough()
-      const refused = vi.fn(async () => {})
-      await host.ctx.waterfall('webserver/upgrade', fakeRequest({ host: 'localhost', cookie: first.cookie }, '/api/remote.mux'),
-        duplicate, Buffer.alloc(0), peer, refused)
-      expect(refused).not.toHaveBeenCalled()
-      expect(Buffer.concat(await duplicate.toArray()).toString()).toContain('409 Conflict')
-      duplicate.destroy()
-      expect(admitted(host.connection, first.cookie)).toBe(peer)
-      const cleanup = vi.fn()
-      peer.ctx.effect(() => cleanup)
-      socket.emit('error', new Error('connection closed'))
-      expect(host.connection.admit(fakeRequest({ host: 'localhost', cookie: first.cookie }))).toEqual({ rejection: 401 })
-      await closed.catch(() => undefined)
-      await peer.dispose()
-      expect(cleanup).toHaveBeenCalledOnce()
-      expect(signal.aborted).toBe(false)
-      finish.resolve(undefined)
-      await pending
-      expect(pendingResponse.state.status).toBe(200)
-      const afterSocket = fakeResponse()
-      await api.handler(post('fixture/now'), afterSocket.response)
-      expect(afterSocket.state.status).toBe(401)
-      expect(host.connection.admit(fakeRequest({ host: 'localhost', cookie: first.cookie })))
-        .toEqual({ rejection: 401 })
-    } finally { finish.resolve(undefined); await host.dispose() }
-  })
-
-  it('retains unused operators for arbitrary elapsed time but rejects expired cookies', async () => {
-    const host = await mounted({ cookieMaxAgeDays: 36_500 })
-    vi.useFakeTimers()
-    try {
-      const { cookie } = await connect(host)
-      const peer = admitted(host.connection, cookie)
-      await vi.advanceTimersByTimeAsync(10 * 365 * 86_400_000)
-      expect(admitted(host.connection, cookie)).toBe(peer)
-      const disposed = vi.fn()
-      peer.ctx.effect(() => disposed)
-      await vi.advanceTimersByTimeAsync(100 * 365 * 86_400_000)
-      expect(host.connection.admit(fakeRequest({ host: 'localhost', cookie }))).toEqual({ rejection: 401 })
-      expect(disposed).not.toHaveBeenCalled()
-      await host.dispose()
-      expect(disposed).toHaveBeenCalledOnce()
-    } finally { vi.useRealTimers(); await host.dispose() }
-  })
-
-  it('preserves browser tabs and restart recovery without resurrecting API operators', async () => {
-    const host = await mounted()
-    const browser = { cookie: await browserCookie(host.ctx, 'localhost') }
-    const api = await connect(host)
-    const browserPeer = admitted(host.connection, browser.cookie)
-    try {
-      const request = fakeRequest({ host: 'localhost', cookie: browser.cookie }, '/api/remote.mux')
-      const one = new PassThrough()
-      const two = new PassThrough()
-      const proceed = vi.fn(async () => {})
-      await host.ctx.waterfall('webserver/upgrade', request, one, Buffer.alloc(0), browserPeer, proceed)
-      await host.ctx.waterfall('webserver/upgrade', request, two, Buffer.alloc(0), browserPeer, proceed)
-      expect(proceed).toHaveBeenCalledTimes(2)
-      one.destroy()
-      two.destroy()
-      expect(admitted(host.connection, browser.cookie)).toBe(browserPeer)
-      expect(host.ctx.connection.authentication.authenticate({ headers: { host: 'localhost', cookie: browser.cookie } }))
-        .toEqual({ peer: browserPeer })
-      const cleanup = vi.fn()
-      browserPeer.ctx.effect(() => cleanup)
-      await host.dispose()
-      expect(cleanup).toHaveBeenCalledOnce()
-      expect(host.connection.admit(request)).toEqual({ rejection: 401 })
-      const restarted = await mounted(undefined, 'http:', host.ctx.credentials)
-      try {
-        expect(admitted(restarted.connection, browser.cookie)).not.toBe(restarted.connection.browserPeer)
-        expect(admitted(restarted.connection, browser.cookie)).not.toBe(browserPeer)
-        expect(restarted.connection.admit(fakeRequest({ host: 'localhost', cookie: api.cookie }))).toEqual({ rejection: 401 })
-      } finally { await restarted.dispose() }
-    } finally { await host.dispose() }
   })
 })
 

@@ -30,7 +30,6 @@ The kernel packages boot and serve the page; the UI feature packages present it.
 | [`modules/`](modules/README.md) | Loads browser-side client modules | `ctx.clientModules` / `ctx.modules` |
 | [`config/`](config/README.md) | Types for reading live Host-synced plugin configuration in the browser | `ctx.config` |
 | [`connection/`](connection/README.md) | Maintains browser-host RPC communication and event delivery | `ctx.connection` |
-| [`remote-connection/`](remote-connection/README.md) | QR login, private login links, and owner-approved browser pairing | `ctx.remoteConnection` |
 | [`script-realm/`](script-realm/README.md) | Named script-environment provider registry for caller-owned Realm instances | `ctx.scriptRealms` |
 | [`script-realm-iframe/`](script-realm-iframe/README.md) | Optional same-origin iframe script-environment provider | registers on `ctx.scriptRealms` |
 | [`file-upload/`](file-upload/README.md) | Sends raw Blob and byte-stream request bodies outside the page thread | `ctx.fileUpload` |

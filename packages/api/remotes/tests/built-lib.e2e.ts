@@ -17,7 +17,7 @@ const artifactUrl = (path: string): string => pathToFileURL(artifact(path)).href
 const requiredArtifacts = [
   'packages/client/connection/lib/client.browser.js',
   'packages/client/connection/lib/index.js',
-  'packages/host/authentication-token/lib/index.js',
+  'packages/host/authentication-session/lib/index.js',
   'packages/api/remotes/lib/client.js',
   'packages/core/agent/lib/index.js',
   'packages/core/session/lib/index.js',
@@ -43,7 +43,8 @@ describe.skipIf(!requiredArtifacts)('Goal Remote built LIB chain', () => {
       apiGatewayHost: 'packages/api/gateway/lib/index.js',
       connectionClient: 'packages/client/connection/lib/client.browser.js',
       connectionHost: 'packages/client/connection/lib/index.js',
-      tokenProvider: 'packages/host/authentication-token/lib/index.js',
+      sessionProvider: 'packages/host/authentication-session/lib/index.js',
+      sessionCore: 'packages/host/authentication-session/lib/core.js',
       goal: 'packages/goal/goal/lib/index.js',
       goalTypert: 'packages/goal/goal/lib/typert.host.js',
       remoteAccess: 'packages/api/remote-access/lib/index.js',
@@ -152,18 +153,24 @@ describe.skipIf(!requiredArtifacts)('Goal Remote built LIB chain', () => {
       const previousFetch = globalThis.fetch
       try {
         globalThis.document = { baseURI: origin + '/' }
-        await host.plugin(await import(urls.tokenProvider), { cookieMaxAgeDays: 30 }).await()
-        const entries = []
-        host.emit(host.webServer, 'webserver/entry-url', origin + '/', entries)
-        if (entries.length !== 1) throw new Error('Token did not contribute exactly one login URL')
-        const launchUrl = entries[0].url
+        const { mkdtemp } = await import('node:fs/promises')
+        const { tmpdir } = await import('node:os')
+        const { join } = await import('node:path')
+        const authDir = await mkdtemp(join(tmpdir(), 'dsh-remotes-auth-'))
+        const { CredentialsStore, SessionStore } = await import(urls.sessionCore)
+        const creds = new CredentialsStore(authDir)
+        await creds.upsertUser('smoke', 'SmokeTest!2026')
+        const store = new SessionStore(authDir, 3600_000, 86400_000)
+        const issued = store.createSession({ username: 'smoke', ipAddress: '127.0.0.1', userAgent: 'smoke-test' })
+        store.close()
+        const sessionPlugin = await import(urls.sessionProvider)
+        host.webServer.protocol = 'http:'
+        host.webServer.register = (route) => { routes.push(route); return () => {} }
+        await host.plugin(sessionPlugin, { dataDir: authDir }).await()
         const unauthorized = await fetch(origin + '/api')
         const unauthorizedStatus = unauthorized.status
         await unauthorized.text()
-        const login = await fetch(launchUrl, { redirect: 'manual' })
-        const setCookie = login.headers.get('set-cookie')
-        if (login.status !== 303 || setCookie === null) throw new Error('browser token exchange failed')
-        const cookie = setCookie.split(';', 1)[0]
+        const cookie = 'dsh-session=' + issued.token
         globalThis.fetch = (input, init = {}) => {
           const headers = new Headers(init.headers)
           headers.set('cookie', cookie)

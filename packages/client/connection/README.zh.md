@@ -40,11 +40,11 @@ kind: "package-reference"
 <a id="browser-authentication-and-request-trust"></a>
 ## 浏览器认证与请求信任
 
-每个 Host RPC 方法与 WebSocket 流都要求认证 Peer。独立的 [`dsh-host-authentication-token`](../../host/authentication-token/README.zh.md) 插件拥有默认 Token 验证、Cookie 交换与签名入口 URL 贡献；启动发布归 WebApp。Connection 通过同步 `webserver/authorize` 集中提供来源与凭据决策；WebServer 执行匹配路由的 `auth` 并直接传入选定 Peer。`frontend-static` 声明 index 认证访问及资源匿名访问。匿名路由免凭据验证，但仍经过活动 Connection 的来源检查。
+每个 Host RPC 方法与 WebSocket 流都要求认证 Peer。独立的 [`dsh-host-authentication-session`](../../host/authentication-session/README.zh.md) 插件拥有 Web 登录、可选 TOTP 二步验证、SQLite 不透明会话验证与干净入口 URL 贡献；启动发布归 WebApp。Connection 通过同步 `webserver/authorize` 集中提供来源与凭据决策；WebServer 执行匹配路由的 `auth` 并直接传入选定 Peer。`frontend-static` 与 `client-modules` 均强制认证访问。匿名登录路由免凭据验证，但仍经过活动 Connection 的来源检查。
 
 Host Connection 插件将同包的 `ConnectionAuthentication` 挂载为独立嵌套服务 `connection:authentication`。插件注入 `connection:authentication`，通过 `ctx.connection.authentication.register(provider)` 注册 `AuthenticationProvider` 对象。验证器同步返回已有且存活的 `PeerScope` 或 `undefined`。`ctx.connection.authentication.authenticate(request)` 返回 `PeerAdmission`，按注册顺序采用首个成功结果；此方法只验证凭据，不处理 HTTP 响应或来源策略。异常仍允许后续 Provider 成功；全部失败时，有异常返回503，普通拒绝返回401。注册归调用插件，Peer 归创建者。请求不含页面/API purpose；Token v2 Cookie 可认证两者，principal 与 RemoteAccess 决定操作权限。
 
-Token 插件拥有既有 `client-connection/browser-session` 凭据记录、Cookie 签名、authority 绑定、有效期与 TLS 属性。它的 `cookieMaxAgeDays` 配置默认为30，在激活时加载签名密钥。Provider 注册表归 ConnectionAuthentication，Token 与 Cookie 算法保留在各自 Provider 内部。凭据协议与撤销规则由各注册实现负责，参见[默认 Token 实现](../../host/authentication-token/README.zh.md)。
+Provider 注册表归 ConnectionAuthentication，凭据协议与撤销规则由各注册实现负责。Web 会话参见[会话认证](../../host/authentication-session/README.zh.md)，Desktop 私有 IPC 参见[Desktop 认证](../../host/authentication-desktop/README.zh.md)。
 
 HTTPS cookie 名称与签名 audience 包含 `https:` scheme，因此即使 hostname 和 port 相同，HTTP cookie 也无法通过 TLS 监听器的认证。默认端口按监听器的 scheme 归一化。既有 HTTP cookie audience 保持不变。
 
@@ -84,7 +84,7 @@ Token 插件拥有供 API 调用方使用的 `GET /connect?token=...&interaction
 - **缓冲型 `/api` 路由会把每个请求体保留在内存里**：`maxRequestBodyBytes`（默认 300 MiB，按默认 200 MiB 图片总量上限经 base64 膨胀加信封余量得出）限制普通图片与 RPC 信封。显式启用的流式路由接收带背压的分块并绕过总量上限；路由实现负责持久化、取消与存储配额。
 - **明文 HTTP 监听器会在传输中暴露 bearer cookie**：此类部署无法给浏览器 cookie 加 `Secure`；若把同一 authority 暴露到网络上，会话 cookie 可能泄露；在 Web 载体（[`dsh-host-webserver`](../../host/webserver/README.zh.md)）上配置 TLS 即可让 cookie 带上 `Secure` 并只经 TLS 发送。
 - **未使用的 API Peer 可以保留到 Host 退出**：调用方从未建立 WebSocket 时，其轻量记录不受建联期限或空闲回收约束。Cookie 过期仍拒绝新请求。其生命周期 socket 关闭或 Host 重启后，API 调用方必须通过 `/connect` 重新接入。
-- **凭据撤销归其 Provider**：默认 Token 插件的 Cookie 与注销限制记录在其 [README](../../host/authentication-token/README.zh.md)。
+- **凭据撤销归其 Provider**：Web 会话有效期、注销与二步验证约束记录在[会话认证](../../host/authentication-session/README.zh.md)。
 
 
 <a id="dev-note"></a>

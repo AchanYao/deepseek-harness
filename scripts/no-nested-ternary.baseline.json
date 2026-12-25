@@ -492,32 +492,6 @@
   "packages/client/modules/tests/loader.client.spec.ts": {
     "95a049ad40396bdd87dad338c57f74e1ebfb08470b4d01b60cec51059dfbc3ac": 1
   },
-  "packages/client/remote-connection/src/anonymous/pairing.ts": {
-    "2a5286a1ffe4640f85193c30e4c45cefea931427cd48834de537192dc9d2a6c8": 1,
-    "2e492c0e8d20dca27d8b764c18d52f407960a4687e6f744b179f86416ce05b06": 1,
-    "372f2f7e2a2eac9a41b6eed360011c083ff54d6e973efa1c77bf6fd609b767e3": 1,
-    "8eb55f74c2c05a7444135db4e6b927a69f037bd10e85fbe5da97f850d2e5f1c7": 1,
-    "c83bd9ffa20de567eec57b9dad02a08c1a6001a8654179cd28a7e862fe651f13": 1
-  },
-  "packages/client/remote-connection/src/client/remote-connection-controller.ts": {
-    "265e35698537683decd434a553ee362802300b8f13e87cb9ef95a62dd48fcb2d": 1
-  },
-  "packages/client/remote-connection/src/pairing-routes.ts": {
-    "47f4c78fa4bea67ddad29961075467cf31976c2aba21eea2fd6a9c74fd5e9bc2": 1
-  },
-  "packages/client/remote-connection/tests/apply.client.spec.ts": {
-    "1d1b62eda5598ce03d1612fdc28f6b9631b768271b0643e49029301cbe59a026": 1,
-    "4bd4a6898eec480f1139046840e5ee4f47d2f17cc8ce66af8c89eb27a916409f": 1,
-    "4e35e143718f81218f8dd05d59d1af42aa6ac398631ce2fd1061acf820efcb84": 1,
-    "6987e788924404a700c9264aea6a7e05ce4ed5beca6d3a468a66c754906bb2f4": 1,
-    "77fe45fd44857074a5a6fb4f238f4970c9e106a2bf0b6158b85968e863fe0027": 2,
-    "c98516c1b43deaca12257f7bf3171f13e555bd36523b0f58afbcca4a780b179b": 1,
-    "f07e3b56ee7b766905c090dbbaa8e4950f6452031d18273a00883a4cbfc957c7": 1
-  },
-  "packages/client/remote-connection/tests/login-page.client.spec.ts": {
-    "64a5567b4b67c219fa436da3085e22b1be9d959bd1949f0028bf8e64707b9f5b": 1,
-    "a71635314dde8beaf8723cb3d0269d13f378bd8bbfb750f975105b8b453e67e8": 1
-  },
   "packages/client/shortcuts/src/binding.ts": {
     "33be0bc8da4ea9d5b47275d9d63feef7f2880d005a6ef72d09987aabc1c91dd9": 1,
     "978acba0411334a4e5165a89e1283ebd8df502b34b3e65bdadfa82d79e207a7b": 1,

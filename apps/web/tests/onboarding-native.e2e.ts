@@ -1,5 +1,4 @@
 // The Host's native-onboarding setting must reach the assembled browser before its dialogs register.
-import { credentialKeyId, credentialKeyScope } from '@deepseek-ai/dsh-credentials'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium, type Browser, type Page } from 'playwright'
@@ -44,8 +43,6 @@ describe.skipIf(MODE === 'record').each([false, true])('web e2e: native credenti
     const credentialWrites: string[] = []
     scaffold.ctx.on('credentials/reference-updated', (ref) => { credentialWrites.push(ref) })
     scaffold.ctx.on('credentials/record-updated', (key) => {
-      // Signing in and recognizing this browser update Token's device journal.
-      if (credentialKeyScope(key) === 'host-authentication-token' && credentialKeyId(key).startsWith('device-credentials-')) return
       credentialWrites.push(key)
     })
     await page.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })

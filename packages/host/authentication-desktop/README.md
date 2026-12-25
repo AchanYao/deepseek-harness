@@ -54,7 +54,7 @@ The [plugin entry](src/index.ts) exports the ordinary `name`, `inject`, and `app
 
 - [Desktop application](../../../apps/desktop/README.md) — parent process and Host startup.
 - [Connection](../../client/connection/README.md) — ConnectionAuthentication registration and Peer lifecycle.
-- [Token authentication](../authentication-token/README.md) — browser launch-token authentication.
+- [Session authentication](../authentication-session/README.md) — server-authoritative Web login, TOTP 2FA, and SQLite sessions.
 
 <a id="model-experience"></a>
 ## Model Experience

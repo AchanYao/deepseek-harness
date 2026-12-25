@@ -53,6 +53,12 @@ export function createWebConnectionRpc(doFetch?: RpcFetch, openStream?: RpcStrea
         },
       )
       if (!response.ok) {
+        if (response.status === 401
+          && 'location' in globalThis
+          && typeof globalThis.location.replace === 'function'
+          && !('dshDesktop' in globalThis)) {
+          globalThis.location.replace('/')
+        }
         throw new Error(`transport failure for ${channel}/${endpoint}: HTTP ${response.status}`)
       }
       const mediaType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()

@@ -1,7 +1,5 @@
-import { Context } from '@deepseek-ai/cordis'
-import type { IncomingMessage, ServerResponse } from 'node:http'
-import * as Token from '@deepseek-ai/dsh-host-authentication-token'
-import { BrowserAuth } from '@deepseek-ai/dsh-host-authentication-token/src/browser-auth.ts'
+import { randomBytes } from 'node:crypto'
+import type { Context } from '@deepseek-ai/cordis'
 
 const browserCookies = new WeakMap<Context, string>()
 
@@ -22,30 +20,23 @@ export function provideBrowserCredentials(ctx: Context): void {
 }
 
 /**
- * Exchange a test Host's process token for its WebSocket/HTTP Cookie header.
- * @param ctx - Host root with the Web server and Connection mounted.
+ * Register a test-only session cookie authenticator on the Host and return its Cookie header.
+ * @param ctx - Host root with Connection mounted.
  * @returns the `cookie` header value, cached per root.
  */
 export async function browserCookie(ctx: Context): Promise<string> {
   const existing = browserCookies.get(ctx)
   if (existing !== undefined) return existing
-  await ctx.plugin(Token, { cookieMaxAgeDays: 30 }).await()
-  const auth = await BrowserAuth.create(ctx[Context.root], ctx.credentials, 30)
-  const target = new URL(auth.authenticatedUrl(`http://127.0.0.1:${String(ctx.webServer.port)}`))
-  let setCookie: string | undefined
-  const request = {
-    method: 'GET',
-    url: `${target.pathname}${target.search}`,
-    headers: { host: target.host },
-    socket: { destroyed: false },
-  } as IncomingMessage
-  const response = {
-    writeHead(_status: number, headers?: Readonly<Record<string, string>>) { setCookie = headers?.['set-cookie'] },
-    end() {},
-  } as ServerResponse
-  await ctx.waterfall('webserver/request', request, response, async () => {})
-  if (setCookie === undefined) throw new Error('gateway fixture did not receive a browser cookie')
-  const cookie = setCookie.split(';', 1)[0]!
+  const token = randomBytes(24).toString('base64url')
+  const cookie = `dsh-session=${token}`
+  const peer = ctx.connection.createPeer({ principal: { kind: 'owner' } })
+  ctx.connection.authentication.register({
+    authenticate(request) {
+      const raw = request.headers instanceof Headers ? request.headers.get('cookie') : request.headers.cookie
+      if (typeof raw !== 'string') return undefined
+      return raw.split(';').map(part => part.trim()).includes(cookie) ? peer : undefined
+    },
+  })
   browserCookies.set(ctx, cookie)
   ctx.effect(() => () => { browserCookies.delete(ctx) })
   return cookie

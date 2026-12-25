@@ -52,7 +52,6 @@ export const SERVICE_PAGE: Record<string, string> = {
   textToSpeech: 'read-aloud.md',
   readAloud: 'read-aloud.md',
   connection: 'web-server.md',
-  remoteConnection: 'web-server.md',
   deviceHub: 'web-server.md',
   'connection:authentication': 'web-server.md',
   pluginManager: 'boot.md',

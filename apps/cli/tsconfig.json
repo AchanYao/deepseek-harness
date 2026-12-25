@@ -39,6 +39,9 @@
       "path": "../../packages/host/webserver/tsconfig.host.json"
     },
     {
+      "path": "../../packages/host/authentication-session/tsconfig.host.json"
+    },
+    {
       "path": "../../packages/host/frontend-static"
     },
     {
