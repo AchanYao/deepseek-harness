@@ -17,8 +17,15 @@ import {
 } from './cookies.ts'
 import { CredentialsStore, resolveAuthDataDir, type StoredUserRecord } from './credentials-store.ts'
 import { renderLoginPage } from './login-page.ts'
-import { DEFAULT_MIN_PASSWORD_LENGTH, normalizeUsername } from './password.ts'
-import { LoginRateLimiter, TotpFlowStore } from './rate-limiter.ts'
+import {
+  DEFAULT_MAX_CONCURRENT_PASSWORD_CHECKS,
+  DEFAULT_MAX_QUEUED_PASSWORD_CHECKS,
+  DEFAULT_MIN_PASSWORD_LENGTH,
+  PasswordWorkGate,
+  PasswordWorkOverloadedError,
+  normalizeUsername,
+} from './password.ts'
+import { DEFAULT_RATE_LIMIT_MAX_BUCKETS, LoginRateLimiter, TotpFlowStore } from './rate-limiter.ts'
 import { SessionPeers } from './session-peers.ts'
 import { SessionStore } from './session-store.ts'
 import { buildOtpAuthUri, generateTotpSecret, verifyTotpCode } from './totp.ts'
@@ -65,6 +72,12 @@ export interface Config {
   rateLimitWindowMinutes?: number
   /** Lockout duration in minutes after reaching failure threshold; default 15. */
   rateLimitLockoutMinutes?: number
+  /** Maximum retained rate-limit buckets per dimension (IP and username); default 10000. */
+  rateLimitMaxBuckets?: number
+  /** Maximum concurrent scrypt password derivations (~32 MiB native heap each); default 4. */
+  maxConcurrentPasswordChecks?: number
+  /** Maximum queued password derivation waiters before rejecting with 503 AUTH_BUSY; default 16. */
+  maxQueuedPasswordChecks?: number
   /** Issuer label displayed in authenticator apps during TOTP enrollment. */
   totpIssuer?: string
   /** Control whether cookies carry Secure and __Host- prefix; default auto (follows TLS). */
@@ -81,6 +94,9 @@ interface ResolvedConfig {
   readonly rateLimitMaxFailures: number
   readonly rateLimitWindowMinutes: number
   readonly rateLimitLockoutMinutes: number
+  readonly rateLimitMaxBuckets: number
+  readonly maxConcurrentPasswordChecks: number
+  readonly maxQueuedPasswordChecks: number
   readonly totpIssuer: string
   readonly secureCookie: SecureCookiePolicy
   readonly logoutCloseTimeoutMs: number
@@ -95,6 +111,9 @@ export const Config: z<Partial<Config>, ResolvedConfig> = z.object({
   rateLimitMaxFailures: z.natural().min(1).max(100).default(5),
   rateLimitWindowMinutes: z.natural().min(1).max(1440).default(15),
   rateLimitLockoutMinutes: z.natural().min(1).max(1440).default(15),
+  rateLimitMaxBuckets: z.natural().min(100).max(200_000).default(DEFAULT_RATE_LIMIT_MAX_BUCKETS),
+  maxConcurrentPasswordChecks: z.natural().min(1).max(32).default(DEFAULT_MAX_CONCURRENT_PASSWORD_CHECKS),
+  maxQueuedPasswordChecks: z.natural().min(0).max(256).default(DEFAULT_MAX_QUEUED_PASSWORD_CHECKS),
   totpIssuer: z.string().min(1).max(64).default('DeepSeek Harness'),
   secureCookie: z.union(['auto', 'always', 'never']).default('auto'),
   logoutCloseTimeoutMs: z.natural().min(1).max(2_147_483_647).default(3000),
@@ -210,6 +229,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     resolved.rateLimitMaxFailures,
     resolved.rateLimitWindowMinutes * MINUTE_MS,
     resolved.rateLimitLockoutMinutes * MINUTE_MS,
+    resolved.rateLimitMaxBuckets,
+  )
+  const passwordGate = new PasswordWorkGate(
+    resolved.maxConcurrentPasswordChecks,
+    resolved.maxQueuedPasswordChecks,
   )
   const totpFlows = new TotpFlowStore()
   const peers = new SessionPeers(ctx, resolved.logoutCloseTimeoutMs, (expiredPublicId) => {
@@ -232,18 +256,52 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const pruneTimer = setInterval(() => {
     try {
       sessions.pruneExpired()
+      rateLimiter.prune()
+      totpFlows.prune()
     } catch (error) {
-      ctx.logger.warn('authentication-session: periodic session prune failed', error)
+      ctx.logger.warn('authentication-session: periodic auth cleanup failed', error)
     }
   }, PRUNE_INTERVAL_MS)
   pruneTimer.unref()
 
   ctx.effect(() => async () => {
     clearInterval(pruneTimer)
+    passwordGate.dispose()
+    rateLimiter.clear()
     totpFlows.clearAll()
     await peers.disposeAll()
     sessions.close()
   }, 'authentication-session: lifecycle')
+
+  /** Run a scrypt-heavy operation inside the global concurrency gate, cancelling if the caller disconnects. */
+  async function runBoundedPasswordWork<T>(
+    res: ServerResponse,
+    task: () => Promise<T>,
+  ): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false }> {
+    const abort = new AbortController()
+    const onClose = (): void => { abort.abort() }
+    res.once('close', onClose)
+    try {
+      const value = await passwordGate.run(task, abort.signal)
+      return { ok: true, value }
+    } catch (error) {
+      if (error instanceof PasswordWorkOverloadedError) {
+        writeError(
+          res,
+          503,
+          { code: 'AUTH_BUSY', message: 'Authentication service is busy. Try again shortly.', retryAfterSeconds: 2 },
+          { 'retry-after': '2' },
+        )
+        return { ok: false }
+      }
+      if (abort.signal.aborted || res.destroyed || res.writableEnded) {
+        return { ok: false }
+      }
+      throw error
+    } finally {
+      res.off('close', onClose)
+    }
+  }
 
   /** Verify TOTP code (with monotonic SQLite anti-replay) or single-use recovery code. */
   async function verifySecondFactor(user: StoredUserRecord, code: string): Promise<boolean> {
@@ -465,7 +523,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         return
       }
 
-      const user = await credentials.verifyUserPassword(rawUsername, rawPassword)
+      const pwResult = await runBoundedPasswordWork(res, () => credentials.verifyUserPassword(rawUsername, rawPassword))
+      if (!pwResult.ok) return
+      const user = pwResult.value
       if (user === undefined) {
         rateLimiter.recordFailure(ip, normalizedUser)
         writeError(res, 401, { code: 'INVALID_CREDENTIALS', message: 'Invalid username or password.' })
@@ -778,17 +838,26 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       const currentPassword = typeof parsed.value.currentPassword === 'string' ? parsed.value.currentPassword : ''
       const newPassword = typeof parsed.value.newPassword === 'string' ? parsed.value.newPassword : ''
       const keepCurrent = parsed.value.keepCurrentSession !== false
-      const verified = await credentials.verifyUserPassword(identity.username, currentPassword)
+      const pwResult = await runBoundedPasswordWork(res, () => credentials.verifyUserPassword(identity.username, currentPassword))
+      if (!pwResult.ok) return
+      const verified = pwResult.value
       if (verified === undefined) {
         writeError(res, 400, { code: 'INVALID_CURRENT_PASSWORD', message: 'Current password is incorrect.' })
         return
       }
-      try {
-        await credentials.upsertUser(identity.username, newPassword)
-      } catch (error) {
+      const updateResult = await runBoundedPasswordWork(res, async () => {
+        try {
+          await credentials.upsertUser(identity.username, newPassword)
+          return undefined
+        } catch (error) {
+          return error instanceof Error ? error.message : 'New password does not satisfy security policy.'
+        }
+      })
+      if (!updateResult.ok) return
+      if (updateResult.value !== undefined) {
         writeError(res, 400, {
           code: 'WEAK_PASSWORD',
-          message: error instanceof Error ? error.message : 'New password does not satisfy security policy.',
+          message: updateResult.value,
         })
         return
       }
@@ -822,7 +891,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         return
       }
       const currentPassword = typeof parsed.value.currentPassword === 'string' ? parsed.value.currentPassword : ''
-      const verified = await credentials.verifyUserPassword(identity.username, currentPassword)
+      const pwResult = await runBoundedPasswordWork(res, () => credentials.verifyUserPassword(identity.username, currentPassword))
+      if (!pwResult.ok) return
+      const verified = pwResult.value
       if (verified === undefined) {
         writeError(res, 400, { code: 'INVALID_CURRENT_PASSWORD', message: 'Current password is incorrect.' })
         return
@@ -909,7 +980,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       }
       const currentPassword = typeof parsed.value.currentPassword === 'string' ? parsed.value.currentPassword : ''
       const code = typeof parsed.value.code === 'string' ? parsed.value.code.trim() : ''
-      const verified = await credentials.verifyUserPassword(identity.username, currentPassword)
+      const pwResult = await runBoundedPasswordWork(res, () => credentials.verifyUserPassword(identity.username, currentPassword))
+      if (!pwResult.ok) return
+      const verified = pwResult.value
       if (verified === undefined) {
         writeError(res, 400, { code: 'INVALID_CURRENT_PASSWORD', message: 'Current password is incorrect.' })
         return

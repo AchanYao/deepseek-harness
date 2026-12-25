@@ -36,6 +36,9 @@ Mount `@deepseek-ai/dsh-host-authentication-session` as the sole Web `Authentica
 | `rateLimitMaxFailures` | `5` | Failed attempts per window before lockout |
 | `rateLimitWindowMinutes` | `15` | Sliding failure window in minutes |
 | `rateLimitLockoutMinutes` | `15` | Lockout duration in minutes |
+| `rateLimitMaxBuckets` | `10000` | Maximum retained rate-limit buckets per dimension (IP and username) |
+| `maxConcurrentPasswordChecks` | `4` | Maximum simultaneous scrypt derivations (~32 MiB native heap each) |
+| `maxQueuedPasswordChecks` | `16` | Maximum queued password checks before rejecting excess traffic with HTTP 503 `AUTH_BUSY` |
 | `totpIssuer` | `DeepSeek Harness` | Issuer label embedded in `otpauth://` URIs |
 | `secureCookie` | `auto` | Emit `Secure` and `__Host-dsh-session` automatically on HTTPS, `always`, or `never` |
 | `logoutCloseTimeoutMs` | `3000` | Maximum wait for graceful Peer teardown after session revocation |

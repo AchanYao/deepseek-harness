@@ -72,6 +72,7 @@ const LOGIN_COPY = {
     challengeExpired: '二步验证已超时或尝试次数过多，请重新登录',
     rateLimited: '登录尝试过于频繁，请稍后再试',
     rateLimitedSeconds: '登录尝试过于频繁，请在 {seconds} 秒后重试',
+    authBusy: '登录服务繁忙，请稍后重试',
     networkError: '网络请求失败，请检查服务是否在线后重试',
     langSwitch: 'English',
   },
@@ -103,6 +104,7 @@ const LOGIN_COPY = {
     challengeExpired: 'Verification challenge expired. Sign in again.',
     rateLimited: 'Too many failed attempts. Try again later.',
     rateLimitedSeconds: 'Too many failed attempts. Try again in {seconds} seconds.',
+    authBusy: 'Authentication service is busy. Try again shortly.',
     networkError: 'Request failed. Check that the server is reachable and try again.',
     langSwitch: '中文',
   },
@@ -253,6 +255,7 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
       return c.rateLimited;
     }
     if(err.code === 'AUTH_NOT_INITIALIZED') return c.uninitializedTitle;
+    if(err.code === 'AUTH_BUSY') return c.authBusy;
     if(err.code === 'CHALLENGE_INVALID') return c.challengeExpired;
     if(err.code === 'INVALID_TOTP') return c.invalidTotp;
     if(err.code === 'INVALID_CREDENTIALS') return c.invalidCredentials;
@@ -372,7 +375,7 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
       if(res.status === 429){
         showError({ code: 'RATE_LIMITED', retryAfterSeconds: data.retryAfterSeconds });
       } else if(res.status === 503){
-        showError({ code: 'AUTH_NOT_INITIALIZED' });
+        showError({ code: data.code === 'AUTH_BUSY' ? 'AUTH_BUSY' : 'AUTH_NOT_INITIALIZED' });
       } else {
         showError({ code: data.code || 'INVALID_CREDENTIALS', fallback: c.invalidCredentials });
       }

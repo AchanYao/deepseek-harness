@@ -47,6 +47,8 @@ function localizeApiError(code: string | undefined, fallback: string, t: Copy['t
       return t('errTotpAlreadyEnabled')
     case 'SESSION_NOT_FOUND':
       return t('errSessionNotFound')
+    case 'AUTH_BUSY':
+      return t('errAuthBusy')
     default:
       return fallback
   }

@@ -1,5 +1,5 @@
 /**
- * Brute-force login rate limiter and short-lived single-use 2FA challenge tracker.
+ * Bounded dual-dimension brute-force login rate limiter and short-lived 2FA challenge tracker.
  * @module @deepseek-ai/dsh-host-authentication-session/rate-limiter
  */
 
@@ -28,17 +28,22 @@ export interface PendingTotpSetup {
   readonly expiresAt: number
 }
 
+/** Default maximum entries retained per rate-limit dimension (IP and username). */
+export const DEFAULT_RATE_LIMIT_MAX_BUCKETS = 10_000
+
 const CHALLENGE_TTL_MS = 5 * 60 * 1000
 const CHALLENGE_MAX_ATTEMPTS = 5
 const SETUP_TTL_MS = 10 * 60 * 1000
 const MAX_PENDING_CHALLENGES = 1024
+const MAX_PENDING_SETUPS = 1024
 
 function hashChallengeToken(token: string): string {
   return createHash('sha256').update('dsh-totp-challenge-v1\0').update(token).digest('hex')
 }
 
 /**
- * Dual-dimension (IP and username) sliding-window brute-force limiter.
+ * Bounded dual-dimension (IP and username) sliding-window brute-force limiter.
+ * Enforces a hard memory ceiling while preserving active lockouts against random-key flooding.
  */
 export class LoginRateLimiter {
   private readonly ipBuckets = new Map<string, FailureBucket>()
@@ -48,17 +53,19 @@ export class LoginRateLimiter {
    * @param maxFailures - Maximum failures permitted within windowMs before lockout.
    * @param windowMs - Sliding failure observation window in milliseconds.
    * @param lockoutMs - Lockout duration in milliseconds once maxFailures is reached.
+   * @param maxBuckets - Maximum retained entries per map (IP and username independently).
    */
   constructor(
     private readonly maxFailures: number,
     private readonly windowMs: number,
     private readonly lockoutMs: number,
+    private readonly maxBuckets = DEFAULT_RATE_LIMIT_MAX_BUCKETS,
   ) {}
 
   /**
    * Check whether either the client IP or normalized username is currently locked out.
    * @param ip - Remote IP address.
-   * @param username - Normalized username (may be empty if syntactically invalid).
+   * @param username - Normalized username (may be undefined if syntactically invalid).
    * @param nowMs - Reference timestamp.
    * @returns Remaining lockout seconds when blocked, or 0 when permitted.
    */
@@ -91,6 +98,32 @@ export class LoginRateLimiter {
     this.userBuckets.delete(username)
   }
 
+  /**
+   * Purge expired failure windows and expired lockouts from both maps.
+   * @param nowMs - Reference timestamp.
+   */
+  prune(nowMs = Date.now()): void {
+    this.pruneMap(this.ipBuckets, nowMs)
+    this.pruneMap(this.userBuckets, nowMs)
+  }
+
+  /** Clear all tracked buckets on plugin unload. */
+  clear(): void {
+    this.ipBuckets.clear()
+    this.userBuckets.clear()
+  }
+
+  /**
+   * Current retained entry counts for diagnostics and tests.
+   * @returns Active IP and username bucket map sizes.
+   */
+  stats(): { readonly ipBuckets: number; readonly userBuckets: number } {
+    return {
+      ipBuckets: this.ipBuckets.size,
+      userBuckets: this.userBuckets.size,
+    }
+  }
+
   private bucketRetryAfter(map: Map<string, FailureBucket>, key: string, nowMs: number): number {
     const bucket = map.get(key)
     if (bucket === undefined) return 0
@@ -107,14 +140,55 @@ export class LoginRateLimiter {
 
   private touchFailure(map: Map<string, FailureBucket>, key: string, nowMs: number): void {
     const cutoff = nowMs - this.windowMs
-    const bucket = map.get(key) ?? { attempts: [], lockedUntil: 0 }
+    const existing = map.get(key)
+    if (existing === undefined && map.size >= this.maxBuckets) {
+      this.evictForCapacity(map, nowMs)
+    }
+    const bucket = existing ?? { attempts: [], lockedUntil: 0 }
     bucket.attempts = bucket.attempts.filter(ts => ts > cutoff)
     bucket.attempts.push(nowMs)
     if (bucket.attempts.length >= this.maxFailures) {
       bucket.lockedUntil = nowMs + this.lockoutMs
       bucket.attempts = []
     }
+    // Refresh insertion order so hot keys stay newest while one-shot probes evict first.
+    map.delete(key)
     map.set(key, bucket)
+  }
+
+  private pruneMap(map: Map<string, FailureBucket>, nowMs: number): void {
+    const cutoff = nowMs - this.windowMs
+    for (const [key, bucket] of map) {
+      if (bucket.lockedUntil > nowMs) continue
+      bucket.attempts = bucket.attempts.filter(ts => ts > cutoff)
+      if (bucket.attempts.length === 0) {
+        map.delete(key)
+      }
+    }
+  }
+
+  private evictForCapacity(map: Map<string, FailureBucket>, nowMs: number): void {
+    this.pruneMap(map, nowMs)
+    if (map.size < this.maxBuckets) return
+    // Prefer evicting the oldest unlocked bucket so random-key flooding cannot clear active lockouts.
+    for (const [key, bucket] of map) {
+      if (bucket.lockedUntil <= nowMs) {
+        map.delete(key)
+        return
+      }
+    }
+    // Every retained key is actively locked: evict the soonest-expiring lockout to preserve the memory cap.
+    let victimKey: string | undefined
+    let earliestLock = Number.POSITIVE_INFINITY
+    for (const [key, bucket] of map) {
+      if (bucket.lockedUntil < earliestLock) {
+        earliestLock = bucket.lockedUntil
+        victimKey = key
+      }
+    }
+    if (victimKey !== undefined) {
+      map.delete(victimKey)
+    }
   }
 }
 
@@ -210,7 +284,13 @@ export class TotpFlowStore {
     readonly nowMs?: number
   }): number {
     const now = input.nowMs ?? Date.now()
+    this.prune(now)
+    if (!this.pendingSetups.has(input.sessionId) && this.pendingSetups.size >= MAX_PENDING_SETUPS) {
+      const oldest = this.pendingSetups.keys().next().value
+      if (oldest !== undefined) this.pendingSetups.delete(oldest)
+    }
     const expiresAt = now + SETUP_TTL_MS
+    this.pendingSetups.delete(input.sessionId)
     this.pendingSetups.set(input.sessionId, {
       username: input.username,
       sessionId: input.sessionId,
@@ -246,18 +326,22 @@ export class TotpFlowStore {
     this.pendingSetups.delete(sessionId)
   }
 
-  /** Clear all in-memory challenges and setups on plugin unload. */
-  clearAll(): void {
-    this.challenges.clear()
-    this.pendingSetups.clear()
-  }
-
-  private prune(nowMs: number): void {
+  /**
+   * Purge expired login challenges and pending TOTP setups.
+   * @param nowMs - Reference timestamp.
+   */
+  prune(nowMs = Date.now()): void {
     for (const [key, entry] of this.challenges) {
       if (entry.expiresAt <= nowMs) this.challenges.delete(key)
     }
     for (const [key, entry] of this.pendingSetups) {
       if (entry.expiresAt <= nowMs) this.pendingSetups.delete(key)
     }
+  }
+
+  /** Clear all in-memory challenges and setups on plugin unload. */
+  clearAll(): void {
+    this.challenges.clear()
+    this.pendingSetups.clear()
   }
 }

@@ -79,6 +79,7 @@ export const en = {
   errTotpSetupExpired: 'Enrollment expired. Start 2FA setup again.',
   errTotpAlreadyEnabled: 'Two-factor authentication is already enabled.',
   errSessionNotFound: 'That session is no longer active.',
+  errAuthBusy: 'Authentication service is busy. Try again shortly.',
   actionFailed: 'Request failed. Try again.',
 }
 
@@ -161,6 +162,7 @@ export const zh: Record<AuthenticationSessionLocaleKey, string> = {
   errTotpSetupExpired: '绑定已超时，请重新开始开启二步验证',
   errTotpAlreadyEnabled: '二步验证已处于开启状态',
   errSessionNotFound: '该会话已失效或不存在',
+  errAuthBusy: '认证服务繁忙，请稍后重试',
   actionFailed: '操作失败，请重试',
 }
 

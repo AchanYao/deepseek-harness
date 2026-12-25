@@ -2520,6 +2520,12 @@ export interface Config {
   rateLimitWindowMinutes?: number
   /** Lockout duration in minutes after reaching failure threshold; default 15. */
   rateLimitLockoutMinutes?: number
+  /** Maximum retained rate-limit buckets per dimension (IP and username); default 10000. */
+  rateLimitMaxBuckets?: number
+  /** Maximum concurrent scrypt password derivations (~32 MiB native heap each); default 4. */
+  maxConcurrentPasswordChecks?: number
+  /** Maximum queued password derivation waiters before rejecting with 503 AUTH_BUSY; default 16. */
+  maxQueuedPasswordChecks?: number
   /** Issuer label displayed in authenticator apps during TOTP enrollment. */
   totpIssuer?: string
   /** Control whether cookies carry Secure and __Host- prefix; default auto (follows TLS). */

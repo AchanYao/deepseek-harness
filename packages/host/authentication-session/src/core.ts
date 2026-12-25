@@ -21,8 +21,12 @@ export {
   verifyTotpCode,
 } from './totp.ts'
 export {
+  DEFAULT_MAX_CONCURRENT_PASSWORD_CHECKS,
+  DEFAULT_MAX_QUEUED_PASSWORD_CHECKS,
   DEFAULT_MIN_PASSWORD_LENGTH,
   MAX_PASSWORD_BYTES,
+  PasswordWorkGate,
+  PasswordWorkOverloadedError,
   hashPassword,
   normalizeUsername,
   validatePasswordStrength,
@@ -38,6 +42,6 @@ export {
   readSessionTokenFromCookie,
   sessionCookieName,
 } from './cookies.ts'
-export { LoginRateLimiter, TotpFlowStore } from './rate-limiter.ts'
+export { DEFAULT_RATE_LIMIT_MAX_BUCKETS, LoginRateLimiter, TotpFlowStore } from './rate-limiter.ts'
 export { deriveDeviceLabel, sanitizeUserAgent } from './device-label.ts'
 export type * from './types.ts'

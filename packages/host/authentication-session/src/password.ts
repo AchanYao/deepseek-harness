@@ -4,6 +4,130 @@
  */
 
 import { randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from 'node:crypto'
+import { HarnessError } from '@deepseek-ai/dsh-error'
+
+/** Default maximum simultaneous scrypt derivations (~128 MiB native heap ceiling). */
+export const DEFAULT_MAX_CONCURRENT_PASSWORD_CHECKS = 4
+/** Default maximum queued password verification waiters before fail-fast load shedding. */
+export const DEFAULT_MAX_QUEUED_PASSWORD_CHECKS = 16
+
+/** Raised when password derivation concurrency and wait queue are saturated. */
+export class PasswordWorkOverloadedError extends HarnessError {
+  constructor(message = 'Authentication service is busy. Try again shortly.') {
+    super(message, 'AUTH_BUSY')
+    this.name = 'PasswordWorkOverloadedError'
+  }
+}
+
+interface QueuedWaiter {
+  readonly grant: () => void
+  readonly reject: (error: Error) => void
+  readonly cleanup: () => void
+}
+
+/**
+ * Bounds concurrent scrypt derivations and FIFO wait queue depth to prevent native-heap OOM
+ * and libuv threadpool starvation under distributed login floods.
+ */
+export class PasswordWorkGate {
+  private active = 0
+  private readonly queue: QueuedWaiter[] = []
+  private disposed = false
+
+  /**
+   * @param maxConcurrent - Maximum simultaneous scrypt derivations allowed.
+   * @param maxQueued - Maximum waiters queued before rejecting immediately with AUTH_BUSY.
+   */
+  constructor(
+    private readonly maxConcurrent = DEFAULT_MAX_CONCURRENT_PASSWORD_CHECKS,
+    private readonly maxQueued = DEFAULT_MAX_QUEUED_PASSWORD_CHECKS,
+  ) {}
+
+  /**
+   * Execute an asynchronous password-derivation task inside a bounded concurrency slot.
+   * @param task - Work unit performing scrypt derivation.
+   * @param signal - Optional cancellation signal; aborts queued waiters without consuming a slot.
+   * @returns The task's resolved result.
+   */
+  async run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (this.disposed) {
+      throw new PasswordWorkOverloadedError('Authentication service is shutting down.')
+    }
+    if (signal?.aborted) {
+      throw new Error('Password verification aborted.')
+    }
+    await this.acquire(signal)
+    try {
+      return await task()
+    } finally {
+      this.release()
+    }
+  }
+
+  /**
+   * Current active and queued counts for diagnostics and tests.
+   * @returns In-flight and waiting counts.
+   */
+  stats(): { readonly active: number; readonly queued: number } {
+    return { active: this.active, queued: this.queue.length }
+  }
+
+  /** Reject all queued waiters immediately on plugin unload. */
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    while (this.queue.length > 0) {
+      const waiter = this.queue.shift()
+      if (waiter !== undefined) {
+        waiter.cleanup()
+        waiter.reject(new PasswordWorkOverloadedError('Authentication service is shutting down.'))
+      }
+    }
+  }
+
+  private acquire(signal?: AbortSignal): Promise<void> {
+    if (this.active < this.maxConcurrent) {
+      this.active += 1
+      return Promise.resolve()
+    }
+    if (this.queue.length >= this.maxQueued) {
+      return Promise.reject(new PasswordWorkOverloadedError())
+    }
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = (): void => {
+        const index = this.queue.indexOf(waiter)
+        if (index !== -1) this.queue.splice(index, 1)
+        waiter.cleanup()
+        reject(new Error('Password verification aborted.'))
+      }
+      const waiter: QueuedWaiter = {
+        grant: () => {
+          waiter.cleanup()
+          resolve()
+        },
+        reject: (error: Error) => {
+          waiter.cleanup()
+          reject(error)
+        },
+        cleanup: () => {
+          signal?.removeEventListener('abort', onAbort)
+        },
+      }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      this.queue.push(waiter)
+    })
+  }
+
+  private release(): void {
+    const next = this.queue.shift()
+    if (next !== undefined) {
+      // Hand the active slot directly to the next waiter without dipping active count.
+      next.grant()
+      return
+    }
+    this.active = Math.max(0, this.active - 1)
+  }
+}
 
 function deriveScrypt(
   password: string,
