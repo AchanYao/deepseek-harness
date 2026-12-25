@@ -5895,6 +5895,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
       },
       {
+        signature: 'liveClientCount(): number',
+        description: 'Count active owner Client event streams that can answer forwarded waterfalls.',
+        parameters: [],
+        returns: 'number of open, non-cancelled owner streams.',
+      },
+      {
         signature: 'hasLiveClient(): boolean',
         description: 'Check for an active owner Client event stream, the only kind that can answer forwarded waterfalls.',
         parameters: [],

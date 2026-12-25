@@ -77,6 +77,26 @@ export class RuntimeContextProjection {
     const previous = this.retained?.sections
     if (this.retained === undefined && sections.length === 0) return
     if (previous !== undefined && deepEqualJson(previous, sections)) return
+    if (previous !== undefined && sections.length > 0) {
+      const prevByName = new Map(previous.map(section => [section.name, section.text]))
+      const nextNames = new Set(sections.map(section => section.name))
+      const changed = sections.filter(section => prevByName.get(section.name) !== section.text)
+      const removed = previous.filter(section => !nextNames.has(section.name)).map(section => section.name)
+      const unchangedCount = sections.length - changed.length
+      if (unchangedCount > 0 && (changed.length > 0 || removed.length > 0)) {
+        const intro = 'The following session context sections changed. Unchanged sections from earlier runtime-context snapshots still apply:'
+        const parts = [
+          ...changed.map(section => section.text),
+          ...removed.map(name => `Section "${name}" no longer applies.`),
+        ]
+        const body = parts.join('\n\n')
+          .replace(/<\/system-reminder\s*>/gi, tag => `<\\${tag.slice(1)}`)
+        return createUserMessage({
+          content: [{ type: 'text', text: `<system-reminder>\n${intro}\n\n${body}\n</system-reminder>` }],
+          source: { kind: SOURCE, form: 'snapshot', sections },
+        })
+      }
+    }
     const intro = this.retained === undefined
       ? 'The following information describes your current session:'
       : 'The following information describes your current session. It replaces earlier versions of this context, including any retained in conversation summaries.'

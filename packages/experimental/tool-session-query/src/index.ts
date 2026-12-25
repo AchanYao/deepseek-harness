@@ -66,7 +66,7 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.register(defineTool({
     name: 'session_search',
     host: 'independent',
-    description: 'Search prior sessions in the caller workspace and return the strongest matching event from each session.',
+    description: 'Search prior sessions in the caller workspace and return the strongest matching event from each session (results are host-capped; no limit or cursor parameter).',
     parameters: toolInput.sessionSearchParameters,
     output: TEXT_OUTPUT,
     timeoutMs: resolved.searchTimeoutMs,
@@ -77,7 +77,7 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.register(defineTool({
     name: 'session_event_search',
     host: 'independent',
-    description: 'Search prior events in one authorized session; the current session excludes the step performing this call.',
+    description: 'Search prior events in one authorized session (results are host-capped; no limit or cursor parameter); the current session excludes the step performing this call.',
     parameters: toolInput.eventSearchParameters,
     output: TEXT_OUTPUT,
     timeoutMs: resolved.searchTimeoutMs,

@@ -302,14 +302,23 @@ export class TypertGatewayService extends Service implements TypertGateway {
   }
 
   /**
+   * Count active owner Client event streams that can answer forwarded waterfalls.
+   * @returns number of open, non-cancelled owner streams.
+   */
+  liveClientCount(): number {
+    let count = 0
+    for (const client of this.remoteEventClients.values()) {
+      if (client.answers && !client.signal.aborted) count++
+    }
+    return count
+  }
+
+  /**
    * Check for an active owner Client event stream, the only kind that can answer forwarded waterfalls.
    * @returns whether an owner stream is open and has not been cancelled.
    */
   hasLiveClient(): boolean {
-    for (const client of this.remoteEventClients.values()) {
-      if (client.answers && !client.signal.aborted) return true
-    }
-    return false
+    return this.liveClientCount() > 0
   }
 
   /**
