@@ -72,12 +72,16 @@ One connection can run several sessions at once, each independent. The calls a c
 | `session/set_mode` | A switch to one advertised `full`, `write`, or `ask` mode, recorded as that session's durable permission preset and announced with `current_mode_update`. |
 | `session/prompt` | Ordered text, resource links, and supported images, one prompt at a time per session; settlement follows root and descendant completion plus ordered update delivery. |
 | `session/cancel` / `$/cancel_request` | The prompt-owned cancellation path; without an ACP prompt in flight it cancels autonomous work, while unknown session ids are no-ops. |
-| `session/update` | Committed assistant messages and thoughts, generic tool lifecycle, configuration changes, and context usage, serialized per session. |
+| `session/update` | Assistant messages and thoughts (committed by default), generic tool lifecycle, configuration changes, and context usage, serialized per session. |
 | `session/request_permission` | A permission prompt with one-shot allow/reject choices; your client can answer automatically. |
 
 Session listing, resume, and load admit ordinary forks, including historical logs with `parentSession`; `origin: subagent` remains excluded.
 
 `session/new`, `session/load`, and `session/resume` accept `_meta.appendSystemPrompt`. A non-blank string appends a deployment rule after the base prompt sections under the stable section name `paseo:append-system-prompt`; it never replaces the harness identity or the deployment persona. The same text on a later restore re-admits nothing, while changed text arrives as the ordinary system-prompt delta a model switch would produce. A blank or absent value appends nothing, and any other type is rejected as invalid parameters.
+
+Set `_meta.streamAssistantChunks: true` on `session/new`, `session/load`, or `session/resume` to receive assistant thoughts and replies on the same stdio connection as the model generates them. Set it on each activation: `false`, `null`, and omission keep committed-only delivery, and other values are invalid parameters. Chunks follow block order, including images. Adjacent text chunks of the same type and message may be combined when writes fall behind.
+
+Live output is provisional. Each model attempt, including a retry, has a fresh opaque UUID `messageId`; `session/load` replays only committed messages under their persisted IDs, not the live IDs. An incompatible revision of an already streamed prefix or an unreadable image fails output delivery for the committed attempt; a failed, uncommitted attempt cannot fail the retry's delivery. Cancellation drains the cancelled activity's queued updates, including any finalized prefix, without waiting for later work. Provisional content that was already sent cannot be retracted if it is not retained in the interrupted message.
 
 Every successful `session/prompt` reports cumulative token usage for the session as the standard `usage` object, whose four buckets are disjoint: `inputTokens` excludes cache reads and writes, and `totalTokens` is their sum. Because DSH projects these counts from provider reports, a session in which no attempt reported usage omits `usage` rather than publishing zeros. The existing `usage_update` notification keeps reporting context occupancy separately.
 
@@ -105,7 +109,7 @@ This section explains how the server realizes the behavior above and points at t
 
 The server is an automation transport with an intentionally standard public protocol. Three commitments shape it:
 
-- **Standard semantic updates only.** The wire carries committed messages and thoughts, generic tool lifecycle, configuration, and context usage; raw provider deltas, retry attempts, DSH presentation data, and unsupported content stay off the wire.
+- **Standard semantic updates only.** The wire carries messages and thoughts, generic tool lifecycle, configuration, and context usage. Opt-in live output uses the same ACP chunk types; raw provider frames and DSH presentation data stay off the wire.
 - **Truthful capability and configuration state.** `initialize` advertises only mounted support, topology changes publish complete configuration options, and a prompt pins the exact route it admitted.
 - **Quiescence before settlement.** Prompt and close operations settle only after their owned admission, Agent activity, ordered updates, descendants, persistence, and disposal have reached the required terminal state.
 

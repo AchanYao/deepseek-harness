@@ -72,12 +72,16 @@ kind: "package-reference"
 | `session/set_mode` | 切换到公布的 `full`、`write` 或 `ask` mode，记录为该会话持久的权限 preset，并以 `current_mode_update` 通知公布。 |
 | `session/prompt` | 有序文本、资源链接与受支持图片，每个会话一次一个提示词；根 Agent 与后代完成且有序更新交付后才结算。 |
 | `session/cancel` / `$/cancel_request` | 提示词所拥有的取消路径；没有进行中的 ACP 提示词时取消自主工作，未知会话 id 则为空操作。 |
-| `session/update` | 已提交 assistant 消息与 thought、通用工具生命周期、配置变化与上下文用量，按会话串行交付。 |
+| `session/update` | assistant 消息与 thought（默认仅发送已提交内容）、通用工具生命周期、配置变化与上下文用量，按会话串行交付。 |
 | `session/request_permission` | 带一次性允许／拒绝选项的权限提示；你的客户端可以自动回答。 |
 
 会话列表、恢复与加载允许普通 fork，包括含有 `parentSession` 的历史日志；`origin: subagent` 仍被排除。
 
 `session/new`、`session/load` 与 `session/resume` 接受 `_meta.appendSystemPrompt`。非空字符串会在基础 system prompt 之后、以固定 section 名 `paseo:append-system-prompt` 追加一条部署规则；它绝不替换 harness 身份或部署 persona。恢复时传入同一文本不会重复注入，变更文本则以普通 system prompt 增量到达。空白或缺失表示不追加，其他类型按无效参数拒绝。
+
+在 `session/new`、`session/load` 或 `session/resume` 设置 `_meta.streamAssistantChunks: true`，即可在同一 stdio 连接上接收模型实时生成的思考与回复。每次激活都要设置：`false`、`null` 或省略该字段均只交付已提交输出，其他值按无效参数拒绝。分片按内容块顺序交付，包括图片。写入跟不上时，同一消息中相邻且同类的文本分片可以合并。
+
+实时输出是暂定内容。每次模型尝试（含重试）都使用新的不透明 UUID `messageId`；`session/load` 仅回放已提交消息，使用落盘 ID 而非实时 ID。已流出前缀若出现不兼容修订，或图片不可读，已提交尝试的输出交付会失败；未提交的失败尝试不会导致重试交付失败。取消会排空被取消活动已入队的更新（包括已确定的前缀），不等待后续工作。若中断消息未保留已经送达的暂定内容，协议无法撤回这些内容。
 
 每次成功的 `session/prompt` 以标准 `usage` 对象回报该会话累计 token 用量，四个桶互斥：`inputTokens` 不含缓存读写，`totalTokens` 为四者之和。由于 DSH 从提供方回报投影这些数字，若会话中没有任何一次尝试回报用量，则省略 `usage` 而不是上报零值。既有的 `usage_update` 通知继续单独回报上下文占用。
 
@@ -105,7 +109,7 @@ kind: "package-reference"
 
 服务器是刻意采用标准公开协议的自动化传输。三项承诺塑造了它：
 
-- **只发送标准语义更新。** 协议承载已提交消息与 thought、通用工具生命周期、配置与上下文用量；原始提供方增量、重试尝试、DSH 呈现数据与不受支持内容不会进入协议。
+- **只发送标准语义更新。** 协议承载消息与 thought、通用工具生命周期、配置与上下文用量。显式开启的实时输出使用相同的 ACP 分片类型；原始提供方帧和 DSH 呈现数据不会进入协议。
 - **诚实的能力与配置状态。** `initialize` 只公布已挂载支持，拓扑变化会发布完整配置选项，提示词则固定其准入时的确切路由。
 - **停稳后才结算。** 提示词与关闭操作只在其拥有的准入、Agent 活动、有序更新、后代、持久化与释放达到所需终态后才结算。
 

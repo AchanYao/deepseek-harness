@@ -3,7 +3,7 @@
  *
  * The bridge exposes persistent harness sessions to trusted programmatic
  * clients. It carries standard configuration, MCP mounts, prompt content,
- * committed semantic updates, cancellation, and one-shot permission decisions;
+ * semantic updates, cancellation, and one-shot permission decisions;
  * presentation and human-interaction features stay with the harness's UI modules.
  *
  * @module @deepseek-ai/dsh-acp
@@ -167,6 +167,10 @@ export function apply(ctx: Context, config: AcpConfig): void {
     if (record?.ownsSession(session) === true) record.onSessionEvent(session, event)
   })
 
+  ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+    ownedRecord(agent)?.onAssistantStream(frame)
+  })
+
   ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
     ownedRecord(agent)?.onInboxClaimed(message, turn)
   })
@@ -243,6 +247,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
     assertOpen()
     validateWorkspaceParams(params)
     const appendSystemPrompt = appendSystemPromptOf(params._meta)
+    const streamAssistantChunks = streamAssistantChunksOf(params._meta)
     const sessionId = brandString<SessionId>(params.sessionId)
     if (sessions.has(sessionId) || activating.has(sessionId) || ctx.sessions.get(sessionId) !== undefined) {
       throw invalidParams(`session is already active: ${sessionId}`)
@@ -264,6 +269,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
           mcpServers: params.mcpServers ?? [],
           agentOptions: agentOptions(config),
           ...appendSystemPrompt === undefined ? {} : { appendSystemPrompt },
+          streamAssistantChunks,
           resolvePresetPlan: session => resolveResumedAcpPreset(ctx, session, persisted.agentPreset),
           signal,
           notify,
@@ -322,6 +328,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
       assertOpen()
       validateWorkspaceParams(params)
       const appendSystemPrompt = appendSystemPromptOf(params._meta)
+      const streamAssistantChunks = streamAssistantChunksOf(params._meta)
       const sessionId = brandString<SessionId>(randomUUID())
       const presetPlan = await resolveNewAcpPreset(ctx, config.preset)
       let record: AcpSession
@@ -332,6 +339,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
           mcpServers: params.mcpServers,
           agentOptions: agentOptions(config),
           ...appendSystemPrompt === undefined ? {} : { appendSystemPrompt },
+          streamAssistantChunks,
           presetPlan,
           signal,
           notify,
@@ -662,6 +670,14 @@ function appendSystemPromptOf(meta: { [key: string]: unknown } | null | undefine
   if (typeof value !== 'string') throw invalidParams('_meta.appendSystemPrompt must be a string')
   const text = value.trim()
   return text.length === 0 ? undefined : text
+}
+
+/** Read the session's live-output opt-in. Missing and null values keep committed output. */
+function streamAssistantChunksOf(meta: { [key: string]: unknown } | null | undefined): boolean {
+  const value = meta?.streamAssistantChunks
+  if (value === undefined || value === null) return false
+  if (typeof value !== 'boolean') throw invalidParams('_meta.streamAssistantChunks must be a boolean')
+  return value
 }
 
 /** Resolve and validate the deployment-owned session page limit. */

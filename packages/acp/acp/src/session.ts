@@ -3,6 +3,7 @@
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-fs'
 import type { Context } from '@deepseek-ai/cordis'
+import { randomUUID } from 'node:crypto'
 import {
   RequestError,
   type McpServer,
@@ -12,23 +13,24 @@ import {
   type SessionNotification,
   type SessionModeId,
   type SessionModeState,
+  type SessionUpdate,
   type StopReason,
   type Usage,
 } from '@agentclientprotocol/sdk'
-import type { Agent, AgentHandle, AgentOptions, AgentStatus } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentHandle, AgentOptions, AgentStatus, AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, errorChain, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, errorChain, type ContentBlock, type StreamChunk, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { type Session, type SessionEvent, type SessionId, type TurnEndReason } from '@deepseek-ai/dsh-session'
 // Side-effect type import: declaration-merges the projection reader used for usage.
 import type {} from '@deepseek-ai/dsh-session-projection'
 // Side-effect type import: declaration-merges the prompt-section registry used below.
 import type {} from '@deepseek-ai/dsh-system-prompt'
-import { AcpContentError, admitAcpPrompt } from './content.ts'
+import { AcpContentError, admitAcpPrompt, assistantBlockToAcp } from './content.ts'
 import { turnEndToStopReason } from './codec.ts'
 import { mountAcpMcpServers } from './mcp.ts'
 import { AcpModelControl } from './model-control.ts'
 import { applyMode, currentMode, modeState } from './modes.ts'
-import { assistantUpdates, historyUpdates, toolCallUpdate, toolResultUpdate } from './updates.ts'
+import { assistantUpdates, historyUpdates, toolCallUpdate, toolResultUpdate, usageUpdate } from './updates.ts'
 
 /** Subagent completion and teardown without depending on the subagent package. */
 interface SubagentLifecycle {
@@ -45,12 +47,15 @@ interface AcpSessionBuildOptions {
   agentOptions: AgentOptions
   /** Deployment persona text appended after the base rules; absent when the caller supplied none. */
   appendSystemPrompt?: string
+  /** Send live assistant chunks instead of waiting for committed assistant messages. */
+  streamAssistantChunks: boolean
   signal: AbortSignal
   notify: (notification: SessionNotification) => Promise<void>
 }
 
 /** Prompt-section name carrying one session's appended deployment rules. */
 const APPEND_SYSTEM_PROMPT_SECTION = 'paseo:append-system-prompt'
+const RESOLVED_VOID = Promise.resolve()
 
 /** Resolved preset composition plan for an ACP session. */
 export type AcpPresetPlan =
@@ -81,9 +86,43 @@ interface InflightPrompt {
   admissionController: AbortController
   cancellationDone: PromiseWithResolvers<void>
   cancelStartedIdle: boolean
+  cancellationDrainStarted: boolean
   settlementStarted: boolean
   outputError: Error | undefined
   agentError: Error | undefined
+}
+
+type TextKind = 'text' | 'reasoning'
+type LiveTextUpdate = 'agent_message_chunk' | 'agent_thought_chunk'
+type OutputEntry =
+  | { kind: 'task'; run: () => Promise<void> }
+  | { kind: 'checkpoint'; resolve: () => void }
+  | { kind: 'chunk'; sessionUpdate: LiveTextUpdate; messageId: string; text: string }
+
+interface LiveBlockState {
+  readonly kind: ContentBlock['type']
+  emittedKind?: TextKind
+  emittedText: string
+  bufferedText: string
+  closedBlock?: ContentBlock
+  emittedImage?: Extract<ContentBlock, { type: 'image' }>
+}
+
+interface ActiveStreamAttempt {
+  readonly attemptId: AssistantStreamFrame['attemptId']
+  readonly turn: number
+  readonly step: number
+  readonly messageId: string
+  readonly blockOrder: number[]
+  readonly blocksByIndex: Map<number, LiveBlockState>
+  frontier: number
+  settled: boolean
+  committedInflight?: InflightPrompt
+  outputError?: Error
+}
+
+function isTextKind(kind: ContentBlock['type']): kind is TextKind {
+  return kind === 'text' || kind === 'reasoning'
 }
 
 /** Standard invalid-parameter failure with protocol-safe detail. */
@@ -156,13 +195,17 @@ export class AcpSession {
   /** The exact top-level Agent owned by this ACP session. */
   readonly agent: Agent
   private readonly modelControl: AcpModelControl
-  private outputTail = Promise.resolve()
+  private readonly outputQueue: (OutputEntry | undefined)[] = []
+  private outputHead = 0
+  private outputDrain: Promise<void> | undefined
+  private activeStream: ActiveStreamAttempt | undefined
   private inflight: InflightPrompt | undefined
   private closing: Promise<void> | undefined
 
   private constructor(
     private readonly ctx: Context,
     handle: AgentHandle,
+    private readonly streamAssistantChunks: boolean,
     private readonly notify: (notification: SessionNotification) => Promise<void>,
   ) {
     this.agent = handle.agent
@@ -191,7 +234,7 @@ export class AcpSession {
       signal: options.signal,
       setup: agentCtx => composeAgent(ctx, agentCtx, options.presetPlan, options),
     })
-    return new AcpSession(ctx, handle, options.notify)
+    return new AcpSession(ctx, handle, options.streamAssistantChunks, options.notify)
   }
 
   /**
@@ -212,7 +255,7 @@ export class AcpSession {
         await composeAgent(ctx, agentCtx, presetPlan, options)
       },
     })
-    return new AcpSession(ctx, handle, options.notify)
+    return new AcpSession(ctx, handle, options.streamAssistantChunks, options.notify)
   }
 
   /**
@@ -278,17 +321,7 @@ export class AcpSession {
     } catch (error: unknown) {
       throw invalidParams((error as Error).message)
     }
-    const previous = this.outputTail
-    this.outputTail = previous
-      .then(() => this.notify({
-        sessionId: this.agent.session.id,
-        update: { sessionUpdate: 'current_mode_update', currentModeId: applied },
-      }))
-      /* v8 ignore start -- the bridge notifier contains transport failure. */
-      .catch((error: unknown) => {
-        this.ctx.logger.warn(`acp: current-mode update failed: ${errorChain(error)}`)
-      })
-    /* v8 ignore stop */
+    this.enqueueTask(() => this.sendUpdate({ sessionUpdate: 'current_mode_update', currentModeId: applied }))
     return applied
   }
 
@@ -299,17 +332,10 @@ export class AcpSession {
   async replay(): Promise<void> {
     this.assertActive()
     const updates = await historyUpdates(this.ctx, await this.agent.session.readEvents())
-    const previous = this.outputTail
-    this.outputTail = previous
-      .then(async () => {
-        for (const update of updates) await this.notify({ sessionId: this.agent.session.id, update })
-      })
-      /* v8 ignore start -- the bridge notifier contains transport failure. */
-      .catch((error: unknown) => {
-        this.ctx.logger.warn(`acp: history replay failed: ${errorChain(error)}`)
-      })
-    /* v8 ignore stop */
-    await this.outputTail
+    this.enqueueTask(async () => {
+      for (const update of updates) await this.sendUpdate(update)
+    })
+    await this.drainUpdates()
   }
 
   /** Resolve topology state off-chain, then serialize its notification without blocking execution updates. */
@@ -318,17 +344,7 @@ export class AcpSession {
     void this.modelControl.options()
       .then((configOptions) => {
         if (this.closing !== undefined) return
-        const previous = this.outputTail
-        this.outputTail = previous
-          .then(() => this.notify({
-            sessionId: this.agent.session.id,
-            update: { sessionUpdate: 'config_option_update', configOptions },
-          }))
-          /* v8 ignore start -- the bridge notifier contains transport failure. */
-          .catch((error: unknown) => {
-            this.ctx.logger.warn(`acp: config-option update failed: ${errorChain(error)}`)
-          })
-        /* v8 ignore stop */
+        this.enqueueTask(() => this.sendUpdate({ sessionUpdate: 'config_option_update', configOptions }))
       })
       /* v8 ignore start -- option discovery contains per-provider failure. */
       .catch((error: unknown) => {
@@ -366,6 +382,7 @@ export class AcpSession {
       admissionController,
       cancellationDone: Promise.withResolvers<void>(),
       cancelStartedIdle: false,
+      cancellationDrainStarted: false,
       settlementStarted: false,
       outputError: undefined,
       agentError: undefined,
@@ -441,6 +458,34 @@ export class AcpSession {
   }
 
   /**
+   * Project transient frames from the exact owned Agent without waiting on the transport.
+   * @param frame - an attempt marker or a chunk in model stream order.
+   */
+  onAssistantStream(frame: AssistantStreamFrame): void {
+    if (!this.streamAssistantChunks) return
+    if (frame.type === 'start') {
+      this.activeStream = {
+        attemptId: frame.attemptId,
+        turn: frame.turn,
+        step: frame.step,
+        messageId: randomUUID(),
+        blockOrder: [],
+        blocksByIndex: new Map(),
+        frontier: 0,
+        settled: false,
+      }
+      return
+    }
+    const attempt = this.activeStream
+    if (attempt?.attemptId !== frame.attemptId) return
+    if (frame.type === 'end') {
+      this.activeStream = undefined
+      return
+    }
+    if (!attempt.settled) this.onStreamChunk(attempt, frame.chunk)
+  }
+
+  /**
    * Process one durable event and enqueue its standard ACP projections.
    * @param session - exact event-owning Session.
    * @param event - committed durable event.
@@ -453,38 +498,32 @@ export class AcpSession {
     try {
       if (event.type === 'assistant/message') {
         const inflight = this.inflight?.turn === event.data.turn ? this.inflight : undefined
-        const previous = this.outputTail
-        const delivery = previous.then(async () => {
-          for (const update of await assistantUpdates(this.ctx, session, event)) {
-            await this.notify({ sessionId: this.agent.session.id, update })
+        const attempt = this.activeStream
+        if (attempt !== undefined && !attempt.settled && attempt.turn === event.data.turn && attempt.step === event.data.step) {
+          this.commitStream(attempt, event, inflight)
+          if (event.data.usage !== undefined) {
+            this.enqueueTask(async () => {
+              try {
+                const usage = usageUpdate(this.ctx, session, event)
+                if (usage !== undefined) await this.sendUpdate(usage)
+              } catch (error: unknown) {
+                this.recordStreamError(attempt, error as Error)
+              }
+            })
           }
-        })
-        this.outputTail = delivery.catch((error: unknown) => {
-          const failure = error as Error
-          if (inflight !== undefined) inflight.outputError ??= failure
-          this.ctx.logger.warn(`acp: assistant output conversion failed: ${errorChain(error)}`)
-        })
+        } else {
+          this.enqueueTask(async () => {
+            try {
+              for (const update of await assistantUpdates(this.ctx, session, event)) await this.sendUpdate(update)
+            } catch (error: unknown) {
+              this.reportAssistantError(error as Error, inflight)
+            }
+          })
+        }
       } else if (event.type === 'tool/call') {
-        const previous = this.outputTail
-        this.outputTail = previous
-          .then(() => this.notify({ sessionId: this.agent.session.id, update: toolCallUpdate(event) }))
-          /* v8 ignore start -- the bridge notifier contains transport rejection. */
-          .catch((error: unknown) => {
-            this.ctx.logger.warn(`acp: tool-call update delivery failed: ${errorChain(error)}`)
-          })
-        /* v8 ignore stop */
+        this.enqueueTask(() => this.sendUpdate(toolCallUpdate(event)))
       } else if (event.type === 'tool/result') {
-        const previous = this.outputTail
-        this.outputTail = previous
-          .then(async () => this.notify({
-            sessionId: this.agent.session.id,
-            update: await toolResultUpdate(this.ctx, event),
-          }))
-          /* v8 ignore start -- supplemental-content conversion failure is contained and cannot fail Agent work. */
-          .catch((error: unknown) => {
-            this.ctx.logger.warn(`acp: tool-result update delivery failed: ${errorChain(error)}`)
-          })
-        /* v8 ignore stop */
+        this.enqueueTask(async () => this.sendUpdate(await toolResultUpdate(this.ctx, event)))
       }
     } finally {
       const inflight = this.inflight
@@ -493,6 +532,184 @@ export class AcpSession {
         inflight.agentError = undefined
       }
     }
+  }
+
+  private liveBlock(attempt: ActiveStreamAttempt, index: number, kind: LiveBlockState['kind']): LiveBlockState {
+    let block = attempt.blocksByIndex.get(index)
+    if (block === undefined) {
+      block = { kind, emittedText: '', bufferedText: '' }
+      attempt.blocksByIndex.set(index, block)
+      attempt.blockOrder.push(index)
+    }
+    return block
+  }
+
+  private onStreamChunk(attempt: ActiveStreamAttempt, chunk: StreamChunk): void {
+    switch (chunk.type) {
+      case 'block-start':
+        this.liveBlock(attempt, chunk.index, chunk.blockType)
+        break
+      case 'tool-call-delta':
+        this.liveBlock(attempt, chunk.index, 'tool-call')
+        break
+      case 'text-delta':
+      case 'reasoning-delta': {
+        const kind = chunk.type === 'text-delta' ? 'text' : 'reasoning'
+        const block = this.liveBlock(attempt, chunk.index, kind)
+        if (block.closedBlock !== undefined || chunk.text === '') break
+        if (attempt.blockOrder[attempt.frontier] === chunk.index) {
+          this.emitStreamText(attempt, block, kind, chunk.text)
+        } else {
+          block.bufferedText += chunk.text
+        }
+        break
+      }
+      case 'block-end': {
+        const block = this.liveBlock(attempt, chunk.index, chunk.block.type)
+        if (block.closedBlock !== undefined) break
+        block.closedBlock = chunk.block
+        block.bufferedText = ''
+        if (attempt.blockOrder[attempt.frontier] === chunk.index) this.flushStreamFrontier(attempt)
+        break
+      }
+      case 'usage':
+      case 'finish':
+        break
+    }
+  }
+
+  private flushStreamFrontier(attempt: ActiveStreamAttempt): void {
+    for (let index = attempt.blockOrder[attempt.frontier]; index !== undefined; index = attempt.blockOrder[++attempt.frontier]) {
+      const block = this.requireLiveBlock(attempt, index)
+      if (block.closedBlock === undefined) {
+        if (block.bufferedText !== '' && isTextKind(block.kind)) {
+          this.emitStreamText(attempt, block, block.kind, block.bufferedText)
+          block.bufferedText = ''
+        }
+        break
+      }
+      this.completeStreamBlock(attempt, block, block.closedBlock)
+    }
+  }
+
+  /** Each index in blockOrder has a corresponding state. */
+  private requireLiveBlock(attempt: ActiveStreamAttempt, index: number): LiveBlockState {
+    const block = attempt.blocksByIndex.get(index)
+    if (block === undefined) throw internalError(`missing ACP live block for index ${index}`)
+    return block
+  }
+
+  private emitStreamText(attempt: ActiveStreamAttempt, block: LiveBlockState, kind: TextKind, text: string): void {
+    if (block.emittedKind !== undefined && block.emittedKind !== kind) {
+      this.streamDiverged(attempt)
+      return
+    }
+    block.emittedKind = kind
+    block.emittedText += text
+    const sessionUpdate = kind === 'reasoning' ? 'agent_thought_chunk' : 'agent_message_chunk'
+    const { messageId } = attempt
+    if (this.outputQueue.length > this.outputHead) {
+      const tail = this.outputQueue.at(-1)
+      if (tail?.kind === 'chunk' && tail.sessionUpdate === sessionUpdate && tail.messageId === messageId) {
+        tail.text += text
+        return
+      }
+    }
+    this.enqueueOutput({ kind: 'chunk', sessionUpdate, messageId, text })
+  }
+
+  private completeStreamBlock(attempt: ActiveStreamAttempt, live: LiveBlockState, block: ContentBlock): void {
+    if (live.emittedKind !== undefined && live.emittedKind !== block.type) {
+      this.streamDiverged(attempt)
+      return
+    }
+    if (live.emittedImage !== undefined) {
+      if (block.type !== 'image' || block.attachment.attachmentId !== live.emittedImage.attachment.attachmentId) {
+        this.streamDiverged(attempt)
+      }
+      return
+    }
+    if (block.type === 'text' || block.type === 'reasoning') {
+      if (!block.text.startsWith(live.emittedText)) {
+        this.streamDiverged(attempt)
+      } else if (block.text.length > live.emittedText.length) {
+        this.emitStreamText(attempt, live, block.type, block.text.slice(live.emittedText.length))
+      }
+    } else if (block.type === 'image') {
+      live.emittedImage = block
+      this.enqueueTask(async () => {
+        try {
+          const content = await assistantBlockToAcp(this.ctx, block)
+          if (content !== undefined) {
+            await this.sendUpdate({ sessionUpdate: 'agent_message_chunk', messageId: attempt.messageId, content })
+          }
+        } catch (error: unknown) {
+          this.recordStreamError(attempt, error as Error)
+        }
+      })
+    }
+  }
+
+  private commitStream(
+    attempt: ActiveStreamAttempt,
+    event: SessionEvent<'assistant/message'>,
+    inflight: InflightPrompt | undefined,
+  ): void {
+    attempt.settled = true
+    if (inflight !== undefined) attempt.committedInflight = inflight
+    if (attempt.outputError !== undefined) this.reportAssistantError(attempt.outputError, inflight)
+
+    // Match visible blocks in first-seen order. Interruption retains only non-blank text and reasoning.
+    const content = event.data.message.content
+    let position = 0
+    let block = content[position]
+    for (const index of attempt.blockOrder) {
+      const live = this.requireLiveBlock(attempt, index)
+      const closed = live.closedBlock
+      const kind = closed?.type ?? live.kind
+      if (!isTextKind(kind) && kind !== 'image') continue
+      if (event.data.interrupted === true) {
+        if (kind === 'image') continue
+        const text = closed?.type === 'text' || closed?.type === 'reasoning'
+          ? closed.text
+          : live.emittedText + live.bufferedText
+        if (text.trim() === '') continue
+      }
+      while (block !== undefined && !isTextKind(block.type) && block.type !== 'image') {
+        block = content[++position]
+      }
+      if (block?.type !== kind) {
+        this.streamDiverged(attempt)
+        return
+      }
+      this.completeStreamBlock(attempt, live, block)
+      block = content[++position]
+    }
+    while (block !== undefined) {
+      if (isTextKind(block.type) || block.type === 'image') {
+        this.streamDiverged(attempt)
+        return
+      }
+      block = content[++position]
+    }
+  }
+
+  private streamDiverged(attempt: ActiveStreamAttempt): void {
+    if (attempt.outputError !== undefined) return
+    this.recordStreamError(attempt, /* plain-error: ACP cannot retract an already enqueued block prefix. */ new Error(
+      'streamed assistant block diverged from authoritative block-end',
+    ))
+  }
+
+  private recordStreamError(attempt: ActiveStreamAttempt, failure: Error): void {
+    if (attempt.outputError !== undefined) return
+    attempt.outputError = failure
+    if (attempt.settled) this.reportAssistantError(failure, attempt.committedInflight)
+  }
+
+  private reportAssistantError(failure: Error, inflight: InflightPrompt | undefined): void {
+    if (inflight !== undefined) inflight.outputError ??= failure
+    this.ctx.logger.warn(`acp: assistant output conversion failed: ${errorChain(failure)}`)
   }
 
   /**
@@ -526,12 +743,63 @@ export class AcpSession {
     if (inflight === undefined || !inflight.messageQueued || !inflight.admissionController.signal.aborted) return
     // Maintenance remains publicly idle; its next running transition belongs
     // to work released after the maintenance task finished.
-    if (status === 'idle' || inflight.cancelStartedIdle) inflight.cancellationDone.resolve(this.outputTail)
+    if (status === 'idle' || inflight.cancelStartedIdle) this.finishCancellation(inflight)
   }
 
-  /** Await every update queued before this call. */
+  /**
+   * Await every update queued before this call, without waiting for later updates.
+   * @returns the completion of the current FIFO checkpoint.
+   */
   drainUpdates(): Promise<void> {
-    return this.outputTail
+    if (this.outputDrain === undefined) return RESOLVED_VOID
+    const checkpoint = Promise.withResolvers<void>()
+    this.enqueueOutput({ kind: 'checkpoint', resolve: checkpoint.resolve })
+    return checkpoint.promise
+  }
+
+  private enqueueTask(run: () => Promise<void>): void {
+    this.enqueueOutput({ kind: 'task', run })
+  }
+
+  private enqueueOutput(entry: OutputEntry): void {
+    this.outputQueue.push(entry)
+    this.outputDrain ??= RESOLVED_VOID.then(() => this.runOutputQueue())
+  }
+
+  private sendUpdate(update: SessionUpdate): Promise<void> {
+    return this.notify({ sessionId: this.agent.session.id, update })
+  }
+
+  private async runOutputQueue(): Promise<void> {
+    while (true) {
+      const entry = this.outputQueue[this.outputHead]
+      if (entry === undefined) break
+      this.outputQueue[this.outputHead++] = undefined
+      if (this.outputHead >= 64 && this.outputHead * 2 >= this.outputQueue.length) {
+        this.outputQueue.splice(0, this.outputHead)
+        this.outputHead = 0
+      }
+      if (entry.kind === 'checkpoint') {
+        entry.resolve()
+        continue
+      }
+      try {
+        if (entry.kind === 'task') {
+          await entry.run()
+        } else {
+          await this.sendUpdate({
+            sessionUpdate: entry.sessionUpdate,
+            messageId: entry.messageId,
+            content: { type: 'text', text: entry.text },
+          })
+        }
+      } catch (error: unknown) {
+        this.ctx.logger.warn(`acp: session update failed: ${errorChain(error)}`)
+      }
+    }
+    this.outputQueue.length = 0
+    this.outputHead = 0
+    this.outputDrain = undefined
   }
 
   /**
@@ -549,7 +817,7 @@ export class AcpSession {
       try {
         await inflight?.admissionDone
         await this.agent.whenIdle()
-        await this.outputTail
+        await this.drainUpdates()
       } catch (error: unknown) {
         failures.push(new Error('ACP session activity drain failed', { cause: error }))
       }
@@ -631,8 +899,14 @@ export class AcpSession {
     if (firstCancellation) {
       const done = inflight.cancellationDone
       // Plugin disposal can detach status observers before this activity retires.
-      void this.agent.whenIdle().then(() => { done.resolve(this.outputTail) }, done.reject)
+      void this.agent.whenIdle().then(() => { this.finishCancellation(inflight) }, done.reject)
     }
+  }
+
+  private finishCancellation(inflight: InflightPrompt): void {
+    if (inflight.cancellationDrainStarted) return
+    inflight.cancellationDrainStarted = true
+    inflight.cancellationDone.resolve(this.drainUpdates())
   }
 
   private settleAfterQuiescence(inflight: InflightPrompt): void {
@@ -652,7 +926,7 @@ export class AcpSession {
           const children = await Promise.race([subagents?.waitForTreeWork(this.agent), cancelled])
           if (isCancelled()) break
           if (children || !idleAt(idleSeq)) continue
-          await this.outputTail
+          await Promise.race([this.drainUpdates(), cancelled])
           if (isCancelled() || idleAt(idleSeq)) break
         }
         if (isCancelled()) await cancelled

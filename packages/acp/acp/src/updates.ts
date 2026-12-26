@@ -137,12 +137,18 @@ export async function toolResultUpdate(
   }
 }
 
-/** Report current context occupancy only when DSH has both usage and capacity facts. */
-function usageUpdate(
+/**
+ * Report current context occupancy only when DSH has both usage and capacity facts.
+ * @param ctx - bridge context carrying the token meter.
+ * @param session - durable session used for context pressure.
+ * @param event - committed assistant message event.
+ * @returns a usage update when context occupancy can be measured, otherwise undefined.
+ */
+export function usageUpdate(
   ctx: Context,
   session: Session,
   event: SessionEvent<'assistant/message'>,
-): SessionUpdate | undefined {
+): Extract<SessionUpdate, { sessionUpdate: 'usage_update' }> | undefined {
   if (event.data.usage === undefined) return undefined
   const size = session.requestContext()?.contextWindow
   const meter = ctx.get('tokenMeter')
