@@ -4504,12 +4504,6 @@
     "bb8d33024e466b6c07ccac47cb523faaa7aeb609082885f3c45be0fdfc0a5f69": 1,
     "f8ee2b8deb9ac876570ec1e242007e5bcbed4a4b6a353633b4a62023fdfd0cfd": 1
   },
-  "packages/host/authentication-token/src/browser-auth.ts": {
-    "0bf9d6d1159828e69e55fea2fa09f363f61383694e12f96f7de19769e1132f7d": 1,
-    "0d3d8f6a2f27c9248cd969074c8a9af3de23aa3044d081821089a085dfd5cf69": 1,
-    "481e3db8fd2c636209b93956a8d8ecaf3fba8cef415f4a2399d94a27b54ed024": 1,
-    "81ef6052f1ea19a13dbfb625a99503d7c8e7c9fd788ba970ec77ddadd1580705": 1
-  },
   "packages/host/directory-picker-auto/src/index.ts": {
     "92283fe77d554b78f861921426c322c3b3121ceab44078e0396bf1b5f27c3a6c": 1
   },

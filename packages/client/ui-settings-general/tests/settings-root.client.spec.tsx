@@ -404,18 +404,18 @@ describe('SettingsPanel navigation', () => {
         { id: 'models', order: 10, label: 'Models' },
         { id: 'agent-presets', order: 20, label: 'Agent presets' },
         { id: 'archived-sessions', order: 40, label: 'Archived sessions' },
-        { id: 'remote-connection', order: 50, label: 'Remote connection' },
+        { id: 'security-sessions', order: 50, label: 'Security and sessions' },
         { id: 'contributed', order: 60, label: 'Contributed' },
       ],
     })
     openPanel()
     // Each product glyph names its sprite symbol id in data-icon.
-    const glyphs = ['General', 'Models', 'Agent presets', 'Archived sessions', 'Remote connection', 'Contributed']
+    const glyphs = ['General', 'Models', 'Agent presets', 'Archived sessions', 'Security and sessions', 'Contributed']
       .map(name => screen.getByRole('button', { name }).querySelector('svg')?.getAttribute('data-icon'))
 
     expect(glyphs.every(glyph => glyph !== undefined && glyph !== '')).toBe(true)
     expect(new Set(glyphs.slice(0, 5)).size).toBe(5)
-    expect(glyphs[4]).toBe('dsw-icon-remote-connection-outline-medium')
+    expect(glyphs[4]).toBe('dsw-icon-shield-outline-medium')
     expect(glyphs[5]).toBe(glyphs[0])
   })
 

@@ -1,6 +1,5 @@
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
-import * as Token from '@deepseek-ai/dsh-host-authentication-token'
-import { BrowserAuth } from '@deepseek-ai/dsh-host-authentication-token/src/browser-auth.ts'
+import { createServer } from 'node:http'
+import { randomBytes } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import { describe, expect, it } from 'vitest'
 import { Context, Service, symbols } from '@deepseek-ai/cordis'
@@ -188,23 +187,19 @@ async function serveRoute(ctx: Context, route: WebRoute): Promise<{ readonly ori
   }
 }
 
-/** Exchange the token plugin's launch URL for the separate HTTP fixture's origin. */
-async function browserCookie(ctx: Context, origin: string): Promise<string> {
-  await ctx.plugin(Token, { cookieMaxAgeDays: 30 }).await()
-  const auth = await BrowserAuth.create(ctx[Context.root], ctx.credentials, 30)
-  const target = new URL(auth.authenticatedUrl(origin))
-  let setCookie: string | undefined
-  const request = {
-    method: 'GET', url: `${target.pathname}${target.search}`,
-    headers: { host: target.host }, socket: { destroyed: false },
-  } as IncomingMessage
-  const response = {
-    writeHead(_status: number, headers?: Readonly<Record<string, string>>) { setCookie = headers?.['set-cookie'] },
-    end() {},
-  } as ServerResponse
-  await ctx.waterfall('webserver/request', request, response, async () => {})
-  if (setCookie === undefined) throw new Error('gateway fixture did not receive an authentication cookie')
-  return setCookie.split(';', 1)[0]!
+/** Register a test session cookie authenticator on the fixture Host. */
+async function browserCookie(ctx: Context, _origin: string): Promise<string> {
+  const token = randomBytes(24).toString('base64url')
+  const cookie = `dsh-session=${token}`
+  const peer = ctx.connection.createPeer({ principal: { kind: 'owner' } })
+  ctx.connection.authentication.register({
+    authenticate(request) {
+      const raw = request.headers instanceof Headers ? request.headers.get('cookie') : request.headers.cookie
+      if (typeof raw !== 'string') return undefined
+      return raw.split(';').map(part => part.trim()).includes(cookie) ? peer : undefined
+    },
+  })
+  return cookie
 }
 
 class FirstSharedService extends Service {

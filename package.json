@@ -188,6 +188,7 @@
     "verify-exec-host-functions": "tsx scripts/verify-exec-host-functions.ts",
     "verify-plugin-entry-exports": "tsx scripts/verify-plugin-entry-exports.ts",
     "verify-cordis-config": "tsx scripts/verify-cordis-config.ts",
+    "verify-fork-auth": "tsx scripts/verify-fork-auth.ts",
     "rescope-vendor": "tsx scripts/rescope-vendor.ts",
     "rescope-vendor:check": "tsx scripts/rescope-vendor.ts --check",
     "verify-client-domain-graph": "tsx scripts/verify-client-domain-graph.ts",

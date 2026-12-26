@@ -15,8 +15,8 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
-import * as Token from '@deepseek-ai/dsh-host-authentication-token'
-import { BrowserAuth } from '@deepseek-ai/dsh-host-authentication-token/src/browser-auth.ts'
+import * as SessionAuth from '@deepseek-ai/dsh-host-authentication-session'
+import { CredentialsStore } from '@deepseek-ai/dsh-host-authentication-session/core'
 import LocalCredentials from '@deepseek-ai/dsh-credentials-local'
 import HttpServer from '@deepseek-ai/dsh-host-webserver'
 import * as FrontendStatic from '../src/index.ts'
@@ -67,6 +67,8 @@ async function loadComposition(): Promise<Context> {
   await writeFile(join(dist, 'icon-192.png'), 'PNG')
   await mkdir(join(dist, 'empty'))
   const configPath = join(root, 'cordis.yml')
+  const authDir = join(root, 'auth')
+  await new CredentialsStore(authDir).upsertUser('admin', 'Str0ngPass!2026')
   await writeFile(configPath, [
     "- name: '@deepseek-ai/dsh-credentials-local'",
     '  config:',
@@ -77,7 +79,9 @@ async function loadComposition(): Promise<Context> {
     "    host: '127.0.0.1'",
     '    port: 0',
     "- name: '@deepseek-ai/dsh-client-connection'",
-    "- name: '@deepseek-ai/dsh-host-authentication-token'",
+    "- name: '@deepseek-ai/dsh-host-authentication-session'",
+    '  config:',
+    `    dataDir: '${authDir}'`,
     '- id: frontend',
     "  name: '@deepseek-ai/dsh-host-frontend-static'",
     '  config:',
@@ -93,7 +97,7 @@ async function loadComposition(): Promise<Context> {
     ['@deepseek-ai/dsh-credentials-local', LocalCredentials],
     ['@deepseek-ai/dsh-host-webserver', HttpServer],
     ['@deepseek-ai/dsh-client-connection', Connection],
-    ['@deepseek-ai/dsh-host-authentication-token', Token],
+    ['@deepseek-ai/dsh-host-authentication-session', SessionAuth],
     ['@deepseek-ai/dsh-host-frontend-static', FrontendStatic],
   ])
   context.loader.internal = {
@@ -135,12 +139,13 @@ describe('real Loader composition', () => {
     expect(unloaded).toEqual([])
     const server = loaded.webServer
     const port = server.port
-    const auth = await BrowserAuth.create(loaded[Context.root], loaded.credentials, 30)
-    const launchUrl = new URL(auth.authenticatedUrl(`http://127.0.0.1:${String(port)}`))
-    const exchange = await fetch(launchUrl, { redirect: 'manual' })
-    expect(exchange.status).toBe(303)
-    expect(exchange.headers.get('location')).toBe('./')
-    const setCookie = exchange.headers.get('set-cookie')
+    const login = await fetch(`http://127.0.0.1:${String(port)}/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'Str0ngPass!2026' }),
+    })
+    expect(login.status).toBe(200)
+    const setCookie = login.headers.get('set-cookie')
     if (setCookie === null) throw new Error('authenticated frontend did not set a cookie')
     const cookie = setCookie.split(';', 1)[0]!
     const authenticated = (init?: RequestInit): RequestInit => {
@@ -149,31 +154,29 @@ describe('real Loader composition', () => {
       return { ...init, headers }
     }
 
-    expect(await request(port, '/')).toMatchObject({
-      status: 401,
-      type: null,
-      body: 'unauthorized',
-    })
+    // Unauthenticated root serves the 401 login page; static assets are blocked with 401.
+    expect((await request(port, '/')).status).toBe(401)
+    expect((await request(port, '/app.js')).status).toBe(401)
 
-    // Real assets with their MIME types; a live rebuild is served on the next read.
-    expect(await request(port, '/app.js')).toMatchObject({ status: 200, type: 'text/javascript; charset=utf-8', body: 'export {}' })
-    expect(await request(port, '/manifest.webmanifest')).toMatchObject({
+    // Real assets with their MIME types require authentication; a live rebuild is served on the next read.
+    expect(await request(port, '/app.js', authenticated())).toMatchObject({ status: 200, type: 'text/javascript; charset=utf-8', body: 'export {}' })
+    expect(await request(port, '/manifest.webmanifest', authenticated())).toMatchObject({
       status: 200,
       type: 'application/manifest+json',
       body: '{}',
     })
     // The install icons are images; a launcher must not receive them as octet-stream.
-    expect(await request(port, '/icon-192.png')).toMatchObject({ status: 200, type: 'image/png', body: 'PNG' })
-    expect(await request(port, '/app.js', { method: 'HEAD' })).toEqual({
+    expect(await request(port, '/icon-192.png', authenticated())).toMatchObject({ status: 200, type: 'image/png', body: 'PNG' })
+    expect(await request(port, '/app.js', authenticated({ method: 'HEAD' }))).toEqual({
       status: 200,
       type: 'text/javascript; charset=utf-8',
       body: '',
     })
     await writeFile(join(root!, 'dist', 'app.js'), 'export const rebuilt = true')
-    expect(await request(port, '/app.js')).toMatchObject({ status: 200, body: 'export const rebuilt = true' })
+    expect(await request(port, '/app.js', authenticated())).toMatchObject({ status: 200, body: 'export const rebuilt = true' })
 
     // Unknown extension ships as octet-stream.
-    expect(await request(port, '/blob.bin')).toMatchObject({ status: 200, type: 'application/octet-stream', body: 'BLOB' })
+    expect(await request(port, '/blob.bin', authenticated())).toMatchObject({ status: 200, type: 'application/octet-stream', body: 'BLOB' })
 
     // Only the root and index path render index.html through registered taps.
     const untap = server.tapIndex(html => html.replace('<head>', '<head><script>window.__T__=1</script>'))
@@ -235,8 +238,8 @@ describe('real Loader composition', () => {
       '/missing.manifest',
     ]
     for (const path of [...ordinaryMisses, ...assetMisses]) {
-      const get = await request(port, path)
-      const head = await request(port, path, { method: 'HEAD' })
+      const get = await request(port, path, authenticated())
+      const head = await request(port, path, authenticated({ method: 'HEAD' }))
       expect(get).toEqual({ status: 404, type: null, body: '' })
       expect(head).toEqual(get)
     }
@@ -248,9 +251,9 @@ describe('real Loader composition', () => {
 
     // Traversal outside the dist root is 403, non-GET/HEAD is 405, and a
     // malformed filesystem target still reaches the webserver's 400 guard.
-    expect((await request(port, '/..%2f..%2fetc%2fpasswd')).status).toBe(403)
-    expect((await request(port, '/app.js', { method: 'POST' })).status).toBe(405)
-    expect((await request(port, '/bad%00path')).status).toBe(400)
+    expect((await request(port, '/..%2f..%2fetc%2fpasswd', authenticated())).status).toBe(403)
+    expect((await request(port, '/app.js', authenticated({ method: 'POST' }))).status).toBe(405)
+    expect((await request(port, '/bad%00path', authenticated())).status).toBe(400)
 
     // HMR safety: disposing the frontend row releases the fallback seat (the
     // unclaimed webserver answers 404) and the seat is claimable again.
@@ -261,7 +264,7 @@ describe('real Loader composition', () => {
     expect(() => server.registerFallback(() => {})).not.toThrow()
   })
 
-  it('uses centralized HTTP admission while public files and in-process reads stay independent', { timeout: 60_000 }, async () => {
+  it('uses centralized HTTP admission for all fallback assets while in-process reads stay independent', { timeout: 60_000 }, async () => {
     const loaded = await loadComposition()
     const reader = loaded.connection.createPeer({ principal: { kind: 'owner' } })
     let attempts = 0
@@ -269,15 +272,17 @@ describe('real Loader composition', () => {
       attempts++
       return undefined
     } })
-    for (const path of ['/app.js', '/preview.html', '/missing.js', '/..%2f..%2foutside']) await request(loaded.webServer.port, path)
-    expect(attempts).toBe(0)
+    for (const path of ['/app.js', '/preview.html', '/missing.js', '/..%2f..%2foutside']) {
+      expect((await request(loaded.webServer.port, path)).status).toBe(401)
+    }
+    expect(attempts).toBe(4)
     const inProcess = await loaded.webServer.readResource(new Request('http://reader.invalid/'), reader)
     await inProcess.text()
-    expect(attempts).toBe(0)
+    expect(attempts).toBe(4)
     expect((await request(loaded.webServer.port, '/')).status).toBe(401)
-    expect(attempts).toBe(1)
+    expect(attempts).toBe(5)
     expect((await request(loaded.webServer.port, '/index.html', { method: 'HEAD' })).status).toBe(401)
-    expect(attempts).toBe(2)
+    expect(attempts).toBe(6)
   })
 
   it('renders each HTTP index for the Peer returned by page admission', { timeout: 60_000 }, async () => {
@@ -385,17 +390,24 @@ describe('real Loader composition', () => {
     expect((await read('/')).status).toBe(404)
   })
 
-  it('lets browsers revalidate every file except the index', { timeout: 60_000 }, async () => {
+  it('lets authenticated browsers revalidate every file except the index', { timeout: 60_000 }, async () => {
     const loaded = await loadComposition()
     const base = `http://127.0.0.1:${String(loaded.webServer.port)}`
-    const first = await fetch(`${base}/app.js`)
+    const login = await fetch(`${base}/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'admin', password: 'Str0ngPass!2026' }),
+    })
+    const cookie = login.headers.get('set-cookie')?.split(';', 1)[0]
+    if (cookie === undefined) throw new Error('expected session cookie')
+    const first = await fetch(`${base}/app.js`, { headers: { cookie } })
     const etag = first.headers.get('etag')
     if (etag === null) throw new Error('a dist file carried no ETag')
     expect(etag).toMatch(/^W\/"[A-Za-z0-9_-]+"$/)
     expect(first.headers.get('cache-control')).toBe('no-cache')
     expect(await first.text()).toBe('export {}')
 
-    const revalidated = await fetch(`${base}/app.js`, { headers: { 'if-none-match': etag } })
+    const revalidated = await fetch(`${base}/app.js`, { headers: { cookie, 'if-none-match': etag } })
     expect([revalidated.status, revalidated.headers.get('etag'), revalidated.headers.get('cache-control')]).toEqual([304, etag, 'no-cache'])
     expect(await revalidated.text()).toBe('')
     // An in-process read revalidates the same way.
@@ -405,13 +417,13 @@ describe('real Loader composition', () => {
 
     // New content under the same name changes the ETag, so the stale copy is replaced.
     await writeFile(join(root!, 'dist', 'app.js'), 'export const rebuilt = true')
-    const rebuilt = await fetch(`${base}/app.js`, { headers: { 'if-none-match': etag } })
+    const rebuilt = await fetch(`${base}/app.js`, { headers: { cookie, 'if-none-match': etag } })
     expect(rebuilt.status).toBe(200)
     expect(rebuilt.headers.get('etag')).not.toBe(etag)
     expect(await rebuilt.text()).toBe('export const rebuilt = true')
 
     // Only the rendered index carries no cache headers; another HTML file revalidates.
-    const html = await fetch(`${base}/preview.html`)
+    const html = await fetch(`${base}/preview.html`, { headers: { cookie } })
     expect([html.status, html.headers.get('cache-control')]).toEqual([200, 'no-cache'])
     expect(html.headers.get('etag')).toMatch(/^W\//)
     expect(await html.text()).toBe('<body>preview</body>')

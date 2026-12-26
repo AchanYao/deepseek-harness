@@ -477,6 +477,9 @@ importers:
       '@deepseek-ai/dsh-home-paths':
         specifier: workspace:*
         version: link:../../packages/util/home-paths
+      '@deepseek-ai/dsh-host-authentication-session':
+        specifier: workspace:*
+        version: link:../../packages/host/authentication-session
       '@deepseek-ai/dsh-http-proxy':
         specifier: workspace:*
         version: link:../../packages/util/http-proxy
@@ -3673,9 +3676,6 @@ importers:
       '@deepseek-ai/dsh-client-modules':
         specifier: workspace:*
         version: link:../../client/modules
-      '@deepseek-ai/dsh-client-remote-connection':
-        specifier: workspace:*
-        version: link:../../client/remote-connection
       '@deepseek-ai/dsh-client-resources':
         specifier: workspace:*
         version: link:../../client/resources
@@ -3937,9 +3937,9 @@ importers:
       '@deepseek-ai/dsh-harness-dev-context':
         specifier: workspace:*
         version: link:../../context/harness-dev-context
-      '@deepseek-ai/dsh-host-authentication-token':
+      '@deepseek-ai/dsh-host-authentication-session':
         specifier: workspace:*
-        version: link:../../host/authentication-token
+        version: link:../../host/authentication-session
       '@deepseek-ai/dsh-host-directory-picker-auto':
         specifier: workspace:*
         version: link:../../host/directory-picker-auto
@@ -4228,9 +4228,9 @@ importers:
       '@deepseek-ai/dsh-credentials':
         specifier: workspace:*
         version: link:../../credentials/credentials
-      '@deepseek-ai/dsh-host-authentication-token':
+      '@deepseek-ai/dsh-host-authentication-session':
         specifier: workspace:*
-        version: link:../../host/authentication-token
+        version: link:../../host/authentication-session
       '@deepseek-ai/dsh-host-webserver':
         specifier: workspace:*
         version: link:../../host/webserver
@@ -4390,103 +4390,6 @@ importers:
       '@deepseek-ai/schemastery':
         specifier: link:../../../vendor/schemastery
         version: link:../../../vendor/schemastery
-
-  packages/client/remote-connection:
-    dependencies:
-      '@deepseek-ai/dsh-brand':
-        specifier: workspace:*
-        version: link:../../util/brand
-      '@deepseek-ai/dsh-typert-protocol':
-        specifier: workspace:*
-        version: link:../../typert/protocol
-      '@deepseek-ai/schemastery':
-        specifier: link:../../../vendor/schemastery
-        version: link:../../../vendor/schemastery
-      zod:
-        specifier: 4.6.6
-        version: 4.6.6
-    devDependencies:
-      '@deepseek-ai/cordis':
-        specifier: workspace:~
-        version: link:../../../vendor/cordis
-      '@deepseek-ai/dsh-api-gateway':
-        specifier: workspace:*
-        version: link:../../api/gateway
-      '@deepseek-ai/dsh-api-remote-access':
-        specifier: workspace:*
-        version: link:../../api/remote-access
-      '@deepseek-ai/dsh-api-remotes':
-        specifier: workspace:*
-        version: link:../../api/remotes
-      '@deepseek-ai/dsh-client-connection':
-        specifier: workspace:*
-        version: link:../connection
-      '@deepseek-ai/dsh-client-locale':
-        specifier: workspace:*
-        version: link:../locale
-      '@deepseek-ai/dsh-client-resources':
-        specifier: workspace:*
-        version: link:../resources
-      '@deepseek-ai/dsh-client-store':
-        specifier: workspace:*
-        version: link:../store
-      '@deepseek-ai/dsh-client-test-runtime':
-        specifier: workspace:*
-        version: link:../../test-support/client-runtime
-      '@deepseek-ai/dsh-client-ui-layout':
-        specifier: workspace:*
-        version: link:../ui-layout
-      '@deepseek-ai/dsh-client-ui-primitives':
-        specifier: workspace:*
-        version: link:../ui-primitives
-      '@deepseek-ai/dsh-client-ui-renderer':
-        specifier: workspace:*
-        version: link:../ui-renderer
-      '@deepseek-ai/dsh-client-ui-settings':
-        specifier: workspace:*
-        version: link:../ui-settings
-      '@deepseek-ai/dsh-client-ui-settings-general':
-        specifier: workspace:*
-        version: link:../ui-settings-general
-      '@deepseek-ai/dsh-client-ui-slots':
-        specifier: workspace:*
-        version: link:../ui-slots
-      '@deepseek-ai/dsh-credentials':
-        specifier: workspace:*
-        version: link:../../credentials/credentials
-      '@deepseek-ai/dsh-device-hub':
-        specifier: workspace:*
-        version: link:../../host/device-hub
-      '@deepseek-ai/dsh-error':
-        specifier: workspace:*
-        version: link:../../util/error
-      '@deepseek-ai/dsh-host-authentication-token':
-        specifier: workspace:*
-        version: link:../../host/authentication-token
-      '@deepseek-ai/dsh-host-frontend-static':
-        specifier: workspace:*
-        version: link:../../host/frontend-static
-      '@deepseek-ai/dsh-host-webserver':
-        specifier: workspace:*
-        version: link:../../host/webserver
-      '@deepseek-ai/dsh-remote-mock':
-        specifier: workspace:*
-        version: link:../../test-support/remote-mock
-      '@deepseek-ai/dsh-typert-registry':
-        specifier: workspace:*
-        version: link:../../typert/registry
-      '@deepseek-ai/dsh-util-values':
-        specifier: workspace:*
-        version: link:../../util/values
-      '@deepseek-ai/dsh-web-app':
-        specifier: workspace:*
-        version: link:../../bundle/web-app
-      qrcode.react:
-        specifier: ^4.2.0
-        version: 4.2.0(react@19.3.1)
-      react:
-        specifier: ^19.3.1
-        version: 19.3.1
 
   packages/client/resources:
     devDependencies:
@@ -17157,48 +17060,48 @@ importers:
         specifier: workspace:*
         version: link:../../typert/protocol
 
-  packages/host/authentication-token:
+  packages/host/authentication-session:
     dependencies:
-      '@deepseek-ai/dsh-brand':
+      '@deepseek-ai/dsh-atomic-write':
         specifier: workspace:*
-        version: link:../../util/brand
-      '@deepseek-ai/dsh-credentials':
-        specifier: workspace:*
-        version: link:../../credentials/credentials
+        version: link:../../util/atomic-write
       '@deepseek-ai/dsh-error':
         specifier: workspace:*
         version: link:../../util/error
+      '@deepseek-ai/dsh-home-paths':
+        specifier: workspace:*
+        version: link:../../util/home-paths
       '@deepseek-ai/schemastery':
         specifier: link:../../../vendor/schemastery
         version: link:../../../vendor/schemastery
-      zod:
-        specifier: 4.6.6
-        version: 4.6.6
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: workspace:~
         version: link:../../../vendor/cordis
-      '@deepseek-ai/cordis-plugin-include':
-        specifier: workspace:~
-        version: link:../../../vendor/include
-      '@deepseek-ai/cordis-plugin-loader':
-        specifier: workspace:~
-        version: link:../../../vendor/loader
-      '@deepseek-ai/dsh-api-gateway':
-        specifier: workspace:*
-        version: link:../../api/gateway
-      '@deepseek-ai/dsh-api-remote-access':
-        specifier: workspace:*
-        version: link:../../api/remote-access
       '@deepseek-ai/dsh-client-connection':
         specifier: workspace:*
         version: link:../../client/connection
-      '@deepseek-ai/dsh-credentials-local':
+      '@deepseek-ai/dsh-client-locale':
         specifier: workspace:*
-        version: link:../../credentials/credentials-local
-      '@deepseek-ai/dsh-device-hub':
+        version: link:../../client/locale
+      '@deepseek-ai/dsh-client-store':
         specifier: workspace:*
-        version: link:../device-hub
+        version: link:../../client/store
+      '@deepseek-ai/dsh-client-ui-primitives':
+        specifier: workspace:*
+        version: link:../../client/ui-primitives
+      '@deepseek-ai/dsh-client-ui-renderer':
+        specifier: workspace:*
+        version: link:../../client/ui-renderer
+      '@deepseek-ai/dsh-client-ui-settings':
+        specifier: workspace:*
+        version: link:../../client/ui-settings
+      '@deepseek-ai/dsh-client-ui-settings-general':
+        specifier: workspace:*
+        version: link:../../client/ui-settings-general
+      '@deepseek-ai/dsh-client-ui-slots':
+        specifier: workspace:*
+        version: link:../../client/ui-slots
       '@deepseek-ai/dsh-host-frontend-static':
         specifier: workspace:*
         version: link:../frontend-static
@@ -17208,9 +17111,21 @@ importers:
       '@deepseek-ai/dsh-typert-protocol':
         specifier: workspace:*
         version: link:../../typert/protocol
-      '@deepseek-ai/dsh-typert-registry':
+      '@deepseek-ai/dsh-web-app':
         specifier: workspace:*
-        version: link:../../typert/registry
+        version: link:../../bundle/web-app
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.1
+      qrcode.react:
+        specifier: ^4.2.0
+        version: 4.2.0(react@19.3.1)
+      react:
+        specifier: ^19.3.1
+        version: 19.3.1
+      ws:
+        specifier: ^8.21.3
+        version: 8.21.3
 
   packages/host/device-hub:
     dependencies:
@@ -17393,9 +17308,9 @@ importers:
       '@deepseek-ai/dsh-credentials-local':
         specifier: workspace:*
         version: link:../../credentials/credentials-local
-      '@deepseek-ai/dsh-host-authentication-token':
+      '@deepseek-ai/dsh-host-authentication-session':
         specifier: workspace:*
-        version: link:../authentication-token
+        version: link:../authentication-session
       '@deepseek-ai/dsh-host-webserver':
         specifier: workspace:*
         version: link:../webserver

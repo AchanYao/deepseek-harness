@@ -107,13 +107,6 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'Associates authenticated Peers with device identities and counts live browser streams for the owner’s device list.',
   },
   {
-    key: 'remoteConnection',
-    pkg: 'client-remote-connection',
-    title: 'Remote browser login',
-    mode: 'service',
-    note: 'Owns QR invitations, approved pairing requests, Remote browser credentials and the anonymous login document; its Client provides approval controls and an independent Token-link shortcut.',
-  },
-  {
     key: 'actionCards',
     pkg: 'action-cards',
     title: 'Optional action cards',
@@ -273,7 +266,7 @@ const SERVICE_ROLES: ServiceRole[] = [
     pkg: 'client-connection',
     title: 'Connection authentication provider registry',
     mode: 'seam',
-    implementations: ['host-authentication-token', 'host-authentication-desktop'],
+    implementations: ['host-authentication-session', 'host-authentication-desktop'],
     consumers: ['client-connection'],
     note: 'Tries scope-owned credential verifiers in registration order and returns the first live Peer; transport source policy and business authorization stay with their consumers.',
   },

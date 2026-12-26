@@ -55,6 +55,11 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
       process.exitCode = await runPlugin(invocation.profile, invocation.args, options.packageManager)
       break
     }
+    case 'auth': {
+      const { runAuthCli } = await import('@deepseek-ai/dsh-host-authentication-session/cli')
+      process.exitCode = await runAuthCli(invocation.args)
+      break
+    }
     case 'dump-config': {
       const { runDumpConfig } = await import('./dump-config.ts')
       runDumpConfig(

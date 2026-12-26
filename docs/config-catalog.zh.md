@@ -632,51 +632,6 @@ export interface Config {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-client-hmr -->
 
-<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-client-remote-connection -->
-<a id="deepseek-aidsh-client-remote-connection"></a>
-
-## `@deepseek-ai/dsh-client-remote-connection`
-
-- `inject`: `connection` · `connection:authentication` · `credentials` · `webServer` · `webApp`
-- `refs`: `LogoutMode` (`@deepseek-ai/dsh-device-hub/types`)
-- `source`: [`packages/client/remote-connection/src/index.ts`](../packages/client/remote-connection/src/index.ts)
-
-```ts config-catalog
-/** Deployment timing and limits for remote browser login. */
-export interface Config {
-  /** Absolute lifetime in days for Remote browser credentials; default 30. */
-  cookieMaxAgeDays: number
-  /** Whether Remote revokes the selected device's browser credentials. Defaults to revoke. */
-  browserLogout?: LogoutMode
-  /** Stable name for this listener's credential bindings when its port changes. */
-  logoutRealm?: string
-  /** Time allowed for the login's WebSockets to close during logout. */
-  logoutCloseTimeoutMs?: number
-  /** Invitation lifetime in milliseconds; expiry never renews an existing browser session. */
-  ticketLifetimeMs: number
-  /** Interval in milliseconds between the settings panel's status reads. */
-  pollIntervalMs: number
-  /** Limits for anonymous requests and approval delivery. */
-  pairing: {
-    /** Lifetime in milliseconds, including retries of approved delivery. Default: 300000. */
-    requestTtlMs: number
-    /** Maximum retained requests, including terminal requests until expiry. Default: 32. */
-    maxRequests: number
-    /** Minimum interval between anonymous creations across this process. Default: 1000. */
-    requestIntervalMs: number
-    /** Minimum applicant polling interval and periodic approval-list refresh interval. Default: 2000. */
-    pollIntervalMs: number
-    /** Complete anonymous HTTP request timeout in milliseconds. Default: 10000. */
-    requestTimeoutMs: number
-    /** Additional attempts after network, timeout, rate-limit, or server failures. Default: 3. */
-    maxRetries: number
-    /** Maximum exponential retry delay in milliseconds; at least pollIntervalMs. Default: 10000. */
-    retryMaxDelayMs: number
-  }
-}
-```
-<!-- END GENERATED config-catalog:@deepseek-ai/dsh-client-remote-connection -->
-
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-client-shortcuts -->
 <a id="deepseek-aidsh-client-shortcuts"></a>
 
@@ -2540,29 +2495,49 @@ export interface Config {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-host-authentication-desktop -->
 
-<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-host-authentication-token -->
-<a id="deepseek-aidsh-host-authentication-token"></a>
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-host-authentication-session -->
+<a id="deepseek-aidsh-host-authentication-session"></a>
 
-## `@deepseek-ai/dsh-host-authentication-token`
+## `@deepseek-ai/dsh-host-authentication-session`
 
-- `inject`: `connection` · `connection:authentication` · `credentials`
-- `refs`: `LogoutMode` (`@deepseek-ai/dsh-device-hub/types`)
-- `source`: [`packages/host/authentication-token/src/index.ts`](../packages/host/authentication-token/src/index.ts)
+- `inject`: `connection` · `connection:authentication` · `webServer`
+- `source`: [`packages/host/authentication-session/src/index.ts`](../packages/host/authentication-session/src/index.ts)
 
 ```ts config-catalog
-/** Default browser and API cookie lifetime. */
+/** Configurable security and session parameters for host-authentication-session. */
 export interface Config {
-  /** Absolute cookie lifetime in days; default 30. */
-  cookieMaxAgeDays: number
-  /** Whether Token revokes the selected device's browser credentials. Defaults to revoke. */
-  browserLogout?: LogoutMode
-  /** Optional stable name for this listener's credential directory when its port changes. */
-  logoutRealm?: string
-  /** Time to wait for graceful mux closure after Token commits a device revocation. */
+  /** Override directory storing credentials.json, auth.key, and sessions.sqlite. */
+  dataDir?: string
+  /** Sliding idle timeout in hours; default 24. */
+  idleTimeoutHours?: number
+  /** Hard absolute session lifetime in days; default 7. */
+  maxAgeDays?: number
+  /** Minimum character count enforced when setting or changing passwords; default 12. */
+  minPasswordLength?: number
+  /** Failed login attempts per window before lockout; default 5. */
+  rateLimitMaxFailures?: number
+  /** Sliding failure observation window in minutes; default 15. */
+  rateLimitWindowMinutes?: number
+  /** Lockout duration in minutes after reaching failure threshold; default 15. */
+  rateLimitLockoutMinutes?: number
+  /** Maximum retained rate-limit buckets per dimension (IP and username); default 10000. */
+  rateLimitMaxBuckets?: number
+  /** Maximum concurrent scrypt password derivations (~32 MiB native heap each); default 4. */
+  maxConcurrentPasswordChecks?: number
+  /** Maximum queued password derivation waiters before rejecting with 503 AUTH_BUSY; default 16. */
+  maxQueuedPasswordChecks?: number
+  /** Issuer label displayed in authenticator apps during TOTP enrollment. */
+  totpIssuer?: string
+  /** Control whether cookies carry Secure and __Host- prefix; default auto (follows TLS). */
+  secureCookie?: SecureCookiePolicy
+  /** Maximum wait for graceful Peer teardown after revocation; default 3000 ms. */
   logoutCloseTimeoutMs?: number
 }
+
+/** Secure cookie transport policy. */
+export type SecureCookiePolicy = 'auto' | 'always' | 'never'
 ```
-<!-- END GENERATED config-catalog:@deepseek-ai/dsh-host-authentication-token -->
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-host-authentication-session -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-host-directory-picker-browse -->
 <a id="deepseek-aidsh-host-directory-picker-browse"></a>

@@ -30,7 +30,6 @@ kind: "package-group"
 | [`modules/`](modules/README.zh.md) | 加载浏览器侧客户端模块 | `ctx.clientModules` / `ctx.modules` |
 | [`config/`](config/README.zh.md) | 浏览器插件读取实时同步的宿主配置所用类型 | `ctx.config` |
 | [`connection/`](connection/README.zh.md) | 维护浏览器与宿主之间的 RPC 通信与事件投递 | `ctx.connection` |
-| [`remote-connection/`](remote-connection/README.zh.md) | 二维码登录、私密登录链接和 owner 审批的浏览器配对 | `ctx.remoteConnection` |
 | [`script-realm/`](script-realm/README.zh.md) | 具名脚本环境提供方注册表，用于创建由调用方持有的 Realm 实例 | `ctx.scriptRealms` |
 | [`script-realm-iframe/`](script-realm-iframe/README.zh.md) | 可选同源 iframe 脚本环境提供方 | 注册到 `ctx.scriptRealms` |
 | [`file-upload/`](file-upload/README.zh.md) | 在页面线程之外发送原始 Blob 与字节流请求体 | `ctx.fileUpload` |
