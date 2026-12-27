@@ -99,12 +99,18 @@ export function createSidebarRightController(tabs: SidebarRightTabRegistry, pin:
       const previous = onScreen.getSnapshot()
       if (previous === sessionId) return false
       if (previous !== undefined) {
-        const layout = adopted.get(previous)?.store.getSnapshot().bySession[previous]?.layout
+        const previousAdoption = adopted.get(previous)
+        const layout = previousAdoption?.store.getSnapshot().bySession[previous]?.layout
         for (const tab of Object.values(layout?.tabs ?? {})) {
           if (tabs.get(tab.kind)?.keepMounted === true) continue
           const { navigation } = controller.tabDomain.occurrence(previous, tab)
           const current = navigation.getSnapshot()
           if (current.openMode === 'background-eager') navigation.set({ ...current, openMode: 'background-lazy' })
+        }
+        // Collapse an open mobile fullscreen panel when leaving a Session so
+        // switching back later does not leave it stuck open fullscreen.
+        if (host.autoFullscreen() && layout?.expanded === true) {
+          previousAdoption?.store.actions.setExpanded(previous, false)
         }
       }
       onScreen.set(sessionId)

@@ -19,15 +19,23 @@ export function observeControlRow(row: HTMLElement, onCompactChange?: (compact: 
       cancelAnimationFrame(frame)
       frame = undefined
     }
-    // Always measure expanded demand, including text changed while collapsed.
+    // Always measure expanded, unwrapped single-line demand, including text changed while collapsed.
     if (row.hasAttribute('data-model-compact')) row.removeAttribute('data-model-compact')
-    const style = getComputedStyle(row)
-    const available = row.getBoundingClientRect().width
-      - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-    const widths = Array.from(row.children, child => child.getBoundingClientRect().width)
-      .filter(width => width > 0)
-    const needed = widths.reduce((sum, width) => sum + width, 0)
-      + Math.max(0, widths.length - 1) * parseFloat(style.columnGap)
+    row.setAttribute('data-measuring', '')
+    let available = 0
+    let needed = 0
+    try {
+      const style = getComputedStyle(row)
+      available = row.getBoundingClientRect().width
+        - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      const widths = Array.from(row.children, child => child.getBoundingClientRect().width)
+        .filter(width => width > 0)
+      const columnGap = parseFloat(style.columnGap) || 0
+      needed = widths.reduce((sum, width) => sum + width, 0)
+        + Math.max(0, widths.length - 1) * columnGap
+    } finally {
+      row.removeAttribute('data-measuring')
+    }
     if (needed > available) row.setAttribute('data-model-compact', '')
     // A hidden composer has no usable measurement yet. Keep the last visible layout.
     if (available > 0 && compact !== (available <= 560)) {

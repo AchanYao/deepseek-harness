@@ -114,3 +114,17 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+@media (pointer: coarse) {
+  .actions {
+    min-height: calc(32px + var(--dsh-content-font-delta, 0px));
+    height: auto;
+  }
+
+  .action {
+    min-width: 32px;
+    min-height: 32px;
+    width: calc(32px + var(--dsh-content-font-delta, 0px));
+    height: calc(32px + var(--dsh-content-font-delta, 0px));
+  }
+}

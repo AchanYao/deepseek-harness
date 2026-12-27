@@ -48,6 +48,30 @@ function clipped(anchor: HTMLElement): boolean {
     .some(el => el instanceof HTMLElement && el.scrollWidth > el.clientWidth)
 }
 
+/** Whether the primary pointing device cannot hover (mobile touch viewports). */
+function noPrimaryHover(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  // Real hover-incapable browsers match (hover: none) and fail (hover: hover); checking both
+  // keeps uniform test matchMedia stubs neutral while suppressing auxiliary mobile tooltips.
+  return window.matchMedia('(hover: none)').matches && !window.matchMedia('(hover: hover)').matches
+}
+
+/** Whether focus arrived through a focus-visible modality rather than programmatic focus return. */
+function matchesFocusVisible(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  // Feature-detect real :focus-visible support; jsdom exposes no CSS.supports and
+  // does not model keyboard modality for button :focus-visible matching.
+  if (typeof CSS === 'undefined' || typeof CSS.supports !== 'function' || !CSS.supports('selector(:focus-visible)')) {
+    return true
+  }
+  try {
+    return target.matches(':focus-visible')
+  } catch {
+    // Older DOM engines without :focus-visible selector support fall back to modality tracking.
+    return true
+  }
+}
+
 /**
  * Attach a hover/focus tooltip to an anchor element.
  * @param props.label - bubble text, or a resolver evaluated only while visible; an empty string shows only shortcut keys.
@@ -170,6 +194,7 @@ export function Tooltip({ label, shortcutKeys, side = 'right', align = 'center',
 
   const show = () => {
     if (disabled) return
+    if (!openOnClick && noPrimaryHover()) return
     const el = anchor.current
     /* v8 ignore next -- the ref is attached by event time: events fire on the cloned anchor. */
     if (el === null) return
@@ -245,6 +270,7 @@ export function Tooltip({ label, shortcutKeys, side = 'right', align = 'center',
           if (e.pointerType === 'touch') return
           // iOS can emit mouse entry when a tapped control replaces its icon.
           if (e.pointerType === 'mouse' && !window.matchMedia('(any-hover: hover)').matches) return
+          if (!openOnClick && noPrimaryHover()) return
           triggers.current.hover = true
           showAfterDelay(delayMs)
         },
@@ -270,7 +296,9 @@ export function Tooltip({ label, shortcutKeys, side = 'right', align = 'center',
         },
         onFocus: (e) => {
           children.props.onFocus?.(e)
+          if (!openOnClick && noPrimaryHover()) return
           if (pointerModality()) return
+          if (!matchesFocusVisible(e.currentTarget)) return
           triggers.current.focus = true
           showAfterDelay(focusDelayMs)
         },

@@ -118,6 +118,12 @@
 @media (pointer: coarse) {
   .card {
     font-size: max(16px, var(--dsh-content-font-size, 14px));
+    touch-action: manipulation;
+  }
+
+  .card [data-composer-input],
+  .dock {
+    touch-action: manipulation;
   }
 }
 
@@ -364,6 +370,37 @@
     max-width: 100%;
     flex-wrap: wrap;
   }
+}
+
+@container (max-width: 420px) {
+  .tools,
+  .modes,
+  .trailing {
+    gap: 6px;
+  }
+}
+
+@media (max-width: 480px) {
+  .row {
+    gap: 6px 8px;
+  }
+}
+
+/* Measure unwrapped single-line horizontal demand before deciding model collapse
+   so wrapped control groups cannot under-report their single-line width. */
+.row[data-measuring],
+.row[data-measuring] .tools,
+.row[data-measuring] .modes,
+.row[data-measuring] .trailing,
+.row[data-measuring] .standardControls {
+  flex-wrap: nowrap;
+}
+
+.row[data-measuring] .tools,
+.row[data-measuring] .trailing:not(.trailingActive),
+.row[data-measuring] .standardControls {
+  flex: none;
+  max-width: none;
 }
 
 /* The attachment and send controls share a diameter and vertical center. */

@@ -721,9 +721,28 @@
 .contentText {
   display: block;
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.contentText > span {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.contentText > span:has(.toolCallNameTypeface),
+.resultRequest:has(.toolCallNameTypeface) {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .toolCallOnly {
@@ -790,6 +809,18 @@
   gap: 8px;
 }
 
+@container trajectory-table (max-width: 620px) {
+  .resultPreview {
+    grid-template-columns:
+      clamp(
+        120px,
+        var(--trajectory-tool-request-width, calc(50cqw - 32px)),
+        240px
+      )
+      minmax(0, 1fr);
+  }
+}
+
 .resultRequest,
 .inlineResultText {
   min-width: 0;
@@ -799,15 +830,26 @@
 }
 
 .toolCallNameTypeface {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   color: var(--dsw-alias-label-primary);
   font: 400 12px/18px Menlo, Consolas, 'Liberation Mono', 'PingFang SC',
     'Microsoft YaHei';
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .toolCallPayload {
+  flex: 1 1 0;
+  min-width: 0;
   margin-left: 7px;
+  overflow: hidden;
   color: var(--dsw-alias-label-secondary);
   font: 400 12px/18px var(--ds-font-family-code);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .table tbody tr[data-kind='tool'] .contentText,
@@ -1318,8 +1360,13 @@
 }
 
 .programSummary {
+  flex: 1 1 0;
+  min-width: 0;
   margin-left: 5px;
+  overflow: hidden;
   font-family: var(--dsw-font-family);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .detailBodyProgram,

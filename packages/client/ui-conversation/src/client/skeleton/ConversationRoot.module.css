@@ -183,7 +183,13 @@
 }
 
 @container (max-width: 460px) {
+  .headerMain {
+    justify-content: flex-start;
+    gap: 4px 8px;
+  }
+
   .titleCluster {
+    flex: 1 1 120px;
     overflow: visible;
     mask-image: none;
     margin: 0;
@@ -191,6 +197,8 @@
   }
 
   .headerUtilities {
+    justify-content: flex-start;
+    gap: 6px;
     margin-left: 0;
   }
 }
@@ -234,6 +242,20 @@
 }
 
 @media (max-width: 767px) {
+  .header {
+    min-height: 0;
+    padding: 8px 14px 0 12px;
+  }
+
+  .headerCorner {
+    margin-right: -2px;
+  }
+
+  .tabs {
+    margin-top: 6px;
+    gap: 8px 14px;
+  }
+
   :global(html:not([data-platform])) .tabs {
     padding-left: 0;
   }
@@ -245,6 +267,12 @@
   gap: 32px;
   min-width: 0;
   min-height: 25px;
+}
+
+@media (max-width: 767px) {
+  .viewTabs {
+    gap: 20px;
+  }
 }
 
 /* The 16px text line retains 9px below it. The press target extends 10px
@@ -274,7 +302,7 @@
   content: '';
   position: absolute;
   right: var(--dsh-tab-hit-inline);
-  bottom: -1px;
+  bottom: -0.5px;
   left: var(--dsh-tab-hit-inline);
   height: 2px;
   border-radius: 2px;
@@ -303,6 +331,16 @@
   margin-top: -3px;
   padding: 0;
   color: var(--dsw-alias-label-secondary);
+}
+
+@media (pointer: coarse) {
+  .viewsMore {
+    min-width: 32px;
+    min-height: 32px;
+    width: 32px;
+    height: 32px;
+    margin: -8px -5px -5px;
+  }
 }
 
 .viewsMoreActive { color: var(--dsw-alias-state-business-primary); }
@@ -620,6 +658,7 @@
   /* The end reserve: 0 unless a surface beside the transcript asks for room. */
   padding-inline-end: var(--dsh-chat-end-inset);
   overflow-y: auto;
+  scroll-padding-top: 8px;
   /* Reserved unconditionally: the composer seat rides this box's content box,
      so an `auto` gutter moves the input card sideways by the bar's width
      whenever the bar comes or goes ([decision](../../../../../../.agents/notes/archived/bug-fix/2026-08-04-composer-tab-gutter-reservation.md)). */
@@ -744,6 +783,23 @@
 
 .heroOptions:empty {
   display: none;
+}
+
+@media (max-width: 600px) {
+  .heroWorkspaceRow {
+    box-sizing: border-box;
+    max-width: 100%;
+    flex-wrap: wrap;
+    gap: 6px 4px;
+    padding: 0 12px;
+  }
+
+  .heroOptions {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    max-width: 100%;
+    margin-left: 0;
+  }
 }
 
 /* Hero: the composer sits inside the session scroll body; center there so

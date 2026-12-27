@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { CSSProperties, RefObject, ReactNode } from 'react'
 import type { ContextMenuTarget } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
-import { IconPanelLeftOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { IconPanelLeftOutlineRegular, isBehindModal, modalSelector, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
   HostObservable, InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore,
 } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -259,20 +259,23 @@ function ExitFullscreenGlyph(): ReactNode {
   )
 }
 
-/** The panel's two controls, placed by the kit at the top-right pane's strip end. */
-function PanelChrome({ sessionId, fullscreen, actions, t, shortcuts, toggleFullscreen }: Pick<PanelProps, 'sessionId' | 'actions' | 't' | 'fullscreen' | 'shortcuts' | 'toggleFullscreen'>): ReactNode {
+/** The panel's controls, placed by the kit at the top-right pane's strip end. */
+function PanelChrome({ sessionId, fullscreen, autoFullscreen, actions, t, shortcuts, toggleFullscreen }: Pick<PanelProps, 'sessionId' | 'actions' | 't' | 'fullscreen' | 'autoFullscreen' | 'shortcuts' | 'toggleFullscreen'>): ReactNode {
   const next: DockMode = fullscreen ? 'push' : 'fullscreen'
   const modeLabel = fullscreen ? t('chrome.exitFullscreen') : t('chrome.toFullscreen')
   const mode = shortcuts.find(entry => entry.id === 'pane.fullscreen.toggle')
   const toggle = shortcuts.find(entry => entry.id === 'sidebar.right.toggle')
   return (
     <>
-      <Tooltip label={modeLabel} shortcutKeys={mode?.keys} side="bottom" delayMs={500}>
+      <Tooltip label={modeLabel} shortcutKeys={mode?.keys} side="bottom" delayMs={500} disabled={autoFullscreen}>
         <button
           type="button"
           className={css.iconButton}
           aria-label={modeLabel}
           aria-keyshortcuts={mode?.aria}
+          aria-hidden={autoFullscreen || undefined}
+          tabIndex={autoFullscreen ? -1 : undefined}
+          hidden={autoFullscreen}
           data-sidebar-right-mode={next}
           onClick={toggleFullscreen}
         >
@@ -300,10 +303,45 @@ function PanelChrome({ sessionId, fullscreen, actions, t, shortcuts, toggleFulls
  * anchored to the frame's right edge and slid off it while collapsed.
  */
 function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<HTMLDivElement | null> }): ReactNode {
-  const { sessionId, surface, actions, t, openTab, width, reportRoom, fullscreen, panelRef, useTabNavigation } = panel
+  const { sessionId, surface, actions, t, openTab, width, reportRoom, fullscreen, autoFullscreen, panelRef, useTabNavigation } = panel
   const { expanded } = surface.layout
   const types = panel.useTabTypes(value => value)
   const flash = panel.useFlash(value => value)
+  const fullscreenOverlayOpen = panel.active && expanded && fullscreen
+  // Dismiss any stray underlying menu popover (e.g. model picker or session menu)
+  // when entering fullscreen overlay mode, without disturbing active modal layers.
+  const wasFullscreenOpen = useRef(fullscreenOverlayOpen)
+  useEffect(() => {
+    const entering = fullscreenOverlayOpen && !wasFullscreenOpen.current
+    wasFullscreenOpen.current = fullscreenOverlayOpen
+    if (!entering) return
+    const el = panelRef.current
+    if (el === null || isBehindModal(el)) return
+    const doc = el.ownerDocument
+    const hasUnderlyingMenu = [...doc.querySelectorAll('[data-menu-popup], [role="menu"]')]
+      .some(popup => !el.contains(popup))
+    if (hasUnderlyingMenu) {
+      const EventCtor = typeof PointerEvent === 'function' ? PointerEvent : MouseEvent
+      el.dispatchEvent(new EventCtor('pointerdown', { bubbles: true }))
+    }
+  }, [fullscreenOverlayOpen, panelRef])
+  // Escape exits fullscreen (or collapses on narrow auto-fullscreen viewports)
+  // when no modal layer, foreground menu, or inner widget handled the key first.
+  useEffect(() => {
+    if (!fullscreenOverlayOpen) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing
+        || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.repeat) return
+      const el = panelRef.current
+      if (el === null || isBehindModal(el)) return
+      if (el.ownerDocument.querySelector(modalSelector) !== null) return
+      event.preventDefault()
+      if (autoFullscreen) actions.setExpanded(sessionId, false)
+      else panel.toggleFullscreen()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => { document.removeEventListener('keydown', onKeyDown) }
+  }, [fullscreenOverlayOpen, autoFullscreen, actions, sessionId, panel.toggleFullscreen, panelRef])
   // Each request plays at most once, and only on screen: the request current
   // when the panel mounts, or one arriving while its Session is hidden, is
   // already past. Hiding the Session ends a glow in progress.
@@ -340,6 +378,7 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
       style={{ '--dsh-sidebar-right-panel-width': fullscreen ? 'calc(100vw + 1px)' : `${width}px` } as CSSProperties}
       data-sidebar-right-session={sessionId}
       data-sidebar-right-panel={fullscreen ? 'fullscreen' : 'push'}
+      data-sidebar-right-auto-fullscreen={autoFullscreen || undefined}
       data-sidebar-right-open={expanded || undefined}
       data-sidebar-right-opening={opening || undefined}
       onTransitionEnd={opening ? () => { setOpening(false) } : undefined}
@@ -363,7 +402,7 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
           useTabNavigation={useTabNavigation}
           getTabTriggerProps={panel.getTabTriggerProps} tabMenuOpen={panel.tabMenuOpen}
           chrome={<PanelChrome
-            sessionId={sessionId} fullscreen={fullscreen} actions={actions} t={t}
+            sessionId={sessionId} fullscreen={fullscreen} autoFullscreen={autoFullscreen} actions={actions} t={t}
             shortcuts={panel.shortcuts} toggleFullscreen={panel.toggleFullscreen}
           />}
           onRoom={reportRoom}

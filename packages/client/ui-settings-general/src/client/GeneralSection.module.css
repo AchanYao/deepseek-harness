@@ -59,3 +59,19 @@
 .card > [data-slot='settings.general.group'] > [data-slot-item] > [data-slot] > [data-slot-item] > :last-child {
   border-bottom: none;
 }
+
+/* Keep the 3-card Appearance preference grid side-by-side on mobile viewports
+   (e.g. 390px) instead of stacking into three full-width vertical blocks. */
+@media (min-width: 320px) and (max-width: 767px) {
+  .card div:has(> button[aria-pressed]:nth-child(3):last-child) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .card div:has(> button[aria-pressed]:nth-child(3):last-child) > button[aria-pressed] {
+    padding: 14px 6px;
+    font-size: 13px;
+    line-height: 18px;
+    white-space: nowrap;
+  }
+}

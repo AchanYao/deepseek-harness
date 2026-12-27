@@ -678,6 +678,55 @@
   .renameInput {
     font-size: 16px;
   }
+
+  /* Give wide sidebar session-header action icons larger touch targets without
+     clipping or overflowing the 280px mobile drawer. */
+  .root:not(.rail) [data-sidebar-workspace-header] {
+    --workspace-toolbar-height: 40px;
+    gap: 2px;
+    padding-left: 8px;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .iconButton,
+  .root:not(.rail) [data-sidebar-workspace-header] .headerActionList button,
+  .root:not(.rail) [data-sidebar-workspace-header] .searchButton {
+    width: 34px;
+    height: 36px;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .searchSlot {
+    max-width: 34px;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .searchSlot:has(~ .headerActionList [data-slot-item]:not(:empty)) {
+    min-width: 34px;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .searchSlot.searchSlotExpanded {
+    max-width: 100%;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .searchExpanded {
+    height: 36px;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .clearButton {
+    width: 32px;
+    height: 32px;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .headerActions {
+    gap: 2px;
+    max-width: 72px;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .headerActionList {
+    max-width: calc(var(--workspace-header-action-count) * 36px);
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .headerActions.headerActionsHidden {
+    max-width: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

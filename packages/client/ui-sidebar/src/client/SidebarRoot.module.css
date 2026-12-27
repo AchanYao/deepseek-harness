@@ -757,6 +757,18 @@
   .panelEntry:has(.panelUnpin):has(:focus-visible) .panelTrailing { opacity: 0; }
 }
 
+/* On touch-only devices, hide inline unpin pins on panel rows to prevent
+   accidental taps and row overlap; pin management remains in the More menu. */
+@media (hover: none) {
+  .panelUnpin {
+    display: none;
+  }
+
+  .root .panelEntryWide .panelRow {
+    padding-right: calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset));
+  }
+}
+
 .panelList {
   grid-column: 2;
   grid-row: 2;
@@ -827,6 +839,45 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Mobile overlay drawer: pack global panel launchers into a compact 2-column
+   grid and tighten the brand header so the session list stays above the fold. */
+.root[role='dialog'] .logoRow {
+  height: 48px;
+}
+
+.root[role='dialog'] .panelList {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding-inline: var(--dsh-sidebar-paint-inset);
+  margin-bottom: 6px;
+}
+
+.root[role='dialog'] .panelEntry {
+  min-width: 0;
+  border-inline: 0;
+  background-clip: border-box;
+}
+
+.root[role='dialog'] .panelRow {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 8px;
+  border-inline: 0;
+  background-clip: border-box;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.root[role='dialog'] .panelEntryWide .panelRow {
+  padding-right: 8px;
+}
+
+.root[role='dialog'] .moreAnchor {
+  min-width: 0;
 }
 
 .collapsed .panelList {

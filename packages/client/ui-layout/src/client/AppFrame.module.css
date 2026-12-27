@@ -312,6 +312,27 @@
   padding-top: max(0px, calc(48px - var(--dsh-frame-top-clearance, 0px)));
 }
 
+/* Narrow browser global panels render their own top-left headings without
+   consuming --dsh-frame-leading-clearance. Use a compact 40px top bar with a
+   hairline separator so the drawer opener stays clear of page titles while
+   reclaiming vertical space and removing redundant left inset below the bar. */
+:global(html:not([data-platform])) .frame[data-sidebar-drawer] .mainPanel[data-global-panel] {
+  position: relative;
+  --dsh-frame-leading-clearance: 0px;
+  padding-top: max(0px, calc(40px - var(--dsh-frame-top-clearance, 0px)));
+}
+
+:global(html:not([data-platform])) .frame[data-sidebar-drawer] .mainPanel[data-global-panel]::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: max(0px, calc(40px - var(--dsh-frame-top-clearance, 0px)));
+  box-sizing: border-box;
+  background: var(--dsw-alias-bg-base);
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  pointer-events: none;
+}
+
 /* The open drawer keeps `transform: none`. Any other value, even an identity
    translate, makes the column the containing block for fixed-position
    descendants, and its overflow clip then cuts sidebar content that is fixed
@@ -333,9 +354,17 @@
 .frame[data-sidebar-drawer][data-sidebar-collapsed] .sidebarCol {
   transform: translateX(-100%);
   visibility: hidden;
+  pointer-events: none;
   transition:
     transform var(--ds-transition-duration-slow) var(--ds-ease-in-out),
     visibility 0s linear var(--ds-transition-duration-slow);
+}
+
+/* Prevent descendants that explicitly declare `visibility: visible` (e.g.
+   workspace header controls) from staying visible or hittable off-screen. */
+.frame[data-sidebar-drawer][data-sidebar-collapsed] .sidebarCol * {
+  visibility: inherit;
+  pointer-events: none;
 }
 
 .frame[data-sidebar-drawer][data-sidebar-instant] .sidebarCol {
@@ -369,6 +398,23 @@
 .frame[data-sidebar-drawer] .leadingSeat {
   top: 11px;
   left: 12px;
+}
+
+:global(html:not([data-platform])) .frame[data-sidebar-drawer]:has(.mainPanel[data-global-panel]) .leadingSeat {
+  top: 6px;
+  left: 10px;
+}
+
+@media (pointer: coarse) {
+  :global(html:not([data-platform])) .frame[data-sidebar-drawer] .leadingSeat {
+    top: 7px;
+    left: 8px;
+  }
+
+  :global(html:not([data-platform])) .frame[data-sidebar-drawer]:has(.mainPanel[data-global-panel]) .leadingSeat {
+    top: 2px;
+    left: 8px;
+  }
 }
 
 :global([data-platform='darwin']) .frame[data-sidebar-drawer] {

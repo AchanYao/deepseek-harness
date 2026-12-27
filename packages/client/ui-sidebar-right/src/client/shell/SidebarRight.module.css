@@ -102,6 +102,12 @@
   --dsh-dockkit-dock-layer: 40;
 }
 
+/* On narrow viewports where fullscreen is automatic, hide the redundant
+   exit-fullscreen button so only the collapse control renders. */
+.panel[data-sidebar-right-auto-fullscreen] [data-sidebar-right-mode] {
+  display: none;
+}
+
 /* Dockkit owns its pane exclusions and marked strip rows. Electron composes
    their boxes in DOM order: a pane subtracts its box, then a marked strip adds
    its row back. ui-web excludes controls within that row and body portals;

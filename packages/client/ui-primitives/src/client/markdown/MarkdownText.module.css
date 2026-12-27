@@ -286,6 +286,20 @@
   min-width: 100px;
 }
 
+@media (max-width: 600px) {
+  .tableScroll th,
+  .tableScroll td {
+    max-width: min(68vw, 280px);
+    min-width: 64px;
+    padding: 8px 12px;
+    overflow-wrap: break-word;
+  }
+
+  .tableScroll td:has(code) {
+    min-width: min(56vw, 220px);
+  }
+}
+
 .tableScroll th:first-child,
 .tableScroll td:first-child {
   padding-left: 0;
