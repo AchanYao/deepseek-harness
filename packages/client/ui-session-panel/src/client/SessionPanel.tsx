@@ -162,22 +162,29 @@ function motionAfter(
  * @param moving - whether the panel plays its entrance or exit.
  * @returns the ref of an element inside the Conversation.
  */
-function useConversationMarks(reserve: boolean, moving: boolean): { current: HTMLElement | null } {
+function useConversationMarks(reserve: boolean, moving: boolean, overlay: boolean): { current: HTMLElement | null } {
   const inside = useRef<HTMLElement>(null)
-  const marked = useRef<{ readonly body: Element | null | undefined; readonly scrollport: Element | null | undefined }>(null)
+  const marked = useRef<{
+    readonly body: Element | null | undefined
+    readonly scrollport: Element | null | undefined
+    readonly chatFrame: Element | null | undefined
+  }>(null)
   useLayoutEffect(() => {
     const body = inside.current?.closest('[data-conversation-content]')
     const scrollport = inside.current?.closest('[data-conversation-scroll]')
-    marked.current = { body, scrollport }
+    const chatFrame = inside.current?.closest('[data-chat-frame]')
+    marked.current = { body, scrollport, chatFrame }
     return () => {
       body?.removeAttribute('data-session-panel-reserve')
       scrollport?.removeAttribute('data-session-panel-moving')
+      chatFrame?.removeAttribute('data-session-panel-overlay')
     }
   }, [])
   useLayoutEffect(() => {
     marked.current?.body?.toggleAttribute('data-session-panel-reserve', reserve)
     marked.current?.scrollport?.toggleAttribute('data-session-panel-moving', moving)
-  }, [reserve, moving])
+    marked.current?.chatFrame?.toggleAttribute('data-session-panel-overlay', overlay)
+  }, [reserve, moving, overlay])
   return inside
 }
 
@@ -293,12 +300,12 @@ export function SessionPanel({
   const dismissOverlay = useCallback(() => { closeOverlay(sessionId) }, [closeOverlay, sessionId])
   const [motion, setMotion] = useState<PanelMotion>({ presentation, fits })
   if (motion.presentation !== presentation || motion.fits !== fits) setMotion(motionAfter(motion, presentation, fits, reducedMotion))
-  const inside = useConversationMarks(docks, motion.phase !== undefined)
+  const rendered = presentation === 'hidden' && motion.leaving !== undefined ? motion.leaving : presentation
+  const inside = useConversationMarks(docks, motion.phase !== undefined, rendered === 'overlay' && motion.phase !== 'exit')
   const attachProbe = useCallback((element: HTMLElement | null): void => {
     inside.current = element
     probeRef(element)
   }, [inside, probeRef])
-  const rendered = presentation === 'hidden' && motion.leaving !== undefined ? motion.leaving : presentation
   const owner = useMemo((): SessionPanelSectionOwnerProps | undefined => rendered === 'hidden'
     ? undefined
     : { presentation: rendered, dismissOverlay },

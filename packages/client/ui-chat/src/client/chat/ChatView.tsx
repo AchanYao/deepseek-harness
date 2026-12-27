@@ -301,7 +301,7 @@ export function ChatView({
   ])
 
   return (
-    <div className={css.frame}>
+    <div className={css.frame} data-chat-frame="">
       {scroll.initialized && (
         <TurnNavigator
           items={railItems}

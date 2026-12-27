@@ -44,6 +44,25 @@ function CenterColumn(props: { children?: ReactNode; inert: boolean }) {
   return <div className={css.centerCol} {...inertProps(props.inert)}>{props.children}</div>
 }
 
+/** Subscribe to the active panel flag without subscribing AppFrame to panel changes. */
+function LeadingSeat({ usePanelInfo, inert, children }: {
+  usePanelInfo: PropsRuntime<'root'>['usePanelInfo']
+  inert: boolean
+  children: ReactNode
+}) {
+  const hasGlobalPanel = usePanelInfo(info => info.activePanelId !== null)
+  return (
+    <div
+      className={css.leadingSeat}
+      data-shell-leading
+      data-global-panel={hasGlobalPanel || undefined}
+      {...inertProps(inert)}
+    >
+      {children}
+    </div>
+  )
+}
+
 /** Subscribe to the main key without subscribing the column frame to each panel id. */
 function MainPanel({ usePanelInfo, renderSlot }: Pick<PropsRuntime<'root'>, 'usePanelInfo'> & PropsRenderSlots<'main'>) {
   const panelId = usePanelInfo(info => info.activePanelId)
@@ -340,9 +359,9 @@ export function AppFrame({
         {overlays}
       </div>
       {leadingMounted && (
-        <div className={css.leadingSeat} data-shell-leading {...inertProps(mainInert)}>
+        <LeadingSeat usePanelInfo={usePanelInfo} inert={mainInert}>
           {leading}
-        </div>
+        </LeadingSeat>
       )}
       {/* The collapsed rail is fixed-width: no resize handle while closed. */}
       {!drawer && !centeredSidebar && !sidebarCollapsed && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}

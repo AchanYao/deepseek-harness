@@ -58,3 +58,19 @@
   background: var(--dsw-alias-appearance-selected-fill);
   border-color: var(--dsw-alias-appearance-selected-border);
 }
+
+/* Keep the 3-card Appearance preference grid side-by-side on mobile viewports
+   (e.g. 390px) instead of stacking into three full-width vertical blocks. */
+@media (min-width: 320px) and (max-width: 767px) {
+  .cubeRow {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .themeCube {
+    padding: 14px 6px;
+    font-size: 13px;
+    line-height: 18px;
+    white-space: nowrap;
+  }
+}

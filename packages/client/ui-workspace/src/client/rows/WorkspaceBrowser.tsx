@@ -1729,7 +1729,11 @@ export function WorkspaceBrowser({
 
       {/* Always-mounted seat keeps the region's flex slot while the list
           itself is wide-only. */}
-      <div ref={bindListAreaRef} className={css.listArea} data-sidebar-list-area="">
+      <div
+        ref={bindListAreaRef}
+        className={clsx(css.listArea, collapsed && css.collapsing)}
+        data-sidebar-list-area=""
+      >
         {wide && normalizedQuery !== '' && (
           <SearchResults
             usePanelInfo={usePanelInfo}

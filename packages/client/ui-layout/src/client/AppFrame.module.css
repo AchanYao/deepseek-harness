@@ -406,7 +406,7 @@
   left: 12px;
 }
 
-:global(html:not([data-platform])) .frame[data-sidebar-drawer]:has(.mainPanel[data-global-panel]) .leadingSeat {
+:global(html:not([data-platform])) .frame[data-sidebar-drawer] .leadingSeat[data-global-panel] {
   top: 6px;
   left: 10px;
 }
@@ -417,7 +417,7 @@
     left: 8px;
   }
 
-  :global(html:not([data-platform])) .frame[data-sidebar-drawer]:has(.mainPanel[data-global-panel]) .leadingSeat {
+  :global(html:not([data-platform])) .frame[data-sidebar-drawer] .leadingSeat[data-global-panel] {
     top: 2px;
     left: 8px;
   }
