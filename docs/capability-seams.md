@@ -9,8 +9,6 @@ A service can be a core spine service, a swappable capability seam, a bundle/com
 flowchart LR
   pkg_device_hub["device-hub"]
   svc_deviceHub["ctx.deviceHub<br/>Device directory"]
-  pkg_client_remote_connection["client-remote-connection"]
-  svc_remoteConnection["ctx.remoteConnection<br/>Remote browser login"]
   pkg_action_cards["action-cards"]
   svc_actionCards["ctx.actionCards<br/>Optional action cards"]
   pkg_creation_recommendations["creation-recommendations"]
@@ -24,6 +22,8 @@ flowchart LR
   svc_sessionAutoResume["ctx.sessionAutoResume<br/>Startup Session resumption"]
   pkg_headless["headless"]
   svc_headlessStartup["ctx.headlessStartup<br/>Headless invocation options"]
+  pkg_acp_app["acp-app"]
+  svc_acpAppStartup["ctx.acpAppStartup<br/>ACP invocation options"]
   pkg_im["im"]
   svc_im["ctx.im<br/>Persistent IM automation"]
   pkg_im_session_commands["im-session-commands"]
@@ -61,7 +61,7 @@ flowchart LR
   pkg_api_gateway["api-gateway"]
   pkg_host_frontend_static["host-frontend-static"]
   svc_connection_authentication["ctx.connection.authentication<br/>Connection authentication provider registry"]
-  pkg_host_authentication_token["host-authentication-token"]
+  pkg_host_authentication_session["host-authentication-session"]
   pkg_host_authentication_desktop["host-authentication-desktop"]
   pkg_experimental_forge["experimental-forge"]
   svc_forge["ctx.forge<br/>Code host change requests"]
@@ -69,6 +69,12 @@ flowchart LR
   pkg_forge_gitlab["forge-gitlab"]
   pkg_experimental_forge_session["experimental-forge-session"]
   pkg_experimental_client_ui_forge["experimental-client-ui-forge"]
+  svc_forge_status["ctx.forge.status<br/>Change request status polling"]
+  svc_forge_actions["ctx.forge.actions<br/>Change request actions"]
+  svc_forge_code["ctx.forge.code<br/>Change request code reads"]
+  svc_forge_review["ctx.forge.review<br/>Change request reviews"]
+  svc_forge_discussion["ctx.forge.discussion<br/>Change request discussion"]
+  svc_forge_viewer["ctx.forge.viewer<br/>Signed-in user change request lists"]
   svc_forgeSession["ctx.forgeSession<br/>Session change request bindings"]
   svc_forgePanel["ctx.forgePanel<br/>Forge panel Remote"]
   pkg_experimental_worktree["experimental-worktree"]
@@ -223,6 +229,9 @@ flowchart LR
   svc_sessionQuery["ctx.sessionQuery<br/>Session reads, traces, filters, and search"]
   pkg_session_reference["session-reference"]
   pkg_tool_session_query["tool-session-query"]
+  pkg_session_search["session-search"]
+  svc_sessionSearch["ctx.sessionSearch<br/>Standalone session full-text search"]
+  pkg_session_search_sqlite["session-search-sqlite"]
   pkg_file_reference["file-reference"]
   svc_fileReferences["ctx.fileReferences<br/>File reference discovery"]
   svc_sessionReferenceResolver["ctx.sessionReferenceResolver<br/>Cross-session snapshot preparation"]
@@ -371,6 +380,7 @@ flowchart LR
   svc_cordisInspect["ctx.cordisInspect<br/>Dynamic Cordis inspect registry"]
   pkg_experimental_liveshare["experimental-liveshare"]
   svc_liveshareShares["ctx.liveshareShares<br/>Owner share management Remote"]
+  pkg_acp_app --> svc_acpAppStartup
   pkg_action_cards --> svc_actionCards
   pkg_agent --> svc_agents
   pkg_agent_default_model --> svc_agentDefaultModel
@@ -406,7 +416,6 @@ flowchart LR
   pkg_client_file_upload --> svc_fileUploads
   pkg_client_modules --> svc_clientModules
   pkg_client_modules --> svc_config
-  pkg_client_remote_connection --> svc_remoteConnection
   pkg_client_ui_connector_account --> svc_connectorAccounts
   pkg_client_ui_connectors --> svc_connectors
   pkg_client_ui_exec_host --> svc_execHostOption
@@ -449,6 +458,12 @@ flowchart LR
   pkg_experimental_computer_use_cua_driver_mcp --> svc_computerUse
   pkg_experimental_computer_use_cua_driver_native --> svc_computerUse
   pkg_experimental_forge --> svc_forge
+  pkg_experimental_forge --> svc_forge_actions
+  pkg_experimental_forge --> svc_forge_code
+  pkg_experimental_forge --> svc_forge_discussion
+  pkg_experimental_forge --> svc_forge_review
+  pkg_experimental_forge --> svc_forge_status
+  pkg_experimental_forge --> svc_forge_viewer
   pkg_experimental_forge_github --> svc_forge
   pkg_experimental_forge_session --> svc_forgeSession
   pkg_experimental_liveshare --> svc_liveshareShares
@@ -467,7 +482,7 @@ flowchart LR
   pkg_headless --> svc_headlessStartup
   pkg_hmr --> svc_hmr
   pkg_host_authentication_desktop --> svc_connection_authentication
-  pkg_host_authentication_token --> svc_connection_authentication
+  pkg_host_authentication_session --> svc_connection_authentication
   pkg_host_directory_picker --> svc_directoryPicker
   pkg_host_directory_picker_browse --> svc_directoryPicker
   pkg_host_directory_picker_native --> svc_directoryPicker
@@ -516,6 +531,8 @@ flowchart LR
   pkg_session_query --> svc_sessionQuery
   pkg_session_query_sqlite --> svc_sessionQuery
   pkg_session_reference --> svc_sessionReferenceResolver
+  pkg_session_search --> svc_sessionSearch
+  pkg_session_search_sqlite --> svc_sessionSearch
   pkg_session_title --> svc_sessionTitle
   pkg_session_title_all_prompts_llm --> svc_sessionTitle
   pkg_session_title_first_prompt_llm --> svc_sessionTitle
@@ -566,6 +583,7 @@ flowchart LR
   pkg_working_directory --> svc_workingDirectory
   pkg_workspace --> svc_workspaceRegistry
   pkg_workspace_changes --> svc_workspaceChanges
+  svc_acpAppStartup --> pkg_acp_app
   svc_actionCards --> pkg_client_ui_action_cards
   svc_actionCards --> pkg_creation_recommendations
   svc_agentDefaultModel --> pkg_api_session_controller
@@ -633,6 +651,13 @@ flowchart LR
   svc_forge --> pkg_experimental_client_ui_forge
   svc_forge --> pkg_experimental_forge_session
   svc_forgeSession --> pkg_experimental_client_ui_forge
+  svc_forge_actions --> pkg_experimental_client_ui_forge
+  svc_forge_code --> pkg_experimental_client_ui_forge
+  svc_forge_discussion --> pkg_experimental_client_ui_forge
+  svc_forge_review --> pkg_experimental_client_ui_forge
+  svc_forge_status --> pkg_experimental_client_ui_forge
+  svc_forge_status --> pkg_experimental_forge_session
+  svc_forge_viewer --> pkg_experimental_client_ui_forge
   svc_fs --> pkg_tool_fs
   svc_headlessStartup --> pkg_headless
   svc_hmr --> pkg_app_boot
@@ -689,6 +714,8 @@ flowchart LR
   svc_sessionProjections --> pkg_tool_todo
   svc_sessionQuery --> pkg_session_reference
   svc_sessionQuery --> pkg_tool_session_query
+  svc_sessionSearch --> pkg_api_session_controller
+  svc_sessionSearch --> pkg_tool_session_query
   svc_sessionStatus --> pkg_client_ui_session_status
   svc_sessions --> pkg_agent
   svc_sessions --> pkg_agent_loop
@@ -779,12 +806,12 @@ flowchart LR
 | ctx key | Role | Owner | Implementations | Direct consumers | Companion plugins | Note |
 | --- | --- | --- | --- | --- | --- | --- |
 | `ctx.deviceHub` | `service` | [`device-hub`](../packages/host/device-hub) | - | - | - | Associates authenticated Peers with device identities and counts live browser streams for the owner’s device list. |
-| `ctx.remoteConnection` | `service` | [`client-remote-connection`](../packages/client/remote-connection) | - | - | - | Owns QR invitations, approved pairing requests, Remote browser credentials and the anonymous login document; its Client provides approval controls and an independent Token-link shortcut. |
 | `ctx.actionCards` | `service` | [`action-cards`](../packages/interaction/action-cards) | - | [`creation-recommendations`](../packages/extensions/creation-recommendations), [`client-ui-action-cards`](../packages/client/ui-action-cards) | - | Owns card state, user actions and status notices; card kinds register their actions and handlers. |
 | `ctx.pluginRecommendations` | `service` | [`plugin-recommendations`](../packages/extensions/plugin-recommendations) | - | [`client-ui-plugin-recommendations`](../packages/client/ui-plugin-recommendations) | - | Reads the current catalog text of an official plugin card and enables the plugin through the profile plugin manager after a click. |
 | `ctx.deepseekChatImport` | `service` | [`deepseek-chat-import`](../packages/account/deepseek-chat-import) | - | - | - | Serves the owner-only routes that import each conversation of a DeepSeek chat export as a Session, from an upload or from the signed-in account, and the limits the browser reads first. |
 | `ctx.sessionAutoResume` | `service` | [`session-auto-resume`](../packages/experimental/session-auto-resume) | - | - | - | Resumes the Sessions the previous Host process interrupted and serves the recovery card view and decisions. |
 | `ctx.headlessStartup` | `core` | [`headless`](../packages/bundle/headless) | - | [`headless`](../packages/bundle/headless) | - | Supplies parsed task and run options to the headless runner and its sandbox-policy configuration. |
+| `ctx.acpAppStartup` | `core` | [`acp-app`](../packages/bundle/acp-app) | - | [`acp-app`](../packages/bundle/acp-app) | - | Supplies parsed preset and runtime startup options to the ACP profile composition. |
 | `ctx.im` | `service` | [`im`](../packages/experimental/im) | - | [`im-session-commands`](../packages/experimental/im-session-commands), [`im-connector`](../packages/experimental/im-connector), [`client-ui-im-connector`](../packages/experimental/client-ui-im-connector) | - | Owns durable intake, the hosted sessions of every admitted chat, and explicitly authorized reads and publications. |
 | `ctx.imConnector` | `service` | [`im-connector`](../packages/experimental/im-connector) | - | [`im-connector-lark`](../packages/experimental/im-connector-lark), [`im-connector-qq`](../packages/experimental/im-connector-qq), [`client-ui-im-connector`](../packages/experimental/client-ui-im-connector) | - | Owns bot records and secrets, runs each enabled bot as an adapter under its platform plugin, and provides its admission rule. |
 | `ctx.imConnectorController` | `service` | [`client-ui-im-connector`](../packages/experimental/client-ui-im-connector) | - | - | - | Serves the IM bundle's bot page: bots without their secrets, mutations, readiness checks and QR-code provisioning streams. |
@@ -800,8 +827,14 @@ flowchart LR
 | `ctx.pluginMarket` | `core` | [`plugin-market`](../packages/boot/plugin-market) | - | [`client-ui-plugin-market`](../packages/client/ui-plugin-market), [`plugin-market`](../packages/boot/plugin-market) | - | Fetches and validates the index sources the user configures; installation goes through the plugin manager. |
 | `ctx.profileContext` | `core` | [`app-boot`](../packages/boot/app-boot) | - | [`plugin-manager`](../packages/boot/plugin-manager) | - | The dsh launcher supplies data-only profile locations and composition inputs; reload scheduling belongs to dsh-hmr. |
 | `ctx.connection` | `core` | [`client-connection`](../packages/client/connection) | - | [`api-gateway`](../packages/api/gateway), [`host-frontend-static`](../packages/host/frontend-static) | - | Applies source policy and shared HTTP request dispatch; credential verification belongs to ConnectionAuthentication, and API adapters register endpoints and streams. |
-| `ctx.connection.authentication` | `seam` | [`client-connection`](../packages/client/connection) | [`host-authentication-token`](../packages/host/authentication-token), [`host-authentication-desktop`](../packages/host/authentication-desktop) | [`client-connection`](../packages/client/connection) | - | Tries scope-owned credential verifiers in registration order and returns the first live Peer; transport source policy and business authorization stay with their consumers. |
-| `ctx.forge` | `seam` | [`experimental-forge`](../packages/experimental/forge) | [`experimental-forge-github`](../packages/experimental/forge-github), [`forge-gitlab`](../packages/experimental/forge-gitlab) | [`experimental-forge-session`](../packages/experimental/forge-session), [`experimental-client-ui-forge`](../packages/experimental/client-ui-forge) | - | Providers map remote and change request URLs, look up change requests by head branch, and read status in batches; watchers of one change request share one polling loop. |
+| `ctx.connection.authentication` | `seam` | [`client-connection`](../packages/client/connection) | [`host-authentication-session`](../packages/host/authentication-session), [`host-authentication-desktop`](../packages/host/authentication-desktop) | [`client-connection`](../packages/client/connection) | - | Tries scope-owned credential verifiers in registration order and returns the first live Peer; transport source policy and business authorization stay with their consumers. |
+| `ctx.forge` | `seam` | [`experimental-forge`](../packages/experimental/forge) | [`experimental-forge-github`](../packages/experimental/forge-github), [`forge-gitlab`](../packages/experimental/forge-gitlab) | [`experimental-forge-session`](../packages/experimental/forge-session), [`experimental-client-ui-forge`](../packages/experimental/client-ui-forge) | - | Providers register here; the registry maps remote and change request URLs, looks up change requests by head branch, and probes whether a host is ready. |
+| `ctx.forge.status` | `service` | [`experimental-forge`](../packages/experimental/forge) | - | [`experimental-forge-session`](../packages/experimental/forge-session), [`experimental-client-ui-forge`](../packages/experimental/client-ui-forge) | - | Watches snapshots and briefs through the polling loop the forge registry shares among watchers, and reads complete checks on demand. |
+| `ctx.forge.actions` | `service` | [`experimental-forge`](../packages/experimental/forge) | - | [`experimental-client-ui-forge`](../packages/experimental/client-ui-forge) | - | Delegates changes to a change request itself, such as marking ready, merging, branch updates, check reruns, and review requests, to its provider and polls the change request afterwards. |
+| `ctx.forge.code` | `service` | [`experimental-forge`](../packages/experimental/forge) | - | [`experimental-client-ui-forge`](../packages/experimental/client-ui-forge) | - | Reads diffs, commits, comparisons, merge bases, and file texts of a change request through its provider. |
+| `ctx.forge.review` | `service` | [`experimental-forge`](../packages/experimental/forge) | - | [`experimental-client-ui-forge`](../packages/experimental/client-ui-forge) | - | Reads and writes review threads, submits reviews, and keeps viewed marks through the provider, announcing each accepted change. |
+| `ctx.forge.discussion` | `service` | [`experimental-forge`](../packages/experimental/forge) | - | [`experimental-client-ui-forge`](../packages/experimental/client-ui-forge) | - | Reads the description and activity of a change request and adds conversation comments through its provider. |
+| `ctx.forge.viewer` | `service` | [`experimental-forge`](../packages/experimental/forge) | - | [`experimental-client-ui-forge`](../packages/experimental/client-ui-forge) | - | Names the providers that list the signed-in user’s change requests and reads and counts those lists. |
 | `ctx.forgeSession` | `service` | [`experimental-forge-session`](../packages/experimental/forge-session) | - | [`experimental-client-ui-forge`](../packages/experimental/client-ui-forge) | - | A Session projection derives bindings from shell results and binding records and publishes their URLs without status to clients; push results trigger head-branch discovery, and Session watchers poll bound change requests through the forge registry. |
 | `ctx.forgePanel` | `service` | [`experimental-client-ui-forge`](../packages/experimental/client-ui-forge) | - | - | - | Streams one panel state per followed Session: Git inspection using Session permissions, the recognized code host and its sign-in, and the bound change requests with polled status. |
 | `ctx.worktrees` | `seam` | [`experimental-worktree`](../packages/experimental/worktree) | [`experimental-worktree`](../packages/experimental/worktree) | [`experimental-tool-worktree`](../packages/experimental/tool-worktree), [`client-ui-worktree`](../packages/experimental/client-ui-worktree), [`experimental-client-ui-forge`](../packages/experimental/client-ui-forge) | - | Explicit experimental creation from a pinned local commit, and the request, creation, and restoration of the worktree a new Session starts in. Existing write permissions govern checkout and shared Git metadata; the working-directory service owns the resulting Session directory. |
@@ -856,7 +889,8 @@ flowchart LR
 | `ctx.storage` | `seam` | [`storage`](../packages/storage/storage) | [`storage-json`](../packages/storage/storage-json), [`storage-sqlite`](../packages/storage/storage-sqlite) | [`storage-domain`](../packages/storage/storage-domain) | - | Backends register side by side under names; data forms (domain first) mount on the hub and translate typed operations into opaque KV-unit primitives. |
 | `ctx.storageDomain` | `core` | [`storage-domain`](../packages/storage/storage-domain) | - | [`workspace`](../packages/workspace/workspace) | - | Waits for every configured backend, then publishes the domain form as one lifecycle-bound service for typed durable state. |
 | `ctx.workspaceRegistry` | `core` | [`workspace`](../packages/workspace/workspace) | - | [`api-workspace-controller`](../packages/api/workspace-controller), [`api-session-controller`](../packages/api/session-controller) | - | Owns WorkspaceId-branded records over the domain facility; stable sessionIds accounts drive Host RPC and GUI projections. |
-| `ctx.sessionQuery` | `seam` | [`session-query`](../packages/session-query/session-query) | [`session-query-sqlite`](../packages/session-query/session-query-sqlite) | [`session-reference`](../packages/context/session-reference), [`tool-session-query`](../packages/experimental/tool-session-query) | - | The interface supplies exact reads, filters, and traces; its concrete backend adds full-text reconciliation, ranking, snippets, and cursor generations, while the model consumer owns workspace authority and cursor-free rendering. |
+| `ctx.sessionQuery` | `seam` | [`session-query`](../packages/session-query/session-query) | [`session-query-sqlite`](../packages/session-query/session-query-sqlite) | [`session-reference`](../packages/context/session-reference), [`tool-session-query`](../packages/experimental/tool-session-query) | - | The interface supplies exact reads, filters, and traces; its concrete backend adds full-text reconciliation, ranking, snippets, and cursor generations. The model consumer reads traces and events here and searches through ctx.sessionSearch. |
+| `ctx.sessionSearch` | `seam` | [`session-search`](../packages/session-search/session-search) | [`session-search-sqlite`](../packages/session-search/session-search-sqlite) | [`api-session-controller`](../packages/api/session-controller), [`tool-session-query`](../packages/experimental/tool-session-query) | - | Declares streamed cross-session, workspace, and single-session full-text search with UTF-16 highlight spans, decoupled from persistence and observation APIs. |
 | `ctx.fileReferences` | `seam` | [`file-reference`](../packages/context/file-reference) | [`file-reference-local`](../packages/context/file-reference-local) | - | - | The interface returns path-only completion candidates within an Agent cwd and owns the `fileReferences` Remote namespace, so providers own namespace access and ranking without reading file contents or adding a transport adapter. |
 | `ctx.sessionReferenceResolver` | `core` | [`session-reference`](../packages/context/session-reference) | - | - | - | Projects bounded current-surface conversation snapshots into durable untrusted message context; host adapters own mention syntax. |
 | `ctx.sessionTitle` | `seam` | [`session-title`](../packages/session/session-title) | [`session-title-first-prompt-llm`](../packages/session/session-title-first-prompt-llm), [`session-title-all-prompts-llm`](../packages/experimental/session-title-all-prompts-llm) | - | - | Owns the deterministic fallback, latest-title fold, and sole optional asynchronous provider registration. |

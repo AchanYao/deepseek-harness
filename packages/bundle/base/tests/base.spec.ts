@@ -33,6 +33,7 @@ describe('dsh-base bundle', () => {
       ['tool-registry-native', '@deepseek-ai/dsh-tool-registry-native', false],
       ['tool-registry-ptc', '@deepseek-ai/dsh-tool-registry-ptc', true],
     ])
+    expect(rows.find(row => row.id === 'session-search-sqlite')?.config).toEqual({ warmup: false })
     expect(rows.find(row => row.id === 'session-telemetry-otel')).toBeUndefined()
     expect(rows.find(row => row.id === 'session-log-deepseek')).toBeUndefined()
     expect(rows.find(row => row.id === 'hmr')).toMatchObject({

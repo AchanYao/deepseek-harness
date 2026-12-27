@@ -165,6 +165,7 @@ export function SidebarRoot({
   )
   // The Windows titlebar hosts the New Session controls while the sidebar is collapsed.
   const openNewSession = (): void => {
+    if (drawer && !collapsed) toggleSidebar()
     startSession()
   }
   // The Windows caption menus occupy the strip to the right of these controls
@@ -216,8 +217,9 @@ export function SidebarRoot({
   )
   const workspacesRegion = useMemo(() => renderSlot('sidebar.workspaces', {
     wide,
+    collapsed,
     expandSidebar,
-  }, { hookContext: sectionHookContext }), [renderSlot, wide, expandSidebar, sectionHookContext])
+  }, { hookContext: sectionHookContext }), [renderSlot, wide, collapsed, expandSidebar, sectionHookContext])
   const footerActions = useMemo(() => renderSlot('sidebar.footer.action', { wide }), [renderSlot, wide])
   const settingsRegion = useMemo(() => renderSlot('sidebar.settings', { wide }), [renderSlot, wide])
 

@@ -62,8 +62,8 @@ description: "面向 DSH Web 的服务端权威登录、可选 TOTP 二步验证
 <a id="further-exploration"></a>
 ## 深入探索
 
-- [Connection](../../client/connection/README.md) — `ConnectionAuthentication` 注册与 Peer 生命周期。
-- [Desktop 鉴权](../authentication-desktop/README.md) — 仅限 Electron Desktop 使用的私有 IPC 鉴权。
+- [Connection](../../client/connection/README.zh.md) — `ConnectionAuthentication` 注册与 Peer 生命周期。
+- [Desktop 鉴权](../authentication-desktop/README.zh.md) — 仅限 Electron Desktop 使用的私有 IPC 鉴权。
 
 <a id="model-experience"></a>
 ## 模型体验

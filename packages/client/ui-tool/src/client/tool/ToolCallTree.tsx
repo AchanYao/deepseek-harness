@@ -5,6 +5,7 @@ import type { ChatToolHighlights, ProcessHighlight, ToolCallBlock } from '@deeps
 import { DisclosureRow, IconEllipsisOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ToolCallOwnerProps, ToolCallPhaseProps, ToolTreeProps } from '../contract/slots.ts'
 import { ProgramCallRow } from './components/ProgramCallRow.tsx'
+import { toolFileTarget } from './file-menu.ts'
 import { classifyTool, toolRowModel } from './models/tool-call-model.ts'
 import { GenericToolCard } from './toolviews/GenericToolCard.tsx'
 import css from './ToolCallTree.module.css'
@@ -276,12 +277,12 @@ const ToolCallBranch = memo(function ToolCallBranch({
  */
 export function ToolCallTree({
   renderSlot, node, cwd, openFile, inspectCall, loadImage, useDisclosure, usePresentation, useHostInfo, t, useContextMenu,
-  sessionId, resolveFilePath, getToolHighlights,
+  sessionId, resolveFilePath, resolveFileHost, getToolHighlights,
 }: ToolTreeProps) {
   const { getTriggerProps } = useContextMenu()
-  const getFileTriggerProps = useCallback((path: string) => getTriggerProps(() => ({
-    kind: 'file', value: { sessionId, path: resolveFilePath(path) },
-  })), [getTriggerProps, sessionId, resolveFilePath])
+  const getFileTriggerProps = useCallback((path: string) =>
+    getTriggerProps(() => toolFileTarget(sessionId, path, resolveFilePath, resolveFileHost)),
+  [getTriggerProps, sessionId, resolveFilePath, resolveFileHost])
   const renderFallback = useCallback((owner: ToolCallOwnerProps) =>
     <GenericToolCard {...owner} t={t} getFileTriggerProps={getFileTriggerProps} />, [t, getFileTriggerProps])
   const home = useHostInfo(info => info.home)
