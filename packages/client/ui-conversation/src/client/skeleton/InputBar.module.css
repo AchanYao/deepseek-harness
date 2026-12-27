@@ -16,12 +16,13 @@
 }
 
 .dock {
+  box-sizing: border-box;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 4px 8px;
-  max-width: min(100%, max(var(--dsh-composer-card-max-width), 960px));
+  max-width: min(100%, max(var(--dsh-composer-card-max-width, 960px), 960px));
   padding-top: 4px;
 }
 
@@ -127,14 +128,14 @@
   display: contents;
 }
 
-/* The card and notice consume the width caps. The controls below them and
-   the statistics dock size themselves against their own containers. */
+/* The card, notice, and dock consume the width caps. The controls inside them
+   size themselves against their own containers. */
 .card > .scroll,
 .card > .row,
 .card > .accessory,
 .card > .overlayAnchor,
 .card > .attachments,
-.dock {
+.dock > * {
   --dsh-chat-content-width: initial;
   --dsh-composer-card-max-width: initial;
 }
