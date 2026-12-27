@@ -48,13 +48,22 @@ declare module '@deepseek-ai/dsh-session/types' {
 
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ApprovalRequestId } from './types.ts'
-import type { ApprovalOutcome, ApprovalRequestEvent } from './types.ts'
+import type { ApprovalDecisionOutcome, ApprovalOutcome, ApprovalRequestEvent } from './types.ts'
 
 export { ApprovalRequestId } from './types.ts'
-export type { ApprovalOutcome } from './types.ts'
+export type { ApprovalDecisionOutcome, ApprovalOutcome } from './types.ts'
 
-/** Every {@link ApprovalOutcome}, for runtime normalization of answerer returns. */
+/** Every {@link ApprovalOutcome}, for runtime normalization of one-shot answerer returns. */
 const OUTCOMES: readonly ApprovalOutcome[] = ['allowed-once', 'rejected', 'cancelled', 'unavailable']
+
+/** Every {@link ApprovalDecisionOutcome}, when a request explicitly enables session-scoped allowance. */
+const DECISION_OUTCOMES: readonly ApprovalDecisionOutcome[] = [
+  'allowed-once',
+  'allowed-session',
+  'rejected',
+  'cancelled',
+  'unavailable',
+]
 
 /**
  * A session's approval policy — what happens to an {@link ApprovalService}
@@ -241,6 +250,29 @@ export class ApprovalService extends Service {
    *   append commit point.
    */
   async request(req: ApprovalRequest): Promise<ApprovalOutcome> {
+    const decision = await this.executeRequest(req, false)
+    return decision === 'allowed-session' ? 'unavailable' : decision
+  }
+
+  /**
+   * Ask the composed answerers for one decision that may return `'allowed-session'`
+   * when `req.allowSession` is `true`. Persists the same `approval/asked` and
+   * `approval/decided` audit pair (recording `'allowed-once'` in the audit event
+   * for compatibility with the closed persisted outcome vocabulary), enforces the
+   * session `'never'` policy deterministically before prompting, and fails closed
+   * on missing, throwing, or non-conforming answerers.
+   * @param req - the pending decision (agent, tool identity, reason, optional presentation and session allowance).
+   * @returns the closed decision outcome; `'allowed-once'` and (when requested) `'allowed-session'` are the only grants.
+   * @throws when no turn is open or either audit event fails before the session append commit point.
+   */
+  async requestDecision(req: ApprovalRequest): Promise<ApprovalDecisionOutcome> {
+    return this.executeRequest(req, req.allowSession === true)
+  }
+
+  private async executeRequest(
+    req: ApprovalRequest,
+    allowSession: boolean,
+  ): Promise<ApprovalDecisionOutcome> {
     const session = req.agent.session
     if (!this.approvalStateOf(session).turnOpen) {
       throw new Error(
@@ -256,8 +288,9 @@ export class ApprovalService extends Service {
       ...req.callId !== undefined ? { callId: req.callId } : {},
       ...req.reason !== undefined ? { reason: req.reason } : {},
     })
-    const outcome = await this.decide(req, session)
-    session.append('approval/decided', { id, outcome })
+    const outcome = await this.decide(req, session, allowSession)
+    const auditOutcome: ApprovalOutcome = outcome === 'allowed-session' ? 'allowed-once' : outcome
+    session.append('approval/decided', { id, outcome: auditOutcome })
     return outcome
   }
 
@@ -270,6 +303,16 @@ export class ApprovalService extends Service {
    */
   private effectivePolicy(session: Session): ApprovalPolicy {
     return this.overrideOf(session) ?? this.config.policy ?? 'ask'
+  }
+
+  /**
+   * Read the session's effective policy, applying the configured default when
+   * no per-session override is logged.
+   * @param session - session whose effective policy is requested.
+   * @returns the active `'ask'` or `'never'` policy.
+   */
+  policyOf(session: Session): ApprovalPolicy {
+    return this.effectivePolicy(session)
   }
 
   /**
@@ -289,9 +332,14 @@ export class ApprovalService extends Service {
    * Dispatch the waterfall, contained and raced against the request signal.
    * @param req - the borrowed public request.
    * @param session - the request agent's session used for policy lookup.
+   * @param allowSession - whether `'allowed-session'` is an accepted return value.
    * @returns the normalized closed outcome.
    */
-  private async decide(req: ApprovalRequest, session: Session): Promise<ApprovalOutcome> {
+  private async decide(
+    req: ApprovalRequest,
+    session: Session,
+    allowSession: boolean,
+  ): Promise<ApprovalDecisionOutcome> {
     const signal = req.signal
     if (signal?.aborted) return 'cancelled'
     // The 'never' policy is decided HERE, before any dispatch: a listener
@@ -302,6 +350,7 @@ export class ApprovalService extends Service {
     if (this.effectivePolicy(session) === 'never') return 'rejected'
     const pauseId = brandString<AgentPauseId>(randomUUID())
     emitAgentEvent(this.ctx, req.agent, 'agent/paused', { id: pauseId })
+    const allowedOutcomes: readonly ApprovalDecisionOutcome[] = allowSession ? DECISION_OUTCOMES : OUTCOMES
     try {
       // A listener of `agent/paused` may abort the signal before the waterfall starts.
       if (signal?.aborted) return 'cancelled'
@@ -309,21 +358,21 @@ export class ApprovalService extends Service {
       // SYNCHRONOUSLY (before its first await) must land in the same rejection
       // path as an async one — `Promise.resolve(call())` would let it escape
       // the containment into the caller.
-      const answer: Promise<ApprovalOutcome> = Promise.resolve().then(
+      const answer: Promise<ApprovalDecisionOutcome> = Promise.resolve().then(
         () => this.ctx.waterfall(
           scopeTarget(req.agent, req.agent), 'approval/request', req,
-          () => Promise.resolve<ApprovalOutcome>('unavailable'),
+          () => Promise.resolve<ApprovalDecisionOutcome>('unavailable'),
         ),
       ).then(
         // Normalize a rogue (non-vocabulary) answerer return to the fail-closed
         // outcome instead of leaking it into callers' closed-union switches.
-        outcome => OUTCOMES.includes(outcome) ? outcome : 'unavailable',
+        outcome => allowedOutcomes.includes(outcome) ? outcome : 'unavailable',
         // A throwing answerer must fail the QUESTION closed, not the caller's
         // tool call open — the seam contains its callbacks.
         () => 'unavailable',
       )
       if (signal === undefined) return await answer
-      return await new Promise<ApprovalOutcome>((resolve) => {
+      return await new Promise<ApprovalDecisionOutcome>((resolve) => {
         const onAbort = () => {
           signal.removeEventListener('abort', onAbort)
           resolve('cancelled')

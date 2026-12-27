@@ -447,6 +447,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['when no turn is open or either audit event fails before the session append commit point.'],
       },
       {
+        signature: 'async requestDecision(req: ApprovalRequest): Promise<ApprovalDecisionOutcome>',
+        description: 'Ask the composed answerers for one decision that may return `\'allowed-session\'` when `req.allowSession` is `true`. Persists the same `approval/asked` and `approval/decided` audit pair (recording `\'allowed-once\'` in the audit event for compatibility with the closed persisted outcome vocabulary), enforces the session `\'never\'` policy deterministically before prompting, and fails closed on missing, throwing, or non-conforming answerers.',
+        parameters: [{ name: 'req', description: 'the pending decision (agent, tool identity, reason, optional presentation and session allowance).' }],
+        returns: 'the closed decision outcome; `\'allowed-once\'` and (when requested) `\'allowed-session\'` are the only grants.',
+        throws: ['when no turn is open or either audit event fails before the session append commit point.'],
+      },
+      {
+        signature: 'policyOf(session: Session): ApprovalPolicy',
+        description: 'Read the session\'s effective policy, applying the configured default when no per-session override is logged.',
+        parameters: [{ name: 'session', description: 'session whose effective policy is requested.' }],
+        returns: 'the active `\'ask\'` or `\'never\'` policy.',
+      },
+      {
         signature: 'overrideOf(session: Session): ApprovalPolicy | undefined',
         description: 'Read the session override without applying the configured default.',
         parameters: [{ name: 'session', description: 'session whose log supplies the override.' }],
@@ -6857,7 +6870,7 @@ export const EVENT_API: readonly EventApiEntry[] = [
   {
     name: 'approval/request',
     mode: 'waterfall',
-    signature: '\'approval/request\'( this: Scoped<Agent>, req: ApprovalRequestEvent, next: () => Promise<ApprovalOutcome>, ): Promise<ApprovalOutcome>',
+    signature: '\'approval/request\'( this: Scoped<Agent>, req: ApprovalRequestEvent, next: () => Promise<ApprovalDecisionOutcome>, ): Promise<ApprovalDecisionOutcome>',
     summary: 'Ask composed answerers for one decision.',
     description: 'Ask composed answerers for one decision. Return an outcome to claim the request or call `next()` to delegate. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.',
     parameters: [{ name: 'req', description: 'pending approval request.' }],
@@ -7835,6 +7848,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface AppCastTarget {\n    readonly sessionId: SessionId;\n    readonly windowId: string;\n    readonly documentId: string;\n}',
   },
   {
+    name: 'ApprovalDecisionOutcome',
+    declaration: 'export type ApprovalDecisionOutcome = ApprovalOutcome | \'allowed-session\';',
+  },
+  {
     name: 'ApprovalOutcome',
     declaration: 'export type ApprovalOutcome = \'allowed-once\' | \'rejected\' | \'cancelled\' | \'unavailable\';',
   },
@@ -7848,7 +7865,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ApprovalRequestEvent',
-    declaration: 'export interface ApprovalRequestEvent {\n    readonly agent: Agent;\n    readonly toolName: string;\n    readonly callId?: ToolCallId;\n    readonly reason?: string;\n    readonly displayReason?: {\n        readonly en: string;\n        readonly [locale: string]: string;\n    };\n    readonly signal?: AbortSignal;\n}',
+    declaration: 'export interface ApprovalRequestEvent {\n    readonly agent: Agent;\n    readonly toolName: string;\n    readonly callId?: ToolCallId;\n    readonly reason?: string;\n    readonly displayReason?: {\n        readonly en: string;\n        readonly [locale: string]: string;\n    };\n    readonly displayDetail?: {\n        readonly en: string;\n        readonly [locale: string]: string;\n    };\n    readonly allowSession?: boolean;\n    readonly allowSessionLabel?: {\n        readonly en: string;\n        readonly [locale: string]: string;\n    };\n    readonly signal?: AbortSignal;\n}',
   },
   {
     name: 'ArchiveSessionOptions',

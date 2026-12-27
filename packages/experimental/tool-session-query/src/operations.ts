@@ -19,7 +19,7 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { toolInput } from './input.ts'
 import { presentation } from './presentation.ts'
 import { serviceBoundary } from './service-boundary.ts'
-import { workspaceAccess } from './workspace-access.ts'
+import { type ExternalSessionGrants, workspaceAccess } from './workspace-access.ts'
 
 type SessionSearchArgs = Parameters<typeof toolInput.buildSessionFilters>[0]
 
@@ -151,6 +151,7 @@ async function executeSessionSearch(
 
 async function executeEventSearch(
   ctx: Context,
+  grants: ExternalSessionGrants,
   args: EventSearchArgs,
   exec: ToolRunContext,
   maxResults: number,
@@ -158,7 +159,15 @@ async function executeEventSearch(
   toolInput.assertNoUnknownParameters(args, toolInput.eventSearchAllowedKeys)
   const caller = workspaceAccess.callerOf(exec, ctx)
   const sessionId = workspaceAccess.targetId(args, caller)
-  await workspaceAccess.authorizeTarget(ctx, caller, sessionId, exec.signal)
+  const targetAuth = await workspaceAccess.authorizeTarget(
+    ctx,
+    grants,
+    caller,
+    sessionId,
+    'session_event_search',
+    exec.callId,
+    exec.signal,
+  )
   const query = toolInput.normalizeQuery(args.query)
   const fields = indexedFields(ctx, toolInput.searchFields(args.fields))
   const range = toolInput.sequenceRange(args.seq_from, args.seq_to)
@@ -168,7 +177,7 @@ async function executeEventSearch(
     // filter validation rejects — the loop never runs tools outside a step.
     range.to = Math.min(range.to ?? Number.MAX_SAFE_INTEGER, (stepStartSeq ?? 0) - 1)
   }
-  const title = await workspaceAccess.readTitle(ctx, caller, sessionId, exec.signal)
+  const title = await workspaceAccess.readTitle(ctx, caller, targetAuth, sessionId, exec.signal)
   if (range.from !== undefined && range.to !== undefined && range.from > range.to) {
     return presentation.formatEventSearch(sessionId, title, { items: [], capped: false, complete: true })
   }
@@ -191,46 +200,57 @@ async function executeEventSearch(
       ...time === undefined ? {} : { time },
     }, { signal: exec.signal })
   })
-  if (result.sessionId !== sessionId || (sessionId !== caller.id && result.cwd !== caller.header.cwd)) {
+  if (!workspaceAccess.observedEventSearchAuthorized(caller, targetAuth, result.sessionId, result.cwd)) {
     throw serviceBoundary.unauthorizedTarget()
   }
   return presentation.formatEventSearch(sessionId, title, { items: [...result.items], capped: result.hasMore, complete: result.complete })
 }
+
 async function executeSessionTrace(
   ctx: Context,
+  grants: ExternalSessionGrants,
   args: SessionTargetArgs,
   exec: ToolRunContext,
 ): Promise<string> {
   toolInput.assertNoUnknownParameters(args, toolInput.sessionTraceAllowedKeys)
   const caller = workspaceAccess.callerOf(exec, ctx)
   const sessionId = workspaceAccess.targetId(args, caller)
-  await workspaceAccess.authorizeTarget(ctx, caller, sessionId, exec.signal)
+  const targetAuth = await workspaceAccess.authorizeTarget(
+    ctx,
+    grants,
+    caller,
+    sessionId,
+    'session_trace',
+    exec.callId,
+    exec.signal,
+  )
   const trace = await serviceBoundary.call(ctx, exec.signal, 'session lineage trace', () =>
     ctx.sessionQuery.traceSession(sessionId, exec.signal))
-  workspaceAccess.assertObservedTargetAuthorized(caller, sessionId, trace.target.header)
+  workspaceAccess.assertObservedTargetAuthorized(caller, targetAuth, trace.target.header)
 
   const ancestors: SessionRecord[] = []
   let ancestorBoundary = false
   for (const ancestor of trace.ancestors) {
-    if (!workspaceAccess.recordAuthorized(ancestor, caller)) {
+    if (!workspaceAccess.recordAuthorizedForTrace(ancestor, caller, targetAuth)) {
       ancestorBoundary = true
       break
     }
     ancestors.push(ancestor)
   }
   if (ancestors.length === trace.ancestors.length && !trace.complete) ancestorBoundary = true
-  const descendants = workspaceAccess.authorizeDescendants(trace.descendants, caller)
+  const descendants = workspaceAccess.authorizeDescendants(trace.descendants, caller, targetAuth)
   const visibleIds = [
     trace.target.header.id,
     ...ancestors.map(record => record.header.id),
     ...workspaceAccess.descendantIds(descendants),
   ]
-  const titles = await workspaceAccess.readTitles(ctx, caller, visibleIds, exec.signal)
+  const titles = await workspaceAccess.readTitles(ctx, caller, targetAuth, visibleIds, exec.signal)
   return presentation.formatSessionTrace(trace, ancestors, ancestorBoundary, descendants, titles)
 }
 
 async function executeEventTrace(
   ctx: Context,
+  grants: ExternalSessionGrants,
   args: EventTargetArgs,
   exec: ToolRunContext,
 ): Promise<string> {
@@ -239,16 +259,25 @@ async function executeEventTrace(
   const seq = SessionSeq(args.seq)
   const caller = workspaceAccess.callerOf(exec, ctx)
   const sessionId = workspaceAccess.targetId(args, caller)
-  await workspaceAccess.authorizeTarget(ctx, caller, sessionId, exec.signal)
+  const targetAuth = await workspaceAccess.authorizeTarget(
+    ctx,
+    grants,
+    caller,
+    sessionId,
+    'session_event_trace',
+    exec.callId,
+    exec.signal,
+  )
   const trace = await serviceBoundary.call(ctx, exec.signal, 'event trace', () =>
     ctx.sessionQuery.traceEvent({ sessionId, seq }, exec.signal))
-  workspaceAccess.assertObservedTargetAuthorized(caller, sessionId, trace.session)
-  const title = await workspaceAccess.readTitle(ctx, caller, sessionId, exec.signal)
+  workspaceAccess.assertObservedTargetAuthorized(caller, targetAuth, trace.session)
+  const title = await workspaceAccess.readTitle(ctx, caller, targetAuth, sessionId, exec.signal)
   return presentation.formatEventTrace(sessionId, title, trace)
 }
 
 async function executeEventRead(
   ctx: Context,
+  grants: ExternalSessionGrants,
   args: EventReadArgs,
   exec: ToolRunContext,
 ): Promise<string> {
@@ -259,7 +288,15 @@ async function executeEventRead(
   if (args.after !== undefined) toolInput.assertNonNegativeSafeInteger('after', args.after)
   const caller = workspaceAccess.callerOf(exec, ctx)
   const sessionId = workspaceAccess.targetId(args, caller)
-  await workspaceAccess.authorizeTarget(ctx, caller, sessionId, exec.signal)
+  const targetAuth = await workspaceAccess.authorizeTarget(
+    ctx,
+    grants,
+    caller,
+    sessionId,
+    'session_event_read',
+    exec.callId,
+    exec.signal,
+  )
   const window = await serviceBoundary.call(ctx, exec.signal, 'event read', () =>
     ctx.sessionQuery.readEvent({
       sessionId,
@@ -267,8 +304,8 @@ async function executeEventRead(
       ...args.before === undefined ? {} : { before: args.before },
       ...args.after === undefined ? {} : { after: args.after },
     }, exec.signal))
-  workspaceAccess.assertObservedTargetAuthorized(caller, sessionId, window.session)
-  const title = await workspaceAccess.readTitle(ctx, caller, sessionId, exec.signal)
+  workspaceAccess.assertObservedTargetAuthorized(caller, targetAuth, window.session)
+  const title = await workspaceAccess.readTitle(ctx, caller, targetAuth, sessionId, exec.signal)
   return presentation.formatEventRead(sessionId, title, window)
 }
 

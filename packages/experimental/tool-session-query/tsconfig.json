@@ -43,6 +43,15 @@
     },
     {
       "path": "../../core/agent"
+    },
+    {
+      "path": "../../interaction/user-approval"
+    },
+    {
+      "path": "../../sandbox/sandbox-policy"
+    },
+    {
+      "path": "../../workspace/workspace"
     }
   ]
 }

@@ -31,6 +31,13 @@ export function ApprovalRequestId(id: string): ApprovalRequestId {
  */
 export type ApprovalOutcome = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
 
+/**
+ * Answerer decision vocabulary over the `approval/request` waterfall.
+ * `'allowed-session'` is accepted only when the request sets `allowSession: true`
+ * through {@link ApprovalService.requestDecision}; one-shot callers fail closed on it.
+ */
+export type ApprovalDecisionOutcome = ApprovalOutcome | 'allowed-session'
+
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
     /**
@@ -71,6 +78,12 @@ export interface ApprovalRequestEvent {
   readonly reason?: string
   /** Localized presentation only; never persisted in approval audit events. */
   readonly displayReason?: { readonly en: string; readonly [locale: string]: string }
+  /** Optional localized supporting detail (e.g. target session and workspace); never persisted in approval audit events. */
+  readonly displayDetail?: { readonly en: string; readonly [locale: string]: string }
+  /** When true, answerers may return `'allowed-session'` in addition to `'allowed-once'`. Never persisted in audit events. */
+  readonly allowSession?: boolean
+  /** Optional localized label for the session-scoped allow action; never persisted in approval audit events. */
+  readonly allowSessionLabel?: { readonly en: string; readonly [locale: string]: string }
   /** Cancellation lifetime of the pending request. */
   readonly signal?: AbortSignal
 }
@@ -87,7 +100,7 @@ declare module '@deepseek-ai/cordis' {
     'approval/request'(
       this: Scoped<Agent>,
       req: ApprovalRequestEvent,
-      next: () => Promise<ApprovalOutcome>,
-    ): Promise<ApprovalOutcome>
+      next: () => Promise<ApprovalDecisionOutcome>,
+    ): Promise<ApprovalDecisionOutcome>
   }
 }

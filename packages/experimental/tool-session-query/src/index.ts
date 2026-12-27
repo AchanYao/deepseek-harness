@@ -11,6 +11,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { toolInput } from './input.ts'
 import { operations } from './operations.ts'
 import { presentation } from './presentation.ts'
+import { workspaceAccess } from './workspace-access.ts'
 
 /** Cordis plugin name used by Loader diagnostics. */
 export const name = 'tool-session-query'
@@ -57,6 +58,7 @@ const PROMPT_TEXT =
 /** Register all five tools and their shared model guidance. */
 export function apply(ctx: Context, config: Config): void {
   const resolved = resolveConfig(config)
+  const externalGrants = workspaceAccess.createExternalSessionGrants()
   ctx.systemPrompt.section({
     name: 'tool:session-query',
     order: ctx.systemPrompt.getSectionOrder('TOOL_SESSION_QUERY'),
@@ -84,7 +86,7 @@ export function apply(ctx: Context, config: Config): void {
     output: TEXT_OUTPUT,
     timeoutMs: resolved.searchTimeoutMs,
     isConcurrencySafe: () => true,
-    execute: (args, exec) => operations.executeEventSearch(ctx, args, exec, resolved.maxSearchResults),
+    execute: (args, exec) => operations.executeEventSearch(ctx, externalGrants, args, exec, resolved.maxSearchResults),
     presentCall: presentation.presentEventSearchCall,
   }))
 
@@ -95,7 +97,7 @@ export function apply(ctx: Context, config: Config): void {
     parameters: toolInput.targetSessionParameter,
     output: TEXT_OUTPUT,
     isConcurrencySafe: () => true,
-    execute: (args, exec) => operations.executeSessionTrace(ctx, args, exec),
+    execute: (args, exec) => operations.executeSessionTrace(ctx, externalGrants, args, exec),
     presentCall: presentation.presentSessionTraceCall,
   }))
 
@@ -109,7 +111,7 @@ export function apply(ctx: Context, config: Config): void {
     },
     output: TEXT_OUTPUT,
     isConcurrencySafe: () => true,
-    execute: (args, exec) => operations.executeEventTrace(ctx, args, exec),
+    execute: (args, exec) => operations.executeEventTrace(ctx, externalGrants, args, exec),
     presentCall: args => presentation.presentEventTargetCall('Trace event', args),
   }))
 
@@ -125,7 +127,7 @@ export function apply(ctx: Context, config: Config): void {
     },
     output: TEXT_OUTPUT,
     isConcurrencySafe: () => true,
-    execute: (args, exec) => operations.executeEventRead(ctx, args, exec),
+    execute: (args, exec) => operations.executeEventRead(ctx, externalGrants, args, exec),
     presentCall: args => presentation.presentEventTargetCall('Read event', args),
   }))
 }

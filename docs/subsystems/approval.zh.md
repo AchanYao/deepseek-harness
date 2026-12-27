@@ -132,6 +132,27 @@ setPolicy(agent: Agent, policy: ApprovalPolicy): void
 async request(req: ApprovalRequest): Promise<ApprovalOutcome>
 
 /**
+ * Ask the composed answerers for one decision that may return `'allowed-session'`
+ * when `req.allowSession` is `true`. Persists the same `approval/asked` and
+ * `approval/decided` audit pair (recording `'allowed-once'` in the audit event
+ * for compatibility with the closed persisted outcome vocabulary), enforces the
+ * session `'never'` policy deterministically before prompting, and fails closed
+ * on missing, throwing, or non-conforming answerers.
+ * @param req - the pending decision (agent, tool identity, reason, optional presentation and session allowance).
+ * @returns the closed decision outcome; `'allowed-once'` and (when requested) `'allowed-session'` are the only grants.
+ * @throws when no turn is open or either audit event fails before the session append commit point.
+ */
+async requestDecision(req: ApprovalRequest): Promise<ApprovalDecisionOutcome>
+
+/**
+ * Read the session's effective policy, applying the configured default when
+ * no per-session override is logged.
+ * @param session - session whose effective policy is requested.
+ * @returns the active `'ask'` or `'never'` policy.
+ */
+policyOf(session: Session): ApprovalPolicy
+
+/**
  * Read the session override without applying the configured default.
  * @param session - session whose log supplies the override.
  * @returns the last logged policy, or `undefined` without one.
@@ -161,7 +182,7 @@ Ask composed answerers for one decision. Return an outcome to claim the request 
  * @param req - pending approval request.
  * @mode waterfall
  */
-'approval/request'( this: Scoped<Agent>, req: ApprovalRequestEvent, next: () => Promise<ApprovalOutcome>, ): Promise<ApprovalOutcome>
+'approval/request'( this: Scoped<Agent>, req: ApprovalRequestEvent, next: () => Promise<ApprovalDecisionOutcome>, ): Promise<ApprovalDecisionOutcome>
 ```
 
 Types: [Agent](core.zh.md) · [Scoped](scope.zh.md)

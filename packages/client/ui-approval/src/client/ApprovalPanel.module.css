@@ -234,6 +234,7 @@
 .description {
   min-width: 0;
   margin: 0;
+  white-space: pre-line;
   overflow-wrap: anywhere;
   color: var(--dsw-alias-label-secondary);
   font-size: 13px;

@@ -17,11 +17,15 @@ import type {
   SessionId,
 } from '@deepseek-ai/dsh-session'
 import type { GenericCallView } from '@deepseek-ai/dsh-tools'
-import { workspaceAccess } from './workspace-access.ts'
+import {
+  type AuthorizedDescendant,
+  type CompleteTitleMap,
+  type TitleView,
+  titleText,
+  visitDescendants,
+} from './lineage-view.ts'
 
-type TitleView = Awaited<ReturnType<typeof workspaceAccess.readTitle>>
-type CompleteTitleMap = Awaited<ReturnType<typeof workspaceAccess.readTitles>>
-type AuthorizedDescendants = ReturnType<typeof workspaceAccess.authorizeDescendants>
+type AuthorizedDescendants = Array<AuthorizedDescendant | null>
 
 interface SearchCollection<T> {
   readonly items: T[]
@@ -93,7 +97,7 @@ function formatEventSearch(
   title: TitleView,
   collected: SearchCollection<SessionSearchMatch>,
 ): string {
-  const lines = [`Session ${sessionId} — ${workspaceAccess.titleText(title)}`]
+  const lines = [`Session ${sessionId} — ${titleText(title)}`]
   if (collected.items.length === 0) {
     lines.push('', 'No prior event matches found.')
     if (!collected.complete) lines.push('', INCOMPLETE_NOTE)
@@ -121,7 +125,7 @@ function formatSessionTrace(
   titles: CompleteTitleMap,
 ): string {
   const lines = [
-    `Session ${trace.target.header.id} — ${workspaceAccess.titleText(titles.get(trace.target.header.id))}`,
+    `Session ${trace.target.header.id} — ${titleText(titles.get(trace.target.header.id))}`,
     `Created: ${formatTime(trace.target.header.createdAt)}`,
     `Availability: ${availabilityText(trace.target)}`,
     '',
@@ -129,7 +133,7 @@ function formatSessionTrace(
   ]
   if (ancestors.length === 0 && !ancestorBoundary) lines.push('- none (target is a root session)')
   for (const record of ancestors) {
-    lines.push(`- ${record.header.id} — ${workspaceAccess.titleText(titles.get(record.header.id))} | ${formatTime(record.header.createdAt)} | ${availabilityText(record)}`)
+    lines.push(`- ${record.header.id} — ${titleText(titles.get(record.header.id))} | ${formatTime(record.header.createdAt)} | ${availabilityText(record)}`)
   }
   if (ancestorBoundary) lines.push('- [outside workspace boundary]')
   lines.push('', 'Descendants:')
@@ -143,14 +147,14 @@ function renderDescendants(
   nodes: AuthorizedDescendants,
   titles: CompleteTitleMap,
 ): void {
-  for (const { node, depth } of workspaceAccess.visitDescendants(nodes)) {
+  for (const { node, depth } of visitDescendants(nodes)) {
     const indent = '  '.repeat(depth)
     if (node === null) {
       lines.push(`${indent}- [outside workspace subtree]`)
       continue
     }
     const id = node.record.header.id
-    lines.push(`${indent}- ${id} — ${workspaceAccess.titleText(titles.get(id))} | ${formatTime(node.record.header.createdAt)} | ${availabilityText(node.record)}`)
+    lines.push(`${indent}- ${id} — ${titleText(titles.get(id))} | ${formatTime(node.record.header.createdAt)} | ${availabilityText(node.record)}`)
   }
 }
 
@@ -160,7 +164,7 @@ function formatEventTrace(
   trace: SessionEventTraceObservation,
 ): string {
   return [
-    `Session ${sessionId} — ${workspaceAccess.titleText(title)}`,
+    `Session ${sessionId} — ${titleText(title)}`,
     `Target: seq ${trace.target.seq} | ${trace.target.type} | ${trace.target.surface} | ${formatTime(trace.target.time)}`,
     `Replaced by: ${trace.replacedBy ?? 'none'}`,
     `Replacement chain: ${seqList(trace.replacementChain)}`,
@@ -178,7 +182,7 @@ function formatEventRead(
   const before = window.events.filter(event => event.seq < window.target.seq)
   const after = window.events.filter(event => event.seq > window.target.seq)
   const lines = [
-    `Session ${sessionId} — ${workspaceAccess.titleText(title)}`,
+    `Session ${sessionId} — ${titleText(title)}`,
     `Target event seq ${window.target.seq}:`,
     '```json',
     JSON.stringify(window.target, null, 2),

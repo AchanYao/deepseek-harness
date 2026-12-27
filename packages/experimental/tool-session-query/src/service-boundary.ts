@@ -115,6 +115,29 @@ function unauthorizedTarget(): HarnessError {
   )
 }
 
+function approvalRejected(disabled: boolean): HarnessError {
+  return new HarnessError(
+    disabled
+      ? 'cross-workspace session access was rejected because approval prompts are disabled in this session'
+      : 'the user rejected cross-workspace session access; it stays denied',
+    'SESSION_QUERY_TOOL_APPROVAL_REJECTED',
+  )
+}
+
+function approvalCancelled(): HarnessError {
+  return new HarnessError(
+    'approval for cross-workspace session access was cancelled',
+    'SESSION_QUERY_TOOL_APPROVAL_CANCELLED',
+  )
+}
+
+function approvalUnavailable(): HarnessError {
+  return new HarnessError(
+    'cross-workspace session access requires approval, but no approval channel is available',
+    'SESSION_QUERY_TOOL_APPROVAL_UNAVAILABLE',
+  )
+}
+
 async function call<Value>(
   ctx: Context,
   signal: AbortSignal,
@@ -202,6 +225,9 @@ function renderFullError(error: unknown): string {
 /** Model-safe session-query invocation and error translation boundary. */
 export const serviceBoundary = {
   unauthorizedTarget,
+  approvalRejected,
+  approvalCancelled,
+  approvalUnavailable,
   call,
   sanitizeError,
 }
