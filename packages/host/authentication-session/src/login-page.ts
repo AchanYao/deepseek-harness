@@ -140,55 +140,109 @@ export function renderLoginPage(options: LoginPageOptions): RenderedLoginPage {
 <html lang="${lang}">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111216">
 <title>${escapeHtml(t.title)}</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%234d6bfe' stroke-width='2'%3E%3Cpath d='M12 2L4 5v6c0 5.55 3.84 10.74 8 12 4.16-1.26 8-6.45 8-12V5l-8-3z'/%3E%3C/svg%3E">
 <style nonce="${nonce}">
-:root{color-scheme:light dark;--bg:#f5f6f8;--card:#ffffff;--border:rgba(15,23,42,.12);--text:#0f172a;--muted:#64748b;--input-bg:#ffffff;--accent:#2563eb;--accent-hover:#1d4ed8;--danger:#dc2626;--danger-bg:rgba(220,38,38,.08);--danger-border:rgba(220,38,38,.2);--warn:#92400e;--warn-bg:rgba(245,158,11,.10);--warn-border:rgba(245,158,11,.28);--code-bg:#f8fafc}
-@media(prefers-color-scheme:dark){:root{--bg:#111216;--card:#1a1c22;--border:rgba(255,255,255,.12);--text:#f8fafc;--muted:#9ca3af;--input-bg:#13151a;--accent:#4d6bfe;--accent-hover:#3b5bfd;--danger:#f87171;--danger-bg:rgba(248,113,113,.12);--danger-border:rgba(248,113,113,.25);--warn:#fbbf24;--warn-bg:rgba(251,191,36,.10);--warn-border:rgba(251,191,36,.28);--code-bg:#12141a}}
-*{box-sizing:border-box}
-body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:24px;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;-webkit-font-smoothing:antialiased}
-.card{width:100%;max-width:412px;background:var(--card);border:1px solid var(--border);border-radius:16px;padding:28px;box-shadow:0 12px 36px rgba(15,23,42,.08)}
+:root{color-scheme:light dark;--bg:#f5f6f8;--surface:#ffffff;--border:rgba(15,23,42,.10);--input-border:rgba(15,23,42,.16);--input-border-hover:rgba(15,23,42,.28);--text:#0f172a;--muted:#64748b;--input-bg:#ffffff;--accent:#2563eb;--accent-hover:#1d4ed8;--accent-active:#1e40af;--focus-ring:rgba(37,99,235,.20);--badge-bg:rgba(37,99,235,.10);--shadow:0 12px 36px rgba(15,23,42,.08),0 1px 2px rgba(15,23,42,.04);--btn-secondary-hover:rgba(15,23,42,.04);--danger:#dc2626;--danger-bg:rgba(220,38,38,.08);--danger-border:rgba(220,38,38,.22);--warn-bg:rgba(245,158,11,.10);--warn-border:rgba(245,158,11,.28)}
+@media(prefers-color-scheme:dark){:root{--bg:#111216;--surface:#1a1c22;--border:rgba(255,255,255,.10);--input-border:rgba(255,255,255,.15);--input-border-hover:rgba(255,255,255,.26);--text:#f8fafc;--muted:#9ca3af;--input-bg:#13151a;--accent:#4d6bfe;--accent-hover:#3b5bfd;--accent-active:#2e4de8;--focus-ring:rgba(77,107,254,.26);--badge-bg:rgba(77,107,254,.16);--shadow:0 16px 44px rgba(0,0,0,.42),0 1px 2px rgba(0,0,0,.24);--btn-secondary-hover:rgba(255,255,255,.06);--danger:#f87171;--danger-bg:rgba(248,113,113,.12);--danger-border:rgba(248,113,113,.26);--warn-bg:rgba(251,191,36,.10);--warn-border:rgba(251,191,36,.28)}}
+*,*::before,*::after{box-sizing:border-box}
+html{height:100%;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;min-height:100%;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+.page{width:100%;min-height:100vh;min-height:100svh;display:flex;flex-direction:column;align-items:center;padding:calc(24px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left))}
+.card{width:100%;max-width:412px;margin:auto 0;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:28px;box-shadow:var(--shadow)}
 .top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}
-.brand{display:flex;align-items:center;gap:10px;font-weight:500;font-size:14px}
-.badge{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;background:rgba(77,107,254,.12);color:var(--accent)}
-.lang-btn{border:1px solid var(--border);background:transparent;color:var(--muted);border-radius:8px;padding:4px 10px;font-size:12px;cursor:pointer;transition:color .15s,border-color .15s}
-.lang-btn:hover{color:var(--text)}
-h1{margin:0 0 6px;font-size:20px;line-height:28px;font-weight:500;letter-spacing:-.01em}
-.sub{margin:0 0 20px;font-size:13px;line-height:20px;color:var(--muted)}
+.brand{display:flex;align-items:center;gap:10px;min-width:0;font-weight:500;font-size:14px;line-height:20px}
+.brand-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{flex:none;width:28px;height:28px;border-radius:8px;display:grid;place-items:center;background:var(--badge-bg);color:var(--accent)}
+button{font-family:inherit;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.lang-btn{flex:none;border:1px solid var(--border);background:transparent;color:var(--muted);border-radius:8px;padding:5px 10px;font-size:12px;line-height:16px;cursor:pointer;transition:color .15s,border-color .15s,background-color .15s}
+.lang-btn:active{background:var(--btn-secondary-hover);color:var(--text)}
+h1{margin:0 0 6px;font-size:20px;line-height:28px;font-weight:600;letter-spacing:-.01em}
+.sub{margin:0 0 20px;font-size:13.5px;line-height:20px;color:var(--muted)}
 form{display:flex;flex-direction:column;gap:14px}
-.field{display:flex;flex-direction:column;gap:6px}
-label{font-size:13px;line-height:18px;font-weight:500;color:var(--text)}
-.input-wrap{position:relative;display:flex;align-items:center}
-input{width:100%;height:40px;padding:0 12px;border-radius:10px;border:1px solid var(--border);background:var(--input-bg);color:var(--text);font-size:14px;outline:none;transition:border-color .15s,box-shadow .15s}
-.input-wrap input{padding-right:40px}
-input::placeholder{color:var(--muted);opacity:.72}
-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)}
-.eye-btn{position:absolute;right:6px;width:28px;height:28px;border:none;border-radius:6px;background:transparent;color:var(--muted);display:grid;place-items:center;cursor:pointer;padding:0}
-.eye-btn:hover{color:var(--text)}
-.btn{height:40px;margin-top:4px;border:none;border-radius:10px;background:var(--accent);color:#fff;font-size:14px;font-weight:500;cursor:pointer;transition:background .15s,opacity .15s}
-.btn:hover:not(:disabled){background:var(--accent-hover)}
+.field{display:block;min-width:0}
+label{display:block;margin-bottom:6px;font-size:13px;line-height:18px;font-weight:500;color:var(--text)}
+.input-wrap{position:relative;display:block}
+input{display:block;width:100%;height:40px;padding:0 12px;border-radius:10px;border:1px solid var(--input-border);background:var(--input-bg);color:var(--text);font-family:inherit;font-size:14px;line-height:20px;outline:none;-webkit-appearance:none;appearance:none;touch-action:manipulation;transition:border-color .15s,box-shadow .15s}
+.input-wrap input{padding-right:42px}
+input::placeholder{color:var(--muted);opacity:.72;letter-spacing:normal}
+input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--focus-ring)}
+input:-webkit-autofill{-webkit-text-fill-color:var(--text);box-shadow:0 0 0 1000px var(--input-bg) inset;transition:background-color 9999s ease-out 0s}
+input:-webkit-autofill:focus{-webkit-text-fill-color:var(--text);box-shadow:0 0 0 1000px var(--input-bg) inset,0 0 0 3px var(--focus-ring)}
+#totp-code{font-variant-numeric:tabular-nums}
+.eye-btn{position:absolute;top:50%;right:4px;transform:translateY(-50%);width:32px;height:32px;border:none;border-radius:7px;background:transparent;color:var(--muted);display:grid;place-items:center;cursor:pointer;padding:0;transition:color .15s,background-color .15s}
+.eye-btn:active{background:var(--btn-secondary-hover);color:var(--text)}
+.btn{width:100%;min-height:40px;margin-top:4px;padding:0 16px;border:none;border-radius:10px;background:var(--accent);color:#fff;font-size:14px;font-weight:500;cursor:pointer;transition:background-color .15s,opacity .15s}
+.btn:active:not(:disabled){background:var(--accent-active)}
 .btn:disabled{opacity:.6;cursor:not-allowed}
-.btn-secondary{height:38px;border:1px solid var(--border);border-radius:10px;background:transparent;color:var(--muted);font-size:13px;font-weight:500;cursor:pointer}
-.btn-secondary:hover{color:var(--text)}
+.btn-secondary{width:100%;min-height:38px;padding:0 16px;border:1px solid var(--border);border-radius:10px;background:transparent;color:var(--muted);font-size:13px;font-weight:500;cursor:pointer;transition:color .15s,border-color .15s,background-color .15s}
+.btn-secondary:active{background:var(--btn-secondary-hover);color:var(--text)}
 .alert{border-radius:10px;padding:10px 12px;font-size:13px;line-height:19px;margin-bottom:16px}
 .alert-error{background:var(--danger-bg);border:1px solid var(--danger-border);color:var(--danger)}
-.uninit-cmd{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;background:var(--warn-bg);border:1px solid var(--warn-border)}
-.cmd{margin:0;color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12.5px;line-height:18px;word-break:break-all}
-.copy-btn{flex:none;border:1px solid var(--border);background:var(--card);color:var(--text);border-radius:7px;padding:4px 10px;font-size:12px;font-weight:500;cursor:pointer}
-.copy-btn:hover{border-color:var(--accent);color:var(--accent)}
+.uninit-cmd{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border-radius:10px;background:var(--warn-bg);border:1px solid var(--warn-border)}
+.cmd{margin:0;min-width:0;flex:1 1 180px;color:var(--text);font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12.5px;line-height:18px;overflow-wrap:anywhere;word-break:normal}
+.copy-btn{flex:none;border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:7px;padding:5px 10px;font-size:12px;font-weight:500;cursor:pointer;transition:border-color .15s,color .15s}
+.copy-btn:active{border-color:var(--accent);color:var(--accent)}
+.copy-tmp{position:fixed;top:-9999px;left:0;opacity:0;pointer-events:none}
 [hidden]{display:none!important}
+@media(hover:hover){
+  .lang-btn:hover{color:var(--text);border-color:var(--input-border-hover);background:var(--btn-secondary-hover)}
+  input:hover:not(:focus){border-color:var(--input-border-hover)}
+  .eye-btn:hover{color:var(--text);background:var(--btn-secondary-hover)}
+  .btn:hover:not(:disabled){background:var(--accent-hover)}
+  .btn-secondary:hover{color:var(--text);border-color:var(--input-border-hover);background:var(--btn-secondary-hover)}
+  .copy-btn:hover{border-color:var(--accent);color:var(--accent)}
+}
+@media(pointer:coarse){
+  input{height:46px;padding:0 14px;font-size:16px}
+  .input-wrap input{padding-right:48px}
+  .eye-btn{right:3px;width:40px;height:40px}
+  .btn,.btn-secondary{min-height:46px;font-size:15px}
+  .lang-btn{min-height:36px;padding:6px 12px;font-size:13px}
+  .copy-btn{min-height:36px;padding:6px 12px;font-size:13px}
+}
+@media(max-width:520px){
+  body{background:var(--surface)}
+  .page{padding:calc(28px + env(safe-area-inset-top)) calc(20px + env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) calc(20px + env(safe-area-inset-left))}
+  .card{margin:0;max-width:100%;padding:0;border:none;border-radius:0;box-shadow:none;background:transparent}
+  .top{margin-bottom:24px}
+  h1{font-size:22px;line-height:30px}
+  .sub{font-size:14px;line-height:21px;margin-bottom:24px}
+  form{gap:16px}
+  .btn{margin-top:6px}
+}
+@media(max-width:520px) and (prefers-color-scheme:dark){
+  body{background:var(--bg)}
+  input{background:var(--surface)}
+  input:-webkit-autofill{box-shadow:0 0 0 1000px var(--surface) inset}
+  input:-webkit-autofill:focus{box-shadow:0 0 0 1000px var(--surface) inset,0 0 0 3px var(--focus-ring)}
+}
+@media(min-width:521px) and (max-height:540px){
+  .page{padding-top:calc(16px + env(safe-area-inset-top));padding-bottom:calc(16px + env(safe-area-inset-bottom))}
+  .card{padding:20px 24px}
+  .top{margin-bottom:14px}
+  .sub{margin-bottom:16px}
+}
+@media(prefers-reduced-motion:reduce){
+  *{transition:none!important}
+}
 </style>
 </head>
 <body>
+<div class="page">
 <main class="card">
   <div class="top">
     <div class="brand">
       <span class="badge" aria-hidden="true">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L4 5v6c0 5.55 3.84 10.74 8 12 4.16-1.26 8-6.45 8-12V5l-8-3z"/></svg>
       </span>
-      <span>DeepSeek Harness</span>
+      <span class="brand-name">DeepSeek Harness</span>
     </div>
     <button type="button" id="lang-toggle" class="lang-btn">${escapeHtml(t.langSwitch)}</button>
   </div>
@@ -202,14 +256,15 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
   <form id="login-form" autocomplete="on" ${options.initialized ? '' : 'hidden'}>
     <div class="field">
       <label id="label-username" for="username">${escapeHtml(t.username)}</label>
-      <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="${escapeHtml(t.usernamePlaceholder)}" required autofocus>
+      <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" placeholder="${escapeHtml(t.usernamePlaceholder)}" required>
     </div>
     <div class="field">
       <label id="label-password" for="password">${escapeHtml(t.password)}</label>
       <div class="input-wrap">
-        <input id="password" name="password" type="password" autocomplete="current-password" placeholder="${escapeHtml(t.passwordPlaceholder)}" required>
+        <input id="password" name="password" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="${escapeHtml(t.passwordPlaceholder)}" required>
         <button type="button" id="toggle-password" class="eye-btn" aria-label="${escapeHtml(t.showPassword)}" aria-pressed="false">
-          <svg id="eye-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <svg id="eye-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <svg id="eye-off-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>
         </button>
       </div>
     </div>
@@ -218,12 +273,13 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
   <form id="totp-form" autocomplete="one-time-code" hidden>
     <div class="field">
       <label id="label-totp" for="totp-code">${escapeHtml(t.totpCode)}</label>
-      <input id="totp-code" name="code" type="text" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="${escapeHtml(t.totpPlaceholder)}" required>
+      <input id="totp-code" name="code" type="text" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder="${escapeHtml(t.totpPlaceholder)}" required>
     </div>
     <button id="totp-submit" class="btn" type="submit">${escapeHtml(t.verify)}</button>
     <button id="totp-back" class="btn-secondary" type="button">${escapeHtml(t.back)}</button>
   </form>
 </main>
+</div>
 <script nonce="${nonce}">
 (function(){
   const state = ${clientBootstrap};
@@ -231,6 +287,7 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
   let challengeToken = '';
   let step = 'password';
   let activeError = null;
+  let copyTimer = null;
   const el = (id) => document.getElementById(id);
   const heading = el('heading');
   const subtitle = el('subtitle');
@@ -241,9 +298,22 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
   const loginSubmit = el('login-submit');
   const totpSubmit = el('totp-submit');
   const totpBack = el('totp-back');
+  const usernameInput = el('username');
   const passwordInput = el('password');
+  const totpInput = el('totp-code');
   const togglePassword = el('toggle-password');
+  const eyeIcon = el('eye-icon');
+  const eyeOffIcon = el('eye-off-icon');
   const copyCmdBtn = el('copy-cmd');
+
+  function focusSafely(node){
+    if(!node || typeof node.focus !== 'function') return;
+    try{ node.focus({ preventScroll: true }); }catch(_err){ node.focus(); }
+  }
+
+  function isDesktopPointer(){
+    return Boolean(window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches);
+  }
 
   function formatError(err){
     if(!err) return '';
@@ -269,6 +339,9 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
     if(!msg){errorBox.hidden=true;errorBox.textContent='';return;}
     errorBox.textContent=msg;
     errorBox.hidden=false;
+    if(typeof errorBox.scrollIntoView === 'function'){
+      errorBox.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   function applyCopy(){
@@ -277,14 +350,14 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
     document.title = c.title;
     langToggle.textContent = c.langSwitch;
     el('label-username').textContent = c.username;
-    el('username').placeholder = c.usernamePlaceholder;
+    usernameInput.placeholder = c.usernamePlaceholder;
     el('label-password').textContent = c.password;
     passwordInput.placeholder = c.passwordPlaceholder;
     togglePassword.setAttribute('aria-label', passwordInput.type === 'text' ? c.hidePassword : c.showPassword);
     el('label-totp').textContent = c.totpCode;
-    el('totp-code').placeholder = c.totpPlaceholder;
+    totpInput.placeholder = c.totpPlaceholder;
     totpBack.textContent = c.back;
-    if(copyCmdBtn) copyCmdBtn.textContent = c.copyCmd;
+    if(copyCmdBtn) copyCmdBtn.textContent = copyTimer ? c.copiedCmd : c.copyCmd;
     if(activeError) showError(activeError);
     if(!state.initialized){
       heading.textContent = c.uninitializedTitle;
@@ -294,12 +367,35 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
     if(step === 'totp'){
       heading.textContent = c.totpTitle;
       subtitle.textContent = c.totpSubtitle;
-      totpSubmit.textContent = c.verify;
+      totpSubmit.textContent = totpSubmit.disabled ? c.verifying : c.verify;
     } else {
       heading.textContent = c.title;
       subtitle.textContent = c.subtitle;
-      loginSubmit.textContent = c.signIn;
+      loginSubmit.textContent = loginSubmit.disabled ? c.signingIn : c.signIn;
     }
+  }
+
+  function markCopied(){
+    if(!copyCmdBtn) return;
+    if(copyTimer) clearTimeout(copyTimer);
+    copyCmdBtn.textContent = state.copy[lang].copiedCmd;
+    copyTimer = setTimeout(function(){
+      copyTimer = null;
+      copyCmdBtn.textContent = state.copy[lang].copyCmd;
+    }, 1600);
+  }
+
+  function copyFallback(text){
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.className = 'copy-tmp';
+    ta.setAttribute('readonly', '');
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try{ ok = document.execCommand('copy'); }catch(_err){ ok = false; }
+    document.body.removeChild(ta);
+    return ok;
   }
 
   langToggle.addEventListener('click', function(){
@@ -311,23 +407,33 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
     copyCmdBtn.addEventListener('click', function(){
       const cmdText = el('uninit-cmd-text').textContent || '';
       if(navigator.clipboard && navigator.clipboard.writeText){
-        navigator.clipboard.writeText(cmdText).then(function(){
-          copyCmdBtn.textContent = state.copy[lang].copiedCmd;
-          setTimeout(function(){ copyCmdBtn.textContent = state.copy[lang].copyCmd; }, 1600);
-        }).catch(function(){});
+        navigator.clipboard.writeText(cmdText).then(markCopied).catch(function(){
+          if(copyFallback(cmdText)) markCopied();
+        });
+      } else if(copyFallback(cmdText)){
+        markCopied();
       }
     });
   }
 
   togglePassword.addEventListener('click', function(){
-    const visible = passwordInput.type === 'text';
-    passwordInput.type = visible ? 'password' : 'text';
-    togglePassword.setAttribute('aria-pressed', visible ? 'false' : 'true');
-    togglePassword.setAttribute('aria-label', visible ? state.copy[lang].showPassword : state.copy[lang].hidePassword);
+    const show = passwordInput.type !== 'text';
+    passwordInput.type = show ? 'text' : 'password';
+    eyeIcon.hidden = show;
+    eyeOffIcon.hidden = !show;
+    togglePassword.setAttribute('aria-pressed', show ? 'true' : 'false');
+    togglePassword.setAttribute('aria-label', show ? state.copy[lang].hidePassword : state.copy[lang].showPassword);
   });
 
-  for(const id of ['username','password','totp-code']){
-    el(id).addEventListener('input', function(){ if(activeError) showError(null); });
+  usernameInput.addEventListener('keydown', function(ev){
+    if(ev.key === 'Enter' && !ev.isComposing && usernameInput.value.trim() && !passwordInput.value){
+      ev.preventDefault();
+      passwordInput.focus();
+    }
+  });
+
+  for(const input of [usernameInput, passwordInput, totpInput]){
+    input.addEventListener('input', function(){ if(activeError) showError(null); });
   }
 
   totpBack.addEventListener('click', function(){
@@ -335,11 +441,11 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
     step = 'password';
     totpForm.hidden = true;
     loginForm.hidden = false;
-    el('totp-code').value = '';
+    totpInput.value = '';
     passwordInput.value = '';
     showError(null);
     applyCopy();
-    passwordInput.focus();
+    focusSafely(passwordInput);
   });
 
   loginForm.addEventListener('submit', async function(ev){
@@ -354,7 +460,7 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
         credentials: 'same-origin',
         headers: {'content-type': 'application/json'},
         body: JSON.stringify({
-          username: el('username').value,
+          username: usernameInput.value,
           password: passwordInput.value
         })
       });
@@ -369,7 +475,7 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
         loginForm.hidden = true;
         totpForm.hidden = false;
         applyCopy();
-        el('totp-code').focus();
+        focusSafely(totpInput);
         return;
       }
       if(res.status === 429){
@@ -400,7 +506,7 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
         headers: {'content-type': 'application/json'},
         body: JSON.stringify({
           challengeToken: challengeToken,
-          code: el('totp-code').value
+          code: totpInput.value
         })
       });
       const data = await res.json().catch(function(){return {};});
@@ -427,6 +533,10 @@ input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(77,107,254,.18)
       totpSubmit.textContent = state.copy[lang].verify;
     }
   });
+
+  if(state.initialized && isDesktopPointer()){
+    focusSafely(usernameInput);
+  }
 })();
 </script>
 </body>
