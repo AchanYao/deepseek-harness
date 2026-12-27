@@ -181,9 +181,9 @@
 .timeline-dock-action{flex:none;width:28px;height:28px;padding:0;border-radius:999px;corner-shape:round;color:var(--dsw-alias-label-secondary)}
 .timeline-dock-label{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .timeline-dock-close{display:none}
-body:has(.dsh-timeline[data-timeline-dock-open=true]) .timeline-dock[data-current-tree=true] .timeline-dock-open{display:none}
-body:has(.dsh-timeline[data-timeline-dock-open=true]) .timeline-dock[data-current-tree=true] .timeline-dock-close{display:block}
-body:has(.dsh-timeline[data-timeline-dock-open=true]) .timeline-dock[data-current-tree=true] .timeline-dock-action svg{transform:rotate(180deg)}
+.timeline-dock[data-dock-open=true] .timeline-dock-open{display:none}
+.timeline-dock[data-dock-open=true] .timeline-dock-close{display:block}
+.timeline-dock[data-dock-open=true] .timeline-dock-action svg{transform:rotate(180deg)}
 .timeline-dock button:focus-visible{outline:2px solid var(--dsw-alias-link);outline-offset:2px}
  .timeline-scroll-hint{margin:0 0 14px!important;line-height:1.5}
 .timeline-column-headers,.timeline-columns{display:grid;transition:grid-template-columns 210ms cubic-bezier(.2,.8,.2,1)}

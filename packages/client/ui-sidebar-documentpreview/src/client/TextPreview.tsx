@@ -376,7 +376,7 @@ export function TextPreview({
           {selected.wrap === true && (
             // The tooltip names the action while the stable aria name and
             // `aria-pressed` expose the control and its current state.
-            <Tooltip label={t(state.wrap ? 'wrap.disable' : 'wrap.enable')} side="bottom" delayMs={500}>
+            <Tooltip label={t(state.wrap ? 'wrap.disable' : 'wrap.enable')} side="bottom" delayMs={500} portal>
               <button
                 type="button"
                 className={css.tool}
@@ -397,7 +397,7 @@ export function TextPreview({
           )}
           {content !== undefined && renderSlot('sidebar.right.tab.document.action', { content }, { entryKey: selected.id, hookContext: useTabInfo })}
           <span hidden>
-            <Tooltip label={t(state.autoRefresh ? 'autoRefresh.disable' : 'autoRefresh.enable')} side="bottom" delayMs={500}>
+            <Tooltip label={t(state.autoRefresh ? 'autoRefresh.disable' : 'autoRefresh.enable')} side="bottom" delayMs={500} portal>
               <button type="button" className={css.tool} aria-label={t('autoRefresh')}
                 aria-pressed={state.autoRefresh} data-textpreview-tool="auto-refresh"
                 onClick={() => { actions.toggledAutoRefresh(tab.id) }}>
@@ -407,7 +407,7 @@ export function TextPreview({
           </span>
           {/* Preview and file-tree refresh controls own different reload lifecycles and locale namespaces. */}
           {/* jscpd:ignore-start */}
-          <Tooltip label={t('reload')} shortcutKeys={tab.refreshShortcut?.keys} side="bottom" delayMs={500}>
+          <Tooltip label={t('reload')} shortcutKeys={tab.refreshShortcut?.keys} side="bottom" delayMs={500} portal>
             <button
               type="button"
               className={css.tool}

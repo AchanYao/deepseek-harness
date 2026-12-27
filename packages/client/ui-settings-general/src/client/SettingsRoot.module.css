@@ -257,11 +257,32 @@
 
 /* Options area (figma Options 501:29983): pad (24,0,24,24), scrolls. */
 .options {
+  position: relative;
+  container-type: scroll-state;
   grid-area: options;
   min-width: 0;
   min-height: 0;
   padding: 0 24px 24px;
   overflow-y: auto;
+}
+
+.options::after {
+  content: '';
+  display: block;
+  position: sticky;
+  bottom: -24px;
+  height: 28px;
+  margin: -28px -24px -24px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--dsw-alias-bg-layer-2));
+  opacity: 0;
+  transition: opacity 140ms var(--ds-ease-in-out);
+}
+
+@container scroll-state(scrollable: bottom) {
+  .options::after {
+    opacity: 1;
+  }
 }
 
 /* Browsers below 768px use the full-viewport panel and horizontal navigation.

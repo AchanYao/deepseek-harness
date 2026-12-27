@@ -327,6 +327,10 @@
   padding-left: 3px;
 }
 
+.children[data-depth-capped] {
+  margin-left: 4px;
+}
+
 .children::before,
 .children > .node::before {
   content: '';
