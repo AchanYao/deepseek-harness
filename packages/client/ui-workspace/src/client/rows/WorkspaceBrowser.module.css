@@ -7,6 +7,7 @@
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
+  overflow-x: clip;
 }
 
 /* The expanded section is at most one shell viewport tall: once the shell has
@@ -161,6 +162,7 @@
    it takes no gap of the header and the header's own controls stay where they are. */
 .headerActionList {
   display: none;
+  gap: 2px;
   max-width: calc(var(--workspace-header-action-count) * 32px - 4px);
 }
 
@@ -233,6 +235,10 @@
   border-radius: var(--dsw-radius-md);
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
+}
+
+.searchExpanded:focus-within {
+  border-color: var(--dsw-alias-state-business-primary);
 }
 
 .searchButton {
@@ -633,6 +639,10 @@
   font-weight: 400;
   line-height: 22px;
   color: var(--dsw-alias-label-primary);
+}
+
+.renameInput:focus {
+  border-color: var(--dsw-alias-state-business-primary);
 }
 
 .renameInput:disabled {

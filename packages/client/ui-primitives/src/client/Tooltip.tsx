@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { ShortcutKeys } from './ShortcutKeys.tsx'
 import { placeTooltip, type TooltipSide } from './tooltip-placement.ts'
 import { useDismissOnOutsidePointer } from './useDismissOnOutsidePointer.ts'
+import { isBehindModal, menuPopupSelector } from './useModalLayer.ts'
 import css from './Tooltip.module.css'
 // Tooltips take the wide answer — any key returns to the keyboard. Focus rings read the
 // narrower `data-input-modality` attribute the same module publishes.
@@ -232,7 +233,15 @@ export function Tooltip({ label, shortcutKeys, side = 'right', align = 'center',
     if (!openOnClick || !visible) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' && event.key !== 'Tab') return
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation() }
+      if (event.isComposing || isBehindModal(anchor.current)) return
+      if (event.key === 'Escape') {
+        if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+        const doc = anchor.current?.ownerDocument
+        if (doc !== undefined && doc.querySelector(menuPopupSelector) !== null
+          && !anchor.current?.closest(menuPopupSelector)) return
+        event.preventDefault()
+        event.stopPropagation()
+      }
       dismiss()
     }
     document.addEventListener('keydown', onKeyDown, true)

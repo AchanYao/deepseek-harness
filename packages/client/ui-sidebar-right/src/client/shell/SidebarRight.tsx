@@ -267,7 +267,7 @@ function PanelChrome({ sessionId, fullscreen, autoFullscreen, actions, t, shortc
   const toggle = shortcuts.find(entry => entry.id === 'sidebar.right.toggle')
   return (
     <>
-      <Tooltip label={modeLabel} shortcutKeys={mode?.keys} side="bottom" delayMs={500} disabled={autoFullscreen}>
+      <Tooltip label={modeLabel} shortcutKeys={mode?.keys} side="bottom" delayMs={500} disabled={autoFullscreen} portal>
         <button
           type="button"
           className={css.iconButton}
@@ -282,7 +282,7 @@ function PanelChrome({ sessionId, fullscreen, autoFullscreen, actions, t, shortc
           {fullscreen ? <ExitFullscreenGlyph /> : <FullscreenGlyph />}
         </button>
       </Tooltip>
-      <Tooltip label={t('chrome.collapse')} shortcutKeys={toggle?.keys} side="bottom" delayMs={500}>
+      <Tooltip label={t('chrome.collapse')} shortcutKeys={toggle?.keys} side="bottom" delayMs={500} portal>
         <button
           type="button"
           className={css.iconButton}
@@ -339,8 +339,8 @@ function SidebarPanel(panel: PanelProps & { width: number; panelRef: RefObject<H
       if (autoFullscreen) actions.setExpanded(sessionId, false)
       else panel.toggleFullscreen()
     }
-    document.addEventListener('keydown', onKeyDown)
-    return () => { document.removeEventListener('keydown', onKeyDown) }
+    window.addEventListener('keydown', onKeyDown)
+    return () => { window.removeEventListener('keydown', onKeyDown) }
   }, [fullscreenOverlayOpen, autoFullscreen, actions, sessionId, panel.toggleFullscreen, panelRef])
   // Each request plays at most once, and only on screen: the request current
   // when the panel mounts, or one arriving while its Session is hidden, is

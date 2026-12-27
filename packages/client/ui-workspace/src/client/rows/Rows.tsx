@@ -645,7 +645,7 @@ function MobileSessionRow({
           ? <SessionStatusDots statuses={statuses} />
           : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}
       </span>
-      <span className={css.title}>{title}</span>
+      <span className={css.title} title={title}>{title}</span>
       {renderSessionRowTail({ row, title, now, primaryStatus, menuOpener, renderSlot, renderFactorySlot, t })}
     </div>
   )
@@ -764,6 +764,7 @@ function DesktopSessionRow({
       <MarqueeText
         ref={titleRef}
         className={css.title}
+        title={title}
         onMouseDown={armRename}
         onDoubleClick={row.blank || !renamable ? undefined : requestRename}
       >

@@ -1054,7 +1054,8 @@ export function filesFace(
           // queued before this one, so the check sees the new drawing.
           if (edge !== undefined) queueMicrotask(handOff)
         }
-        // On the document, so the row's own handlers see the key first and can keep it.
+        // On the document, so React synthetic handlers inside the row run first
+        // while this still consumes Escape before window-level fullscreen listeners.
         const close = (event: KeyboardEvent): void => {
           if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing
             || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return

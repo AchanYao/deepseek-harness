@@ -221,6 +221,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   const factoryFlowSource = flowSource('workspace.picker.directoryFlow')
   const dialogsFlowSource = flowSource('workspace.dialogs.directoryFlow')
   const openSession: WorkspaceBrowserInjected['open'] = (sessionId) => {
+    ctx.contextMenus.close()
     uiWorkspace.openSession(sessionId)
   }
   // Registry-global sets as Sets, rebuilt only when the Workspace snapshot changes.
