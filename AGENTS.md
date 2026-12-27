@@ -2,6 +2,10 @@
 
 DeepSeek Harness is an all-plugin Cordis agent harness. Read [docs/architecture.md](docs/architecture.md) before changing `packages/`; follow [docs/AGENTS.md](docs/AGENTS.md) for documentation.
 
+## Fork policy: upstream sync checklist
+
+Follow [FORK_UPSTREAM_SYNC.md](FORK_UPSTREAM_SYNC.md) end-to-end on every upstream pull or merge. It consolidates the merge discipline, fork invariants, companion plugin audit, verification gates, local profile migration, and delivery checks for this fork.
+
 ## Fork policy: no telemetry or third-party data egress
 
 On every upstream pull, merge or rebase, audit and remove all telemetry, analytics, session/plugin uploads, in-app feedback, notification tracking and other third-party data egress before committing or building.
