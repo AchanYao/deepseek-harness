@@ -26,7 +26,7 @@
   flex: none;
   box-sizing: border-box;
   min-height: 76px;
-  padding: 10px 28px 0 20px;
+  padding: 10px 12px 0 20px;
   border-bottom: 0.5px solid var(--dsw-alias-border-l3);
 }
 
@@ -78,6 +78,11 @@
      pads 20px of it. Zero everywhere else (the fallback makes the max
      negative). */
   padding-inline-start: max(0px, calc(var(--dsh-frame-leading-clearance, 0px) - 20px));
+  padding-inline-end: 16px;
+}
+
+.titleRow:has(> .headerCorner:not(:empty)) {
+  padding-inline-end: 0;
 }
 
 /* The corner stays on the title line. Wrap the action group as a unit
@@ -109,7 +114,7 @@
    Actions are siblings, outside this clip, regardless of available width. */
 .titleCluster {
   display: flex;
-  flex: 1 1 220px;
+  flex: 1 1 120px;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
@@ -166,7 +171,7 @@
 }
 
 .crumbCurrent {
-  max-width: none;
+  max-width: 100%;
   font-weight: 500;
   color: var(--dsw-alias-label-primary);
   cursor: default;
@@ -182,7 +187,7 @@
   margin-left: 20px;
 }
 
-@container (max-width: 460px) {
+@container (max-width: 540px) {
   .headerMain {
     justify-content: flex-start;
     gap: 4px 8px;
@@ -218,7 +223,6 @@
   min-height: 30px;
   align-items: center;
   margin-left: 8px;
-  margin-right: -16px;
 }
 
 .headerCorner:empty {
@@ -461,6 +465,7 @@
   display: flex;
   flex: none;
   flex-direction: column;
+  pointer-events: none;
   /* One cap for every scrolling text region a composer seat can hold: the
      InputBar draft (figma Input 75:8208 max 14 lines × 24px line) and the
      takeover panels' bodies top out at the same height, so electing a
@@ -476,6 +481,10 @@
   --dsh-composer-height: initial;
   --dsh-conversation-viewport-height: initial;
   --dsh-chat-end-inset: initial;
+}
+
+.composerSeat > * {
+  pointer-events: auto;
 }
 
 /* Active phase: header is ordinary column chrome above the scrollport (not
@@ -738,7 +747,7 @@
   background: linear-gradient(
     180deg,
     color-mix(in srgb, var(--dsw-alias-bg-base) 0%, transparent) 0px,
-    var(--dsw-alias-bg-base) 36px
+    var(--dsw-alias-bg-base) 20px
   );
 }
 

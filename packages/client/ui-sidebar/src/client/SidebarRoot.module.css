@@ -584,6 +584,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow-x: clip;
 }
 
 /* The workspace section is `100cqh` of this bounded region, one viewport tall without a resize observer. */
@@ -908,6 +909,7 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
+  overflow-x: clip;
 }
 
 /* Non-session sections sit inside column 2 above the workspace browser without taking extra grid tracks. */

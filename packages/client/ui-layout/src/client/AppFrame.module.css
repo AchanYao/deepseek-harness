@@ -277,6 +277,12 @@
   transition: none;
 }
 
+/* Hide inert background columns while fullscreen rightbar covers the frame so
+   occluded controls neither bleed through layout probes nor expose stale hit rects. */
+.frame[data-rightbar-fullscreen] :is(.sidebarCol, .centerCol, .bottomRow, .leadingSeat)[inert] {
+  visibility: hidden;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .frame[data-animating] .handle {
     transition: none;

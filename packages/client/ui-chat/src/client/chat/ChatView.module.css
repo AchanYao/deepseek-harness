@@ -17,13 +17,13 @@
   right: 0;
   left: 0;
   z-index: 1;
-  height: 8px;
+  height: 12px;
   pointer-events: none;
   background: linear-gradient(
     180deg,
     var(--dsw-alias-bg-base) 0px,
-    var(--dsw-alias-bg-base) 3px,
-    color-mix(in srgb, var(--dsw-alias-bg-base) 0%, transparent) 8px
+    var(--dsw-alias-bg-base) 4px,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 0%, transparent) 12px
   );
 }
 
@@ -31,7 +31,7 @@
   position: sticky;
   display: block;
   flex: none;
-  margin-bottom: -8px;
+  margin-bottom: -12px;
 }
 
 .root {
@@ -477,7 +477,7 @@
   top: 0;
   right: 0;
   left: 0;
-  z-index: 9;
+  z-index: 10;
   height: 0;
   margin-inline-end: calc(-1 * var(--dsh-chat-end-inset, 0px));
   pointer-events: none;
@@ -496,6 +496,17 @@
   position: sticky;
 }
 
+/* On desktop viewports wide enough to keep the transcript readable beside the
+   280px overlay Session panel, shift the transcript column clear of the overlay
+   so Action Card buttons and wide content remain directly clickable without
+   altering .asideSlot's 100cqw dock-probe width. */
+@container (min-width: 720px) {
+  .frame:has([data-session-panel='overlay']:not([data-session-panel-motion='exit'])) .root {
+    padding-inline-end: 296px;
+    box-sizing: border-box;
+  }
+}
+
 .toBottomSlot {
   position: absolute;
   right: 0;
@@ -511,7 +522,7 @@
   justify-content: flex-end;
   padding-right: max(
     calc(var(--dsh-composer-side-clearance) + 16px),
-    calc((100% - var(--dsh-chat-content-width)) / 2)
+    calc((100% - var(--dsh-chat-content-width)) / 2 - 46px)
   );
   pointer-events: none;
 }
