@@ -617,15 +617,15 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
     }
   }, SPAWN_TIMEOUT_MS + 30_000)
 
-  it('streams thought and text over built ACP stdio before the provider finishes and assigns fresh IDs after load', async () => {
+  it('streams thought and text over built ACP stdio before provider finish and assigns fresh IDs after load and resume', async () => {
     const home = mkdtempSync(join(tmpdir(), 'dsh-built-acp-stream-'))
     const finishFirst = Promise.withResolvers<undefined>()
     let requests = 0
     const server = createServer((request, response) => {
       request.resume()
       request.once('end', () => {
-        const first = ++requests === 1
-        const answer = first ? 'first' : 'second'
+        const answer = `reply ${++requests}`
+        const first = requests === 1
         const send = (event: Record<string, unknown>): void => {
           response.write(`event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`)
         }
@@ -696,25 +696,32 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
       const pending = sendPrompt()
       try {
         await vi.waitFor(() => {
-          expect(thoughtAndText()).toBe('thought first')
+          expect(thoughtAndText()).toBe('thought reply 1')
           expect(updates).toContainEqual(expect.objectContaining({ sessionUpdate: 'agent_thought_chunk' }))
         }, { timeout: 10_000 })
       } finally {
         finishFirst.resolve(undefined)
         await expect(pending).resolves.toMatchObject({ stopReason: 'end_turn' })
       }
-      expect(thoughtAndText()).toBe('thought first done')
+      expect(thoughtAndText()).toBe('thought reply 1 done')
       const firstId = id()
       await client.request(methods.agent.session.close, { sessionId })
       updates.length = 0
       await client.request(methods.agent.session.load, { ...params, sessionId })
-      expect(thoughtAndText()).toBe('thought first done')
+      expect(thoughtAndText()).toBe('thought reply 1 done')
       const replayId = id()
       updates.length = 0
       await expect(sendPrompt()).resolves.toMatchObject({ stopReason: 'end_turn' })
-      expect(thoughtAndText()).toBe('thought second done')
-      expect(new Set([firstId, replayId, id()]).size).toBe(3)
-      expect(requests).toBe(2)
+      expect(thoughtAndText()).toBe('thought reply 2 done')
+      const loadedLiveId = id()
+      await client.request(methods.agent.session.close, { sessionId })
+      updates.length = 0
+      await client.request(methods.agent.session.resume, { ...params, sessionId })
+      expect(thoughtAndText()).toBe('')
+      await expect(sendPrompt()).resolves.toMatchObject({ stopReason: 'end_turn' })
+      expect(thoughtAndText()).toBe('thought reply 3 done')
+      expect(new Set([firstId, replayId, loadedLiveId, id()]).size).toBe(4)
+      expect(requests).toBe(3)
       launched.stdin.end()
       const result = await launched
       expect(result.exitCode, `signal=${String(result.signal)}; stderr=${result.stderr}`).toBe(0)

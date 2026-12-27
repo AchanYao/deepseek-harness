@@ -85,6 +85,7 @@ interface InflightPrompt {
   finishAdmission: () => void
   admissionController: AbortController
   cancellationDone: PromiseWithResolvers<void>
+  pauseForCancellation: (() => CancellationPause | undefined) | undefined
   cancelStartedIdle: boolean
   cancellationDrainStarted: boolean
   settlementStarted: boolean
@@ -94,9 +95,16 @@ interface InflightPrompt {
 
 type TextKind = 'text' | 'reasoning'
 type LiveTextUpdate = 'agent_message_chunk' | 'agent_thought_chunk'
+
+/** Pause later output until this cancelled prompt's response reaches the connection writer. */
+interface CancellationPause {
+  readonly promise: Promise<void>
+  readonly released: boolean
+}
+
 type OutputEntry =
   | { kind: 'task'; run: () => Promise<void> }
-  | { kind: 'checkpoint'; resolve: () => void }
+  | { kind: 'checkpoint'; resolve: () => void; pause: CancellationPause | undefined }
   | { kind: 'chunk'; sessionUpdate: LiveTextUpdate; messageId: string; text: string }
 
 interface LiveBlockState {
@@ -106,6 +114,8 @@ interface LiveBlockState {
   bufferedText: string
   closedBlock?: ContentBlock
   emittedImage?: Extract<ContentBlock, { type: 'image' }>
+  imageError?: Error
+  imageCommitted?: true
 }
 
 interface ActiveStreamAttempt {
@@ -198,6 +208,7 @@ export class AcpSession {
   private readonly outputQueue: (OutputEntry | undefined)[] = []
   private outputHead = 0
   private outputDrain: Promise<void> | undefined
+  private outputPauses: Set<Promise<void>> | undefined
   private activeStream: ActiveStreamAttempt | undefined
   private inflight: InflightPrompt | undefined
   private closing: Promise<void> | undefined
@@ -358,12 +369,14 @@ export class AcpSession {
    * @param params - standard ACP prompt request for this session.
    * @param imageEnabled - connection capability advertised at initialization.
    * @param requestSignal - JSON-RPC request cancellation signal.
+   * @param pauseForCancellation - the connection's response barrier factory; when omitted, cancellation only drains the update queue.
    * @returns the correlated standard stop reason after ordered updates drain.
    */
   async prompt(
     params: PromptRequest,
     imageEnabled: boolean,
     requestSignal?: AbortSignal,
+    pauseForCancellation?: () => CancellationPause | undefined,
   ): Promise<PromptResponse> {
     this.assertActive()
     if (this.inflight !== undefined) throw invalidParams('a prompt is already in flight for this session')
@@ -381,6 +394,7 @@ export class AcpSession {
       finishAdmission: admission.resolve,
       admissionController,
       cancellationDone: Promise.withResolvers<void>(),
+      pauseForCancellation,
       cancelStartedIdle: false,
       cancellationDrainStarted: false,
       settlementStarted: false,
@@ -644,7 +658,9 @@ export class AcpSession {
             await this.sendUpdate({ sessionUpdate: 'agent_message_chunk', messageId: attempt.messageId, content })
           }
         } catch (error: unknown) {
-          this.recordStreamError(attempt, error as Error)
+          const failure = error as Error
+          if (live.imageCommitted === true) this.reportAssistantError(failure, attempt.committedInflight)
+          else live.imageError = failure
         }
       })
     }
@@ -683,6 +699,10 @@ export class AcpSession {
         return
       }
       this.completeStreamBlock(attempt, live, block)
+      if (block.type === 'image' && live.emittedImage?.attachment.attachmentId === block.attachment.attachmentId) {
+        live.imageCommitted = true
+        if (live.imageError !== undefined) this.reportAssistantError(live.imageError, inflight)
+      }
       block = content[++position]
     }
     while (block !== undefined) {
@@ -751,9 +771,13 @@ export class AcpSession {
    * @returns the completion of the current FIFO checkpoint.
    */
   drainUpdates(): Promise<void> {
-    if (this.outputDrain === undefined) return RESOLVED_VOID
+    return this.outputCheckpoint()
+  }
+
+  private outputCheckpoint(pause?: CancellationPause): Promise<void> {
+    if (pause === undefined && this.outputDrain === undefined) return RESOLVED_VOID
     const checkpoint = Promise.withResolvers<void>()
-    this.enqueueOutput({ kind: 'checkpoint', resolve: checkpoint.resolve })
+    this.enqueueOutput({ kind: 'checkpoint', resolve: checkpoint.resolve, pause })
     return checkpoint.promise
   }
 
@@ -774,12 +798,25 @@ export class AcpSession {
     while (true) {
       const entry = this.outputQueue[this.outputHead]
       if (entry === undefined) break
+      if (entry.kind !== 'checkpoint' && this.outputPauses !== undefined) {
+        for (const pause of this.outputPauses) await pause
+      }
       this.outputQueue[this.outputHead++] = undefined
       if (this.outputHead >= 64 && this.outputHead * 2 >= this.outputQueue.length) {
         this.outputQueue.splice(0, this.outputHead)
         this.outputHead = 0
       }
       if (entry.kind === 'checkpoint') {
+        const pause = entry.pause
+        if (pause !== undefined && !pause.released) {
+          // An empty drain can still complete while the response waits for the writer.
+          const pending = this.outputPauses ??= new Set()
+          pending.add(pause.promise)
+          void pause.promise.then(() => {
+            pending.delete(pause.promise)
+            if (pending.size === 0) this.outputPauses = undefined
+          })
+        }
         entry.resolve()
         continue
       }
@@ -904,9 +941,10 @@ export class AcpSession {
   }
 
   private finishCancellation(inflight: InflightPrompt): void {
-    if (inflight.cancellationDrainStarted) return
+    // Settlement can reject before the Agent reaches idle; no response follows that retired prompt.
+    if (this.inflight !== inflight || inflight.cancellationDrainStarted) return
     inflight.cancellationDrainStarted = true
-    inflight.cancellationDone.resolve(this.drainUpdates())
+    inflight.cancellationDone.resolve(this.outputCheckpoint(inflight.pauseForCancellation?.()))
   }
 
   private settleAfterQuiescence(inflight: InflightPrompt): void {

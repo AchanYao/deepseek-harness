@@ -30,6 +30,10 @@ function end(index: number, text: string): StreamChunk {
   return { type: 'block-end', index, block: { type: 'text', text } }
 }
 
+function imageEnd(index: number, block: Extract<ContentBlock, { type: 'image' }>): StreamChunk {
+  return { type: 'block-end', index, block }
+}
+
 function assistant(updates: readonly CapturedUpdate[]) {
   return updates.filter(update => update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk')
 }
@@ -42,6 +46,11 @@ function messageId(updates: readonly CapturedUpdate[]): string {
   const ids = [...new Set(assistant(updates).map(update => update.messageId))]
   expect(ids).toEqual([expect.stringMatching(uuid)])
   return ids[0]!
+}
+
+function barrier() {
+  const { promise, resolve } = Promise.withResolvers<undefined>()
+  return { promise, resolve: () => { resolve(undefined) } }
 }
 
 async function reached<T>(pending: Promise<T>, phase: string): Promise<T> {
@@ -81,8 +90,8 @@ describe('ACP assistant streaming', () => {
     harness = undefined
   })
 
-  async function start(script: (StreamChunk[] | 'hang')[] = []) {
-    harness = await makeBridgeHarness({ script })
+  async function start(script: (StreamChunk[] | 'hang')[] = [], options?: Parameters<typeof makeBridgeHarness>[0]) {
+    harness = await makeBridgeHarness({ ...options, script })
     await harness.client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
     return harness
   }
@@ -115,7 +124,9 @@ describe('ACP assistant streaming', () => {
     const pending = prompt(bridge, sessionId)
     try {
       await reached(opened.promise, 'first model delta')
-      await (await created).drainUpdates()
+      const record = await created
+      await record.drainUpdates()
+      expect(record['activeStream']).toBeUndefined()
       expect(text(bridge.updates)).toBe('')
       expect((await agentOf(bridge, sessionId).session.readEvents()).some(e => e.type === 'assistant/message')).toBe(false)
     } finally {
@@ -275,6 +286,7 @@ describe('ACP assistant streaming', () => {
       delta(0, 'old'), end(0, 'old'), { type: 'block-end', index: 1, block: missingImage },
       { type: 'finish', reason: { kind: 'error', failure: { message: 'retry', code: 'PROVIDER_ERROR' } } },
     ], textResponse('recovered')])
+    const warn = vi.spyOn(bridge.ctx.logger, 'warn')
     bridge.attachments!.beforeRead = () => {
       readStarted.resolve(undefined)
       return readRelease.promise
@@ -302,6 +314,7 @@ describe('ACP assistant streaming', () => {
       await expect(pending).resolves.toMatchObject({ stopReason: 'end_turn' })
     }
     expect(text(bridge.updates)).toBe('oldrecovered')
+    expect(warn.mock.calls.flat().filter(value => String(value).includes('assistant output conversion failed'))).toEqual([])
     const [first, second] = [...new Set(assistant(bridge.updates).map(update => update.messageId))]
     expect(first).toMatch(uuid)
     expect(second).toMatch(uuid)
@@ -313,21 +326,172 @@ describe('ACP assistant streaming', () => {
     expect([first, second]).not.toContain(messageId(bridge.updates))
   })
 
-  it('fails delivery when an image read fails after its own attempt commits', async () => {
+  it.each([false, true])('reports an unreadable committed image once (late read=%s)', async (lateRead) => {
+    const atFinish = barrier()
+    const finishRelease = barrier()
+    const imageRelease = barrier()
+    const committed = barrier()
+    const created = observeDelivery(() => Promise.resolve())
     const bridge = await start([[{ type: 'block-end', index: 0, block: missingImage }, stop]])
-    const release = Promise.withResolvers<undefined>()
-    const committed = Promise.withResolvers<undefined>()
-    bridge.attachments!.beforeRead = () => release.promise
+    const warn = vi.spyOn(bridge.ctx.logger, 'warn')
+    bridge.attachments!.beforeRead = () => imageRelease.promise
+    bridge.ctx.on('agent/request-finish', async (_request, next) => {
+      atFinish.resolve()
+      await finishRelease.promise
+      return next()
+    })
     bridge.ctx.on('session/event', (_session, event) => {
-      if (event.type === 'assistant/message') committed.resolve(undefined)
+      if (event.type === 'assistant/message') committed.resolve()
     })
     const sessionId = await newSession(bridge, optIn)
     const rejected = expect(prompt(bridge, sessionId)).rejects.toThrow(/assistant output delivery failed: cannot deliver assistant image/)
     try {
+      await reached(atFinish.promise, 'model finish')
+      if (!lateRead) {
+        imageRelease.resolve()
+        await (await created).drainUpdates()
+        expect(warn.mock.calls.flat().filter(value => String(value).includes('assistant output conversion failed'))).toEqual([])
+      }
+      finishRelease.resolve()
       await reached(committed.promise, 'image commit')
     } finally {
-      release.resolve(undefined)
+      finishRelease.resolve()
+      imageRelease.resolve()
       await rejected
+    }
+    expect(warn.mock.calls.flat().filter(value => String(value).includes('assistant output conversion failed'))).toHaveLength(1)
+  })
+
+  it.each([
+    { label: 'only good image', flag: true, good: true, keepsText: false, hook: false, lateRead: false },
+    { label: 'only bad image', flag: true, good: false, keepsText: false, hook: false, lateRead: false },
+    { label: 'text and good image', flag: true, good: true, keepsText: true, hook: false, lateRead: false },
+    ...[false, true].flatMap(hook => [false, true].map(lateRead => ({
+      label: `text and bad image, hook=${hook}, late read=${lateRead}`, flag: true, good: false, keepsText: true, hook, lateRead,
+    }))),
+    ...[false, true].map(hook => ({
+      label: `default text and bad image, hook=${hook}`, flag: false, good: false, keepsText: true, hook, lateRead: false,
+    })),
+  ])('commits only retained content when cancelling after finish: $label', async ({ flag, good, keepsText, hook, lateRead }) => {
+    const atFinish = barrier()
+    const aborted = barrier()
+    const finishRelease = barrier()
+    const imageRelease = barrier()
+    const committed = barrier()
+    const created = observeDelivery(() => Promise.resolve())
+    const script: StreamChunk[][] = []
+    const bridge = await start(script)
+    const warn = vi.spyOn(bridge.ctx.logger, 'warn')
+    const attachments = bridge.attachments!
+    const block = good
+      ? { type: 'image' as const, attachment: await attachments.saveImage({ data: Uint8Array.of(1), mediaType: 'image/png' }) }
+      : missingImage
+    attachments.beforeRead = () => imageRelease.promise
+    script.push([...keepsText ? [end(0, 'kept')] : [], imageEnd(1, block), stop])
+    bridge.ctx.on('agent/request-finish', async ({ signal }, next) => {
+      signal.addEventListener('abort', aborted.resolve, { once: true })
+      atFinish.resolve()
+      await finishRelease.promise
+      return next()
+    })
+    const sessionId = await newSession(bridge, { streamAssistantChunks: flag })
+    const agent = agentOf(bridge, sessionId)
+    bridge.ctx.on('session/event', (session, event) => {
+      if (session === agent.session && (event.type === 'assistant/message' || event.type === 'assistant/attempt')) committed.resolve()
+    })
+    const pending = prompt(bridge, sessionId)
+    const outcome = pending.then(result => ({ result }), (error: unknown) => ({ error }))
+    try {
+      await reached(atFinish.promise, 'finish consumed before commit')
+      if (!lateRead) {
+        imageRelease.resolve()
+        await (await created).drainUpdates()
+        expect(text(bridge.updates)).toBe(flag ? `${keepsText ? 'kept' : ''}${good ? '[image]' : ''}` : '')
+      }
+      if (hook) agent.cancel({ kind: 'hook', reason: 'cancel after model finish' })
+      else await bridge.client.cancel({ sessionId })
+      await reached(aborted.promise, 'model cancellation at finish')
+      finishRelease.resolve()
+      await reached(committed.promise, 'interrupted settlement')
+      imageRelease.resolve()
+      expect(await outcome).toMatchObject({ result: { stopReason: hook ? 'end_turn' : 'cancelled' } })
+      expect(warn.mock.calls.flat().filter(value => String(value).includes('assistant output conversion failed'))).toEqual([])
+      const events = (await agent.session.readEvents()).filter(e => e.type === 'assistant/message' || e.type === 'assistant/attempt')
+      expect(events).toHaveLength(1)
+      if (keepsText) {
+        expect(events[0]).toMatchObject({
+          type: 'assistant/message', data: { interrupted: true, message: { content: [{ type: 'text', text: 'kept' }] } },
+        })
+      } else expect(events[0]?.type).toBe('assistant/attempt')
+      await bridge.client.closeSession({ sessionId })
+      bridge.updates.length = 0
+      await bridge.client.loadSession({ cwd, sessionId, mcpServers: [] })
+      expect(text(bridge.updates)).toBe(keepsText ? 'kept' : '')
+    } finally {
+      finishRelease.resolve()
+      imageRelease.resolve()
+      await outcome
+    }
+  })
+
+  it.each([false, true])('keeps an in-flight image on its failed attempt (cancel=%s)', async (cancel) => {
+    const script: StreamChunk[][] = []
+    const readStarted = barrier()
+    const readRelease = barrier()
+    const retryStarted = barrier()
+    const retryRelease = barrier()
+    const aborted = barrier()
+    const recovered = barrier()
+    const bridge = await start(script)
+    const attachments = bridge.attachments!
+    const attachment = await attachments.saveImage({ data: Uint8Array.of(1), mediaType: 'image/png' })
+    attachments.beforeRead = () => {
+      readStarted.resolve()
+      return readRelease.promise
+    }
+    script.push([
+      end(0, 'old'), imageEnd(1, { type: 'image', attachment }),
+      { type: 'finish', reason: { kind: 'error', failure: { message: 'retry', code: 'PROVIDER_ERROR' } } },
+    ], [end(0, 'recovered'), stop])
+    bridge.ctx.on('agent/request-finish', ({ reason, signal }, next) => {
+      if (reason.kind !== 'error') return next()
+      signal.addEventListener('abort', aborted.resolve, { once: true })
+      return Promise.resolve({ kind: 'retry', beforeResend: async () => {
+        retryStarted.resolve()
+        await retryRelease.promise
+      } })
+    })
+    const sessionId = await newSession(bridge, optIn)
+    const agent = agentOf(bridge, sessionId)
+    bridge.ctx.on('session/event', (session, event) => {
+      if (session === agent.session && event.type === 'assistant/message') recovered.resolve()
+    })
+    const pending = prompt(bridge, sessionId)
+    const outcome = pending.then(result => ({ result }), (error: unknown) => ({ error }))
+    try {
+      await reached(readStarted.promise, 'failed attempt image read')
+      await reached(retryStarted.promise, 'failed attempt settled before retry')
+      if (cancel) {
+        await bridge.client.cancel({ sessionId })
+        await reached(aborted.promise, 'cancellation during retry')
+      }
+      retryRelease.resolve()
+      if (!cancel) await reached(recovered.promise, 'retry committed with the old image still reading')
+      readRelease.resolve()
+      expect(await outcome).toMatchObject({ result: { stopReason: cancel ? 'cancelled' : 'end_turn' } })
+      expect(bridge.adapter.requests).toHaveLength(cancel ? 1 : 2)
+      expect(text(bridge.updates)).toBe(cancel ? 'old[image]' : 'old[image]recovered')
+      const updates = assistant(bridge.updates)
+      expect(updates[1]?.messageId).toBe(updates[0]?.messageId)
+      if (!cancel) expect(updates[2]?.messageId).not.toBe(updates[0]?.messageId)
+      await bridge.client.closeSession({ sessionId })
+      bridge.updates.length = 0
+      await bridge.client.loadSession({ cwd, sessionId, mcpServers: [] })
+      expect(text(bridge.updates)).toBe(cancel ? '' : 'recovered')
+    } finally {
+      retryRelease.resolve()
+      readRelease.resolve()
+      await outcome
     }
   })
 
@@ -394,28 +558,76 @@ describe('ACP assistant streaming', () => {
     expect(assistant(bridge.updates)).toHaveLength(3 + 2 * runs)
   })
 
-  it('returns cancelled while a later autonomous notification is still blocked', async () => {
-    const firstSent = Promise.withResolvers<undefined>()
-    const firstRelease = Promise.withResolvers<undefined>()
-    const laterSent = Promise.withResolvers<undefined>()
-    const laterRelease = Promise.withResolvers<undefined>()
-    void observeDelivery(async ({ update }) => {
-      if (update.sessionUpdate !== 'agent_message_chunk' || update.content.type !== 'text') return
-      if (update.content.text === 'partial') {
-        firstSent.resolve(undefined)
-        await firstRelease.promise
-      } else if (update.content.text === 'autonomous') {
-        laterSent.resolve(undefined)
-        await laterRelease.promise
+  it.each([
+    { flag: true, blocked: true, id: 77 }, { flag: false, blocked: true, id: 77 },
+    { flag: true, blocked: true, id: null }, { flag: false, blocked: true, id: null },
+    { flag: true, blocked: false, id: 'prompt' }, { flag: false, blocked: false, id: 'prompt' },
+  ])('writes cancelled ahead of later output (stream=$flag, blocked=$blocked, id=$id)', async ({ flag, blocked, id }) => {
+    const modelReady = barrier()
+    const firstSent = barrier()
+    const firstRelease = barrier()
+    const cancellationStarted = barrier()
+    const cancellationRelease = barrier()
+    const laterOffered = barrier()
+    const laterSent = barrier()
+    const laterRelease = barrier()
+    const autonomousCommit = barrier()
+    const order: string[] = []
+    void observeDelivery(({ update }) => {
+      if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text' && update.content.text === 'autonomous') {
+        laterOffered.resolve()
+      }
+      return Promise.resolve()
+    })
+    const bridge = await start(['hang', [end(0, 'autonomous'), stop], textResponse('next')], {
+      async beforeAgentWrite(line) {
+        if (line.includes('"text":"partial"')) {
+          order.push('partial')
+          firstSent.resolve()
+          if (blocked) await firstRelease.promise
+        } else if (line.includes('"text":"autonomous"')) {
+          order.push('autonomous')
+          laterSent.resolve()
+          await laterRelease.promise
+        } else if (line.includes('"stopReason":"cancelled"')) {
+          expect(JSON.parse(line)).toMatchObject({ id, result: { stopReason: 'cancelled' } })
+          order.push('cancelled')
+          cancellationStarted.resolve()
+          await cancellationRelease.promise
+        } else if (line.includes('"id":null') && line.includes('"error"')) {
+          order.push('unrelated error')
+        }
+      },
+    })
+    const stream = bridge.adapter.stream.bind(bridge.adapter)
+    let first = true
+    vi.spyOn(bridge.adapter, 'stream').mockImplementation(async function* (options) {
+      if (!first) {
+        yield* stream(options)
+        return
+      }
+      first = false
+      for await (const chunk of stream(options)) {
+        if (chunk.type === 'text-delta') {
+          yield blocked || flag ? chunk : { ...chunk, text: ' ' }
+          modelReady.resolve()
+        } else yield chunk
       }
     })
-    const bridge = await start(['hang', [end(0, 'autonomous'), stop], textResponse('next')])
-    const sessionId = await newSession(bridge, optIn)
+    const sessionId = await newSession(bridge, { streamAssistantChunks: flag })
     const agent = agentOf(bridge, sessionId)
-    const pending = prompt(bridge, sessionId)
+    bridge.ctx.on('session/event', (session, event) => {
+      if (session === agent.session && event.type === 'assistant/message' && event.data.message.content.some(
+        block => block.type === 'text' && block.text === 'autonomous',
+      )) autonomousCommit.resolve()
+    })
+    const send = (message: object) => bridge.sendClientLine(JSON.stringify({ jsonrpc: '2.0', ...message }))
+    await send({ id, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text: 'go' }] } })
     let cancelled = false
     try {
-      await reached(firstSent.promise, 'first provisional notification')
+      await reached(modelReady.promise, 'first model request')
+      if (flag) await reached(firstSent.promise, 'first provisional write')
+      if (flag && !blocked) await vi.waitFor(() => { expect(text(bridge.updates)).toBe('partial') })
       const dispose = bridge.ctx.on('agent/status', ({ agent: subject, status }) => {
         if (subject !== agent || status !== 'idle') return
         dispose()
@@ -423,18 +635,178 @@ describe('ACP assistant streaming', () => {
       })
       await bridge.client.cancel({ sessionId })
       cancelled = true
-      firstRelease.resolve(undefined)
-      await reached(laterSent.promise, 'later autonomous notification')
-      await expect(reached(pending, 'cancelled prompt response')).resolves.toMatchObject({ stopReason: 'cancelled' })
-      expect(text(bridge.updates)).toBe('partial')
+      if (blocked) await reached(firstSent.promise, 'first write behind the barrier')
+      await reached(autonomousCommit.promise, 'autonomous turn committed')
+      if (id === null) await send({})
+      firstRelease.resolve()
+      await reached(cancellationStarted.promise, 'cancelled response at the writer')
+      await reached(laterOffered.promise, 'later notification offered while the reply is still writing')
+      expect(order.at(-1)).toBe('cancelled')
+      cancellationRelease.resolve()
+      await reached(laterSent.promise, 'later autonomous write')
+      expect(order).toEqual([
+        ...flag || blocked ? ['partial'] : [], ...id === null ? ['unrelated error'] : [], 'cancelled', 'autonomous',
+      ])
+      expect(text(bridge.updates)).toBe(flag || blocked ? 'partial' : '')
     } finally {
-      firstRelease.resolve(undefined)
-      laterRelease.resolve(undefined)
+      firstRelease.resolve()
+      cancellationRelease.resolve()
+      laterRelease.resolve()
       if (!cancelled) await bridge.client.cancel({ sessionId })
-      await pending
     }
     await expect(prompt(bridge, sessionId)).resolves.toMatchObject({ stopReason: 'end_turn' })
-    expect(text(bridge.updates)).toBe('partialautonomousnext')
+    expect(text(bridge.updates)).toBe(`${flag || blocked ? 'partial' : ''}autonomousnext`)
+  })
+
+  it('delivers later prompts after cancelled settlement fails before reaching its checkpoint', async () => {
+    const descendantWait = Promise.withResolvers<boolean>()
+    const waitingForDescendants = barrier()
+    const autonomousStarted = barrier()
+    const autonomousAborted = barrier()
+    const autonomousRelease = barrier()
+    const bridge = await start([[end(0, 'first'), stop], [end(0, 'next'), stop]])
+    let firstWait = true
+    bridge.ctx.provide('subagents', {
+      drainDescendants: () => Promise.resolve(),
+      waitForTreeWork: () => {
+        if (!firstWait) return Promise.resolve(false)
+        firstWait = false
+        waitingForDescendants.resolve()
+        return descendantWait.promise
+      },
+    })
+    const stream = bridge.adapter.stream.bind(bridge.adapter)
+    let requests = 0
+    vi.spyOn(bridge.adapter, 'stream').mockImplementation(async function* (options) {
+      if (++requests !== 2) {
+        yield* stream(options)
+        return
+      }
+      options.signal!.addEventListener('abort', autonomousAborted.resolve, { once: true })
+      autonomousStarted.resolve()
+      await autonomousRelease.promise
+    })
+    const sessionId = await newSession(bridge, optIn)
+    const agent = agentOf(bridge, sessionId)
+    const rejected = expect(prompt(bridge, sessionId)).rejects.toThrow(/prompt settlement failed: test descendant wait failed/)
+    try {
+      await reached(waitingForDescendants.promise, 'the first prompt waiting for descendants')
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'late work' }], source: { kind: 'user' } }))
+      await reached(autonomousStarted.promise, 'autonomous work started while the prompt waits')
+      await bridge.client.cancel({ sessionId })
+      await reached(autonomousAborted.promise, 'autonomous work cancelled, cleanup still blocked')
+      expect(agent.status).toBe('running')
+      descendantWait.reject(new Error('test descendant wait failed'))
+      await reached(rejected, 'original prompt error delivered before cancellation cleanup')
+      autonomousRelease.resolve()
+      await agent.whenIdle()
+      await expect(reached(prompt(bridge, sessionId), 'next prompt to deliver')).resolves.toMatchObject({ stopReason: 'end_turn' })
+      expect(text(bridge.updates)).toBe('firstnext')
+    } finally {
+      autonomousRelease.resolve()
+      descendantWait.resolve(false)
+      await bridge.closeClientTransport()
+    }
+  })
+
+  it.each([false, true])('flushes interrupted output after inbound disconnect (write fails=%s)', async (writeFails) => {
+    const writeStarted = barrier()
+    const writeRelease = barrier()
+    const autonomousCommit = barrier()
+    const bridge = await start(['hang', [end(0, 'autonomous'), stop]], {
+      async beforeAgentWrite(line) {
+        if (!line.includes('"text":"partial"')) return
+        writeStarted.resolve()
+        await writeRelease.promise
+        if (writeFails) throw new Error('test output disconnected')
+      },
+    })
+    const sessionId = await newSession(bridge, optIn)
+    const agent = agentOf(bridge, sessionId)
+    bridge.ctx.on('session/event', (session, event) => {
+      if (session === agent.session && event.type === 'assistant/message' && event.data.interrupted !== true) {
+        autonomousCommit.resolve()
+      }
+    })
+    const dispose = bridge.ctx.on('agent/status', ({ agent: subject, status }) => {
+      if (subject !== agent || status !== 'idle') return
+      dispose()
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'late work' }], source: { kind: 'user' } }))
+    })
+    try {
+      await bridge.sendClientLine(JSON.stringify({
+        jsonrpc: '2.0', id: 'disconnect', method: 'session/prompt',
+        params: { sessionId, prompt: [{ type: 'text', text: 'go' }] },
+      }))
+      await reached(writeStarted.promise, 'in-flight partial write')
+      await bridge.client.cancel({ sessionId })
+      await reached(autonomousCommit.promise, 'output queued behind cancellation')
+      if (writeFails) await bridge.abortClientTransport()
+      else await bridge.closeClientTransport()
+      expect(agentOf(bridge, sessionId)).toBe(agent)
+      writeRelease.resolve()
+      await vi.waitFor(() => { expect(agentOf(bridge, sessionId)).toBeUndefined() })
+      const reopened = await makeBridgeHarness({ persistenceRoot: bridge.persistenceRoot })
+      try {
+        await reopened.client.initialize({ protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
+        await reopened.client.loadSession({ cwd, sessionId, mcpServers: [] })
+        expect(text(reopened.updates)).toBe('partialautonomous')
+        const events = (await agentOf(reopened, sessionId).session.readEvents()).filter(e => e.type === 'assistant/message')
+        expect(events.map(event => event.data.interrupted === true)).toEqual([true, false])
+      } finally {
+        await reopened.dispose()
+      }
+    } finally {
+      writeRelease.resolve()
+    }
+  })
+
+  it.each([
+    { close: false, independent: false }, { close: false, independent: true },
+    { close: true, independent: false }, { close: true, independent: true },
+  ])('releases a default session with no pending updates (close=$close, independent write=$independent)', async ({ close, independent }) => {
+    const modelReady = barrier()
+    const writeStarted = barrier()
+    const writeRelease = barrier()
+    const bridge = await start(['hang'], {
+      async beforeAgentWrite(line) {
+        if (!line.includes(independent ? '"sessions":' : '"stopReason":"cancelled"')) return
+        writeStarted.resolve()
+        await writeRelease.promise
+      },
+    })
+    const stream = bridge.adapter.stream.bind(bridge.adapter)
+    vi.spyOn(bridge.adapter, 'stream').mockImplementation(async function* (options) {
+      for await (const chunk of stream(options)) {
+        if (chunk.type === 'text-delta') {
+          yield { ...chunk, text: ' ' }
+          modelReady.resolve()
+        } else yield chunk
+      }
+    })
+    const sessionId = await newSession(bridge)
+    const pending = prompt(bridge, sessionId)
+    const outcome = pending.then(result => ({ result }), (error: unknown) => ({ error }))
+    let list: Promise<unknown> | undefined
+    let disposal: Promise<unknown> | undefined
+    try {
+      await reached(modelReady.promise, 'first default model delta')
+      if (independent) {
+        list = Promise.resolve(bridge.client.listSessions({ cwd }))
+        await reached(writeStarted.promise, 'independent response holds the writer')
+      }
+      disposal = Promise.resolve(close ? bridge.client.closeSession({ sessionId }) : bridge.acpFiber.dispose())
+      await reached(writeStarted.promise, 'writer held during teardown')
+      await vi.waitFor(() => { expect(agentOf(bridge, sessionId)).toBeUndefined() })
+      if (!close) await reached(disposal, 'local plugin disposal without the wire')
+      expect(text(bridge.updates)).toBe('')
+    } finally {
+      writeRelease.resolve()
+      await list
+      await disposal
+      if (disposal === undefined) await bridge.client.cancel({ sessionId })
+      expect(await outcome).toMatchObject({ result: { stopReason: 'cancelled' } })
+    }
   })
 
   it('keeps concurrent sessions separate and never forwards delegated assistant chunks', async () => {
