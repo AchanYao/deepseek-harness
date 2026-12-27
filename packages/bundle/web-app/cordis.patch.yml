@@ -54,6 +54,10 @@
     # Session-menu application choices over Host resolution on macOS, Windows,
     # and Linux. An empty catalog hides the action. The Host routes and browser
     # controls also serve the file-tree directory opener.
+    # Durable Host storage and index-injected bootstrap for browser UI preferences.
+    - id: client-preferences
+      name: '@deepseek-ai/dsh-host-client-preferences'
+
     - id: open-in-app
       name: '@deepseek-ai/dsh-host-open-in-app'
       config:

@@ -330,6 +330,8 @@
       "@deepseek-ai/dsh-host-authentication-session/src/*": ["./packages/host/authentication-session/src/*"],
       "@deepseek-ai/dsh-host-authentication-desktop": ["./packages/host/authentication-desktop/src/index.ts"],
       "@deepseek-ai/dsh-host-authentication-desktop/src/*": ["./packages/host/authentication-desktop/src/*"],
+      "@deepseek-ai/dsh-host-client-preferences": ["./packages/host/client-preferences/src/index.ts"],
+      "@deepseek-ai/dsh-host-client-preferences/src/*": ["./packages/host/client-preferences/src/*"],
       "@deepseek-ai/dsh-plugin-manager": ["./packages/boot/plugin-manager/src"],
       "@deepseek-ai/dsh-plugin-manager/catalog": ["./packages/boot/plugin-manager/src/catalog.ts"],
       "@deepseek-ai/dsh-plugin-manager/diagnostic": ["./packages/boot/plugin-manager/src/diagnostic.ts"],

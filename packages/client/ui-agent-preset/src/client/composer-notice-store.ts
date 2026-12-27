@@ -9,7 +9,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
  * from then on in every Session; unavailable storage only disables persistence.
  */
 export function createComposerNoticeStore(): SnapshotStore<boolean> {
-  return createSnapshotStore(false, { persist: { name: 'dsh.agent-preset.composer-notice-dismissed' } })
+  return createSnapshotStore(false, { persist: { name: 'dsh.agent-preset.composer-notice-dismissed', storage: 'host' } })
 }
 
 /**

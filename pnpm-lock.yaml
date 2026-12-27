@@ -3976,6 +3976,9 @@ importers:
       '@deepseek-ai/dsh-host-authentication-session':
         specifier: workspace:*
         version: link:../../host/authentication-session
+      '@deepseek-ai/dsh-host-client-preferences':
+        specifier: workspace:*
+        version: link:../../host/client-preferences
       '@deepseek-ai/dsh-host-directory-picker-auto':
         specifier: workspace:*
         version: link:../../host/directory-picker-auto
@@ -17330,6 +17333,25 @@ importers:
       ws:
         specifier: ^8.21.3
         version: 8.21.3
+
+  packages/host/client-preferences:
+    dependencies:
+      zod:
+        specifier: 4.6.6
+        version: 4.6.6
+    devDependencies:
+      '@deepseek-ai/cordis':
+        specifier: workspace:~
+        version: link:../../../vendor/cordis
+      '@deepseek-ai/dsh-host-webserver':
+        specifier: workspace:*
+        version: link:../webserver
+      '@deepseek-ai/dsh-storage-domain':
+        specifier: workspace:*
+        version: link:../../storage/storage-domain
+      '@deepseek-ai/dsh-typert-protocol':
+        specifier: workspace:*
+        version: link:../../typert/protocol
 
   packages/host/device-hub:
     dependencies:

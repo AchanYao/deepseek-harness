@@ -1,4 +1,5 @@
-/** Browser-local recently selected IANA time zones. */
+/** Host-synced recently selected IANA time zones. */
+import { readHostPreference, writeHostPreference } from '@deepseek-ai/dsh-client-store'
 
 const STORAGE_KEY = 'dsh.schedule.recent-time-zones.v1'
 const LIMIT = 5
@@ -14,10 +15,9 @@ function defaults(system: string): readonly string[] {
  * @returns recent IANA zones in most-recent-first order.
  */
 export function loadRecentTimeZones(system: string): readonly string[] {
-  if (typeof localStorage === 'undefined') return defaults(system)
+  const raw = readHostPreference(STORAGE_KEY)
+  if (raw === null) return defaults(system)
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw === null) return defaults(system)
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return defaults(system)
     const zones = [...new Set(parsed.filter((value): value is string => typeof value === 'string' && value !== ''))]
@@ -35,12 +35,6 @@ export function loadRecentTimeZones(system: string): readonly string[] {
  */
 export function rememberTimeZone(recent: readonly string[], zone: string): readonly string[] {
   const next = [zone, ...recent.filter(value => value !== zone)].slice(0, LIMIT)
-  if (typeof localStorage !== 'undefined') {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
-    } catch (_storageUnavailable) {
-      // A private or full browser store must not block editing the rule.
-    }
-  }
+  writeHostPreference(STORAGE_KEY, JSON.stringify(next))
   return next
 }

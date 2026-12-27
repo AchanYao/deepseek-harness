@@ -437,6 +437,7 @@
     { "path": "./packages/host/frontend-static" },
     { "path": "./packages/host/authentication-session/tsconfig.host.json" },
     { "path": "./packages/host/authentication-desktop" },
+    { "path": "./packages/host/client-preferences" },
     { "path": "./packages/host/open-in-app" },
     { "path": "./packages/host/plugin-inventory" },
     { "path": "./packages/boot/plugin-manager" },

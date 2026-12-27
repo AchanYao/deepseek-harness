@@ -113,7 +113,7 @@ export function sectionSource(
   ctx: ClientContext,
   registeredActivities?: ObservableSnapshot<readonly SessionPanelActivity[]>,
 ): SectionSource {
-  const stored = createSnapshotStore<unknown>([], { persist: { name: SECTION_ORDER_STORAGE_KEY } })
+  const stored = createSnapshotStore<unknown>([], { persist: { name: SECTION_ORDER_STORAGE_KEY, storage: 'host' } })
   let version = -1
   let revision = -1
   let choice: unknown

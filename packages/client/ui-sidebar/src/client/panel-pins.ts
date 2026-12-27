@@ -32,7 +32,7 @@ function unpinnedPanels(value: unknown): readonly string[] {
  * @returns Validated unpinned panel ids and the pin mutation.
  */
 export function createPanelPins(): PanelPins {
-  const store = createSnapshotStore<unknown>({ unpinned: NO_PANELS }, { persist: { name: STORAGE_KEY } })
+  const store = createSnapshotStore<unknown>({ unpinned: NO_PANELS }, { persist: { name: STORAGE_KEY, storage: 'host' } })
   return {
     unpinned: { getSnapshot: () => unpinnedPanels(store.getSnapshot()), subscribe: listener => store.subscribe(listener) },
     setPinned: (id, pinned) => {
