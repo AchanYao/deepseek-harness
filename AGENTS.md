@@ -2,33 +2,13 @@
 
 DeepSeek Harness is an all-plugin Cordis agent harness. Read [docs/architecture.md](docs/architecture.md) before changing `packages/`; follow [docs/AGENTS.md](docs/AGENTS.md) for documentation.
 
-## Fork policy: upstream sync checklist
+## Fork policy: upstream sync and no telemetry
 
-Follow [FORK_UPSTREAM_SYNC.md](FORK_UPSTREAM_SYNC.md) end-to-end on every upstream pull or merge. It consolidates the merge discipline, fork invariants, companion plugin audit, verification gates, local profile migration, and delivery checks for this fork.
+Follow [FORK_UPSTREAM_SYNC.md](FORK_UPSTREAM_SYNC.md) end-to-end on every upstream pull, merge, or rebase; it holds the authoritative deleted-package lists, header/endpoint grep rules, companion plugin audit, and verification gates. Keep all telemetry, analytics, feedback, session/plugin-upload, and notification packages deleted, strip all wire identifiers and egress endpoints, and preserve auto-update, plugin market, core DeepSeek account/LLM inference, and historical session-format readers.
 
-## Fork policy: no telemetry or third-party data egress
+## Fork policy: session-based authentication
 
-On every upstream pull, merge or rebase, audit and remove all telemetry, analytics, session/plugin uploads, in-app feedback, notification tracking and other third-party data egress before committing or building.
-
-- **Keep deleted**: `packages/telemetry/otel`, `packages/identity/anonymous-user-id`, `packages/feedback/{command-feedback,message-feedback}`, `packages/session/{session-telemetry,session-telemetry-otel,session-log-deepseek}`, `packages/host/product-telemetry-otel`, `packages/client/{product-analytics,ui-settings-session-log,ui-message-feedback,ui-account-notifications}`, and `packages/llm/{deepseek-llm-api-extensions,plugin-package-inventory-deepseek}` and any new equivalents.
-- **Strip wire identifiers and egress endpoints**: remove `x-deepseek-harness-user-id`, `x-deepseek-harness-session-id`, `dsh_session_log`, `dsh_plugin_packages`, `DSH_USER_AGENT_SUFFIX` (`dsh-profile/...`), `DSH_TELEMETRY_*`, OTLP collectors (`dsh-otel-collector.deepseeksvc.com`), Feishu feedback forms (`trtgsjkv6r.feishu.cn`), Desktop `deviceInfo` collection (`apps/desktop/src/device-info.ts`), and `/api/v0/users/notifications/*` polling or event reporting.
-- **Remove references** from bundle `cordis.patch.yml`, `package.json` (including `python/sdk-runtime/package.json`), `tsconfig*.json`, `apps/{cli,desktop,web}`, client UI packages, `api/remotes`, `liveshare`, `scripts/`, and tests; regenerate catalogs (`gen-cordis-catalog`, `gen-client-catalog`, `gen-config-catalog`, `gen-plugin-packages`).
-- **Preserve** Desktop auto-update, plugin market index and npm registry probe, core DeepSeek account sign-in/profile/balance/logout, core LLM inference (including `x-deepseek-harness-compact`), and historical session-format readers (`known-event-types.ts`, `packages/session/session-format-v*`) so existing local sessions still open.
-- **After every sync**: run `typecheck`, `verify-cordis-config`, `gen-tsconfig-paths --check`, `verify-client-ui-i18n`, catalog `--check` scripts, and grep `packages/` and `apps/` for forbidden production endpoints, headers and services.
-
-## Fork policy: session-based authentication (no legacy token or remote-connection auth)
-
-On every upstream pull, merge or rebase, protect the fork's server-authoritative session authentication and verify that no legacy authentication entry point, implicit fallback, or anonymous bypass is reintroduced before committing or building.
-
-- **Keep deleted**: `packages/host/authentication-token`, `packages/client/remote-connection`, `CONNECT_PATH` (`/connect`), launch-token `?token=` URL exchange, `POST /?login=qr` QR login, anonymous `/pairing/*` pairing routes, legacy `dsh-auth-*` / `dsh-remote-*` verification, and any new upstream equivalents.
-- **Preserve fork authentication components**: keep `packages/host/authentication-session` (`@deepseek-ai/dsh-host-authentication-session`) as the sole Web `AuthenticationProvider` in `packages/bundle/web-app/cordis.patch.yml` and `packages/bundle/web-app/package.json`, preserve `dsh auth` CLI dispatch in `apps/cli/src/{args,bin}.ts`, keep `security-sessions` navigation icon mapping in `packages/client/ui-settings-general/src/client/SettingsRoot.tsx`, and keep browser HTTP 401 login redirection in `packages/client/connection/src/client/rpc.ts`.
-- **Enforce non-negotiable security boundaries**:
-  - `packages/host/frontend-static/src/index.ts` (all fallback assets) and `packages/client/modules/src/index.ts` (`/plugins/*`) MUST stay `auth: 'required'` (never revert to `'anonymous'`).
-  - Every `/api/*` route (including `/api/auth/*`) and `/api/remote.mux` WebSocket upgrade MUST stay `auth: 'required'` with zero anonymous exemptions. Only `/`, `/auth/login`, and `/auth/login/totp` accept unauthenticated traffic (still gated by `isTrustedApiRequest` Host/Origin/Fetch-Metadata checks).
-  - Uninitialized credential store MUST stay fail-closed (reject logins with HTTP 503 until `dsh auth set-user <username>` creates an account; never add default credentials, auto-login, or token fallbacks).
-  - Keep `scrypt` password hashing (behind bounded concurrency + fail-fast `AUTH_BUSY` load shedding), AES-256-GCM encrypted TOTP secrets (`0600` files in `0700` dir), SQLite opaque sessions storing only `SHA-256` token digests (unlimited parallel sessions), monotonic SQLite TOTP anti-replay, bounded dual-dimension IP/username brute-force rate limiting (preserving active lockouts under random-key floods), and atomic SQLite deletion before immediate `PeerScope` disposal and WebSocket socket destruction on logout/revocation.
-  - Keep `packages/host/authentication-desktop` strictly scoped to Electron `apps/desktop-host` IPC; never mount it in Web profiles.
-- **After every sync**: run `pnpm run verify-fork-auth` in addition to `typecheck`, `verify-cordis-config`, `verify-tsconfig-paths`, `verify-client-ui-i18n`, and catalog `--check` scripts; inspect every merge touching `webserver`, `frontend-static`, `client-modules`, `client-connection`, `web-app`, `apps/cli`, or `ui-settings-general` for silent auth regressions.
+Keep `packages/host/authentication-session` as the sole Web `AuthenticationProvider`, keep legacy token/QR/pairing auth deleted, keep `/api/*`, `/api/remote.mux`, `/plugins/*`, and static fallback assets `auth: 'required'`, keep uninitialized credentials fail-closed (HTTP 503), and keep `authentication-desktop` Electron-only. Full security boundaries live in [FORK_UPSTREAM_SYNC.md](FORK_UPSTREAM_SYNC.md). After every sync, run `pnpm run verify-fork-auth`, `typecheck`, `verify-cordis-config`, `verify-tsconfig-paths`, `verify-client-ui-i18n`, catalog `--check` scripts, and forbidden telemetry grep.
 
 ## Coding standards
 

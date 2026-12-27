@@ -22,11 +22,12 @@ Standard operating checklist for syncing `seefs001/deepseek-harness` with upstre
 
 ### Zero Telemetry and Third-Party Data Egress
 
-- [ ] Keep all deleted telemetry, analytics, feedback, remote-config, session-upload, and notification packages removed (resolve all `DU` conflicts cleanly) and remove any new upstream equivalents listed under `AGENTS.md`.
+- [ ] Keep deleted (resolve all `DU` conflicts cleanly) and remove any new upstream equivalents: `packages/telemetry/otel`, `packages/identity/anonymous-user-id`, `packages/feedback/{command-feedback,message-feedback}`, `packages/session/{session-telemetry,session-telemetry-otel,session-log-deepseek}`, `packages/host/product-telemetry-otel`, `packages/client/{product-analytics,ui-settings-session-log,ui-message-feedback,ui-account-notifications}`, and `packages/llm/{deepseek-llm-api-extensions,plugin-package-inventory-deepseek}`.
+- [ ] Remove references from bundle `cordis.patch.yml`, `package.json` (including `python/sdk-runtime/package.json`), `tsconfig*.json`, `apps/{cli,desktop,web}`, client UI packages, `api/remotes`, `liveshare`, `scripts/`, and tests; regenerate catalogs.
 - [ ] Grep `packages/` and `apps/` for forbidden headers, wire identifiers, endpoints, and environment variables:
   - `x-deepseek-harness-user-id`, `x-deepseek-harness-session-id`
   - `dsh_session_log`, `dsh_plugin_packages`
-  - `DSH_USER_AGENT_SUFFIX`, `DSH_TELEMETRY_`
+  - `DSH_USER_AGENT_SUFFIX` (`dsh-profile/...`), `DSH_TELEMETRY_`
   - `dsh-otel-collector.deepseeksvc.com`, `trtgsjkv6r.feishu.cn`
   - `apps/desktop/src/device-info.ts`, `/api/v0/users/notifications`
 - [ ] Confirm preserved boundaries remain intact: Desktop auto-update, plugin market index and npm registry probe, core DeepSeek account sign-in/profile/balance/logout, core LLM inference (including `x-deepseek-harness-compact`), and historical session-format readers (`known-event-types.ts`, `packages/session/session-format-v*`).
@@ -34,11 +35,13 @@ Standard operating checklist for syncing `seefs001/deepseek-harness` with upstre
 ### Session-Based Authentication
 
 - [ ] Run `pnpm run verify-fork-auth`.
+- [ ] Keep deleted: `packages/host/authentication-token`, `packages/client/remote-connection`, `CONNECT_PATH` (`/connect`), launch-token `?token=` URL exchange, `POST /?login=qr` QR login, anonymous `/pairing/*` routes, legacy `dsh-auth-*` / `dsh-remote-*` verification, and any new upstream equivalents.
+- [ ] Preserve fork auth components: `packages/host/authentication-session` as the sole Web `AuthenticationProvider` in `packages/bundle/web-app/{cordis.patch.yml,package.json}`, `dsh auth` CLI dispatch in `apps/cli/src/{args,bin}.ts`, `security-sessions` navigation icon in `packages/client/ui-settings-general/src/client/SettingsRoot.tsx`, and HTTP 401 login redirection in `packages/client/connection/src/client/rpc.ts`.
 - [ ] Manually inspect every merged diff touching `webserver`, `frontend-static`, `client-modules`, `client-connection`, `web-app`, `apps/cli`, or `ui-settings-general` for silent auth regressions:
-  - `/api/*`, `/api/remote.mux`, `/plugins/*`, and static fallback assets stay `auth: 'required'` with zero `anonymous` exemptions.
-  - Uninitialized credential store remains fail-closed (HTTP 503 until `dsh auth set-user <username>` creates an account).
-  - `packages/host/authentication-desktop` stays scoped strictly to Electron IPC and is never mounted in Web profiles.
-  - No legacy launch-token (`?token=`, `CONNECT_PATH`), QR login (`login=qr`), or anonymous `/pairing/*` routes reappear.
+  - `packages/host/frontend-static/src/index.ts` (all fallback assets), `packages/client/modules/src/index.ts` (`/plugins/*`), every `/api/*` route (including `/api/auth/*`), and `/api/remote.mux` WebSocket upgrades stay `auth: 'required'` with zero `anonymous` exemptions. Only `/`, `/auth/login`, and `/auth/login/totp` accept unauthenticated traffic (gated by `isTrustedApiRequest` Host/Origin/Fetch-Metadata checks).
+  - Uninitialized credential store remains fail-closed (HTTP 503 until `dsh auth set-user <username>` creates an account; never add default credentials, auto-login, or token fallbacks).
+  - Keep `scrypt` password hashing (bounded concurrency + fail-fast `AUTH_BUSY` load shedding), AES-256-GCM encrypted TOTP secrets (`0600` files in `0700` dir), SQLite opaque sessions storing only `SHA-256` token digests (unlimited parallel sessions), monotonic SQLite TOTP anti-replay, bounded dual-dimension IP/username brute-force rate limiting, and atomic SQLite deletion before immediate `PeerScope` disposal and WebSocket socket destruction on logout/revocation.
+  - `packages/host/authentication-desktop` stays scoped strictly to Electron `apps/desktop-host` IPC and is never mounted in Web profiles.
 
 ### Fork Extensions and Host Restraint
 
