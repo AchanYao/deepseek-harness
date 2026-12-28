@@ -13,6 +13,25 @@ import { freeze, produce } from 'immer'
 import type {
   ActionsDecl, BakedActions, ObservableSnapshot, StoreHandle, StoreInstance, StoreSpec,
 } from './contract.ts'
+import {
+  isHostPreferencesActive,
+  readHostPreference,
+  removeHostPreference,
+  subscribeHostPreference,
+  writeHostPreference,
+  type PersistStorage,
+} from './host-preferences.ts'
+
+export {
+  hostPreferencesRuntime,
+  isHostPreferencesActive,
+  readHostPreference,
+  removeHostPreference,
+  subscribeHostPreference,
+  writeHostPreference,
+  type HostPreferencesRuntime,
+  type PersistStorage,
+} from './host-preferences.ts'
 
 // Store contract types are ui-slots authority; re-exported beside the engine
 // so store consumers get one import path.
@@ -130,12 +149,12 @@ function rafBatch(notify: () => void): () => void {
  * @returns the store.
  */
 export function createSnapshotStore<T>(
-  init: T, opts?: { flush?: 'raf' | 'sync'; persist?: { name: string } }): SnapshotStore<T> {
+  init: T, opts?: { flush?: 'raf' | 'sync'; persist?: { name: string; storage?: PersistStorage } }): SnapshotStore<T> {
   // Immer enters through produce() in update() below (identical semantics to
   // the immer middleware without its setState-signature mutator generics).
   const withSelector = subscribeWithSelector(() => init)
   const api: StoreApi<T> = createStore<T>()(withSelector)
-  if (opts?.persist) attachPersistence(api, opts.persist.name)
+  if (opts?.persist) attachPersistence(api, opts.persist.name, opts.persist.storage ?? 'local')
 
   let subscribe = (fn: () => void) => api.subscribe(() => {
     notifySubscribers([fn], '[client-store]')
@@ -172,7 +191,51 @@ export function createSnapshotStore<T>(
  * because the corruption happens before serialization. Storage failures
  * (quota, private mode) only disable persistence, never break the store.
  */
-function attachPersistence<T>(api: StoreApi<T>, name: string): void {
+function attachPersistence<T>(api: StoreApi<T>, name: string, storage: PersistStorage): void {
+  if (storage === 'host') {
+    if (!isHostPreferencesActive() && typeof localStorage === 'undefined') return
+    try {
+      const raw = readHostPreference(name)
+      if (raw !== null) {
+        api.setState(devFreeze(JSON.parse(raw) as T), true)
+      }
+    } catch (error) {
+      console.error(`snapshot store '${name}' rehydration failed:`, error)
+    }
+    let writingSelf = false
+    let applyingExternal = false
+    api.subscribe((state) => {
+      if (applyingExternal) return
+      writingSelf = true
+      try {
+        writeHostPreference(name, JSON.stringify(state))
+      } catch (error) {
+        console.error(`snapshot store '${name}' persistence failed:`, error)
+      } finally {
+        writingSelf = false
+      }
+    })
+    const ref = new WeakRef(api)
+    const unsubscribe = subscribeHostPreference(name, () => {
+      if (writingSelf) return
+      const target = ref.deref()
+      if (target === undefined) {
+        unsubscribe()
+        return
+      }
+      const raw = readHostPreference(name)
+      if (raw === null) return
+      applyingExternal = true
+      try {
+        target.setState(devFreeze(JSON.parse(raw) as T), true)
+      } catch (error) {
+        console.error(`snapshot store '${name}' live sync failed:`, error)
+      } finally {
+        applyingExternal = false
+      }
+    })
+    return
+  }
   // Non-browser runs (node e2e booting the client tree) have no localStorage:
   // persistence silently disables — same contract as a storage failure, minus
   // the per-store console noise a ReferenceError would produce.
@@ -251,9 +314,10 @@ export function defineStore<T, A extends ActionsDecl<T>>(
       const persistKey = decl.persist === undefined
         ? undefined
         : scopeKey === undefined ? decl.persist : `${decl.persist}.${scopeKey}`
+      const persistStorage = decl.persistStorage ?? 'local'
       const store = createSnapshotStore<T>(
         decl.init(),
-        persistKey !== undefined ? { persist: { name: persistKey } } : undefined)
+        persistKey !== undefined ? { persist: { name: persistKey, storage: persistStorage } } : undefined)
       const actions = {} as Record<string, (...params: unknown[]) => void>
       for (const key of Object.keys(decl.actions)) {
         const mutate = decl.actions[key] as (draft: T, ...params: unknown[]) => void
@@ -265,7 +329,12 @@ export function defineStore<T, A extends ActionsDecl<T>>(
         subscribe: fn => store.subscribe(fn),
         store,
         clearPersisted: () => {
-          if (persistKey === undefined || typeof localStorage === 'undefined') return
+          if (persistKey === undefined) return
+          if (persistStorage === 'host') {
+            removeHostPreference(persistKey)
+            return
+          }
+          if (typeof localStorage === 'undefined') return
           try {
             localStorage.removeItem(persistKey)
           } catch (_storageUnavailable) {

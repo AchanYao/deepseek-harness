@@ -14,6 +14,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { Config } from '../config.ts'
 import type { Tree } from '../records.ts'
 import { measureAll } from '../tasks.ts'
+import { useTimelineDockOpen } from './dock-state.ts'
 import { Progress, formatProgress } from './Progress.tsx'
 import type { createViewStore } from './store.ts'
 import type { TreeTransferActions } from './TreeTransfer.tsx'
@@ -82,11 +83,12 @@ export function TaskDock({
       .catch(() => { setFailed({ sessionId, tree: tree.id }) })
       .finally(() => { setRemoving(false) })
   }, [actions, removeTree, sessionId, tree])
+  const dockOpen = useTimelineDockOpen(sessionId)
   if (view === undefined || tree === undefined) return null
   const progress = overall?.progress ?? 0
   const removeLabel = t(removeFailed ? 'draftRemoveFailed' : 'removeDraftTree')
   return (
-    <section className="timeline-dock" aria-label={t('tasks')} data-current-tree={showingTree}>
+    <section className="timeline-dock" aria-label={t('tasks')} data-current-tree={showingTree} data-dock-open={showingTree && dockOpen ? 'true' : undefined}>
       {/* The toggle button gives keyboard access; its click reaches this handler like any other click on the bar. */}
       <div
         className="timeline-dock-bar"

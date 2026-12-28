@@ -50,22 +50,25 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
-/* Standard-size stepper with an always-visible arrow column and an external unit label. */
+/* Unified pill combining the numeric stepper, unit label, and optional expander to match sibling select controls. */
 .control {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
+  height: 36px;
+  padding: 0 8px 0 10px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-module-platform);
 }
 
 .stepper {
-  position: relative; /* the arrow column anchors to the pill's right edge */
+  position: relative; /* the arrow column anchors to the stepper's right edge */
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 72px;
-  height: 36px;
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-module-platform);
+  min-width: 44px;
+  height: 100%;
+  padding-right: 18px;
 }
 
 .value {
@@ -89,7 +92,7 @@
    accessibility tree, so keyboard focus itself triggers the reveal. */
 .arrows {
   position: absolute;
-  right: 8px;
+  right: 0;
   display: flex;
   flex-direction: column;
   gap: 2px;

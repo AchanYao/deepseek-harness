@@ -1,5 +1,5 @@
 /** Approval composer and optional correlated-detail contracts. */
-import type { ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
   PropsLocale, PropsRenderFactories, PropsRuntime,
@@ -68,12 +68,18 @@ export interface ApprovalPresentationRequest {
   readonly reason?: string
   /** Localized presentation copy; the audit reason remains unchanged. */
   readonly displayReason?: { readonly en: string; readonly [locale: string]: string }
+  /** Optional localized supporting detail (e.g. target session and workspace). */
+  readonly displayDetail?: { readonly en: string; readonly [locale: string]: string }
+  /** Whether the prompt may offer a session-scoped allowance alongside one-shot allowance. */
+  readonly allowSession?: boolean
+  /** Optional localized label for the session-scoped allowance action. */
+  readonly allowSessionLabel?: { readonly en: string; readonly [locale: string]: string }
   /** Cancellation projected from the Host waterfall. */
   readonly signal?: AbortSignal
 }
 
 /** Decisions this interactive Client presentation can return. */
-export type ApprovalDecision = 'allowed-once' | 'rejected'
+export type ApprovalDecision = 'allowed-once' | 'allowed-session' | 'rejected'
 
 let nextApprovalKey = 0
 
@@ -94,6 +100,12 @@ export class PendingApproval {
   readonly reason: string | undefined
   /** Localized presentation copy, when supplied by the asker. */
   readonly displayReason: ApprovalPresentationRequest['displayReason']
+  /** Optional localized supporting detail, when supplied by the asker. */
+  readonly displayDetail: ApprovalPresentationRequest['displayDetail']
+  /** Whether session-scoped allowance is offered by this request. */
+  readonly allowSession: boolean
+  /** Optional localized label for the session-scoped allowance button. */
+  readonly allowSessionLabel: ApprovalPresentationRequest['allowSessionLabel']
   /** Result returned by the Remote Event listener to the Host waterfall. */
   readonly result: Promise<ApprovalDecision>
 
@@ -116,6 +128,9 @@ export class PendingApproval {
     this.callId = request.callId
     this.reason = request.reason
     this.displayReason = request.displayReason
+    this.displayDetail = request.displayDetail
+    this.allowSession = request.allowSession === true
+    this.allowSessionLabel = request.allowSessionLabel
     const completion = Promise.withResolvers<ApprovalDecision>()
     this.result = completion.promise
     this.#resolve = completion.resolve
@@ -147,6 +162,9 @@ export class PendingApproval {
    */
   answer(outcome: ApprovalDecision): Promise<void> {
     return settlePendingComposer(() => {
+      if (outcome === 'allowed-session' && !this.allowSession) {
+        throw new Error(`pending approval ${this.key} does not accept allowed-session`)
+      }
       this.finish(() => { this.#resolve(outcome) })
     }, 'pending approval settlement failed')
   }
@@ -225,6 +243,13 @@ export interface ApprovalCardInput {
   onAllow: () => Promise<void>
   /** Refuse this request. */
   onReject: () => Promise<void>
+  /** Optional session-scoped allowance action alongside Allow once and Reject. */
+  allowSession?: {
+    /** Caller-localized action label; defaults to the approval dictionary's `allowSession` copy. */
+    label?: string
+    /** Grant for the rest of the current session. */
+    onAllow: () => Promise<void>
+  }
   /** Persistent choices paired with the remember checkbox; absent when the caller cannot save decisions. */
   remember?: {
     /** Grant persistently when the remember checkbox is checked. */

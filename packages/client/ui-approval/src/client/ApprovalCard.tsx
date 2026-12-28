@@ -28,7 +28,10 @@ export function ApprovalCard(props: FactoryComponentPropsOf<'conversation.approv
 }
 
 function ApprovalFlow(props: FactoryComponentPropsOf<'conversation.approval.card'>) {
-  const { requestKey, title, description, subject, warning, allowLabel, canAnswer, onAllow, onReject, remember, rejectCountdown, t } = props
+  const {
+    requestKey, title, description, subject, warning, allowLabel,
+    canAnswer, onAllow, onReject, allowSession, remember, rejectCountdown, t,
+  } = props
   const detail = props.callId === undefined ? null : props.renderSlot('conversation.approval.detail', { callId: props.callId })
   const Portal = props.useDocumentPortal()
   const [answered, setAnswered] = useState(false)
@@ -74,6 +77,9 @@ function ApprovalFlow(props: FactoryComponentPropsOf<'conversation.approval.card
   }
   const answerReject = useCallback(() => { answer(currentReject) }, [answer, currentReject])
   const answerAllow = useCallback(() => { answer(currentAllow) }, [answer, currentAllow])
+  const answerAllowSession = useCallback(() => {
+    if (allowSession !== undefined) answer(allowSession.onAllow)
+  }, [answer, allowSession])
   const clearCountdown = answered ? undefined : rejectCountdown?.onClear
   let rejectLabel = t('reject')
   if (rejectCountdown !== undefined) {
@@ -127,6 +133,12 @@ function ApprovalFlow(props: FactoryComponentPropsOf<'conversation.approval.card
               {rejectLabel}
               <span aria-hidden="true"><ShortcutKeys className={css.keys} keys={approvalKeys.reject.keys} /></span>
             </Button>
+            {allowSession !== undefined && (
+              <Button variant="outline" disabled={answered} onClick={answerAllowSession}
+                data-approval-action="">
+                {allowSession.label ?? t('allowSession')}
+              </Button>
+            )}
             <Button variant="primary" disabled={answered} onClick={answerAllow}
               data-approval-action="" aria-keyshortcuts="Control+Enter Meta+Enter">
               {allowLabel ?? t(remember === undefined ? 'allowOnce' : 'allow')}

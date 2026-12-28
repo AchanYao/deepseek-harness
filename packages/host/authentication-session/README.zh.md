@@ -18,7 +18,7 @@ description: "面向 DSH Web 的服务端权威登录、可选 TOTP 二步验证
 - [深入探索](#further-exploration)
 - [模型体验](#model-experience)
 - [已知限制与延后事项](#known-limitations-and-deferred-work)
-- [开发备忘](#dev-note)
+- [开发备注](#dev-note)
 
 -----
 
@@ -62,8 +62,8 @@ description: "面向 DSH Web 的服务端权威登录、可选 TOTP 二步验证
 <a id="further-exploration"></a>
 ## 深入探索
 
-- [Connection](../../client/connection/README.md) — `ConnectionAuthentication` 注册与 Peer 生命周期。
-- [Desktop 鉴权](../authentication-desktop/README.md) — 仅限 Electron Desktop 使用的私有 IPC 鉴权。
+- [Connection](../../client/connection/README.zh.md) — `ConnectionAuthentication` 注册与 Peer 生命周期。
+- [Desktop 鉴权](../authentication-desktop/README.zh.md) — 仅限 Electron Desktop 使用的私有 IPC 鉴权。
 
 <a id="model-experience"></a>
 ## 模型体验
@@ -81,7 +81,7 @@ description: "面向 DSH Web 的服务端权威登录、可选 TOTP 二步验证
 - 登录失败限流计数存于进程内存，服务重启后会清空冷却状态；SQLite 会话与 TOTP 防重放记录不受重启影响。
 
 <a id="dev-note"></a>
-### 开发备忘
+### 开发备注
 
 <details>
 <summary>维护者上下文 — 点击展开</summary>

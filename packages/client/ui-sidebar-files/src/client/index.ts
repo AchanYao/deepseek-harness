@@ -49,6 +49,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
       owner: {
         /** Absolute directory path displayed by the file tree. */
         readonly absolutePath: string
+        /** Non-local execution host identifier; absent for the local filesystem. */
+        readonly hostId?: string
       }
     }
   }
@@ -87,7 +89,7 @@ export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
   const handle = createFilesStore()
   // One book for the plugin, not per Session: Sessions rooted at the same workspace share its preferences.
-  const preferences = createSearchPreferenceBook(createSnapshotStore<unknown>({}, { persist: { name: SEARCH_PREFERENCES_KEY } }))
+  const preferences = createSearchPreferenceBook(createSnapshotStore<unknown>({}, { persist: { name: SEARCH_PREFERENCES_KEY, storage: 'host' } }))
   const face = filesFace(createList(ctx.remote), createWatch(ctx.remote), canOpenOf(ctx.sidebarRightTabs), (sessionId, tabId) => {
     const source = ctx.sidebarRight.tabDomain.occurrence(sessionId, { id: tabId }).navigation
     return {

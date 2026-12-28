@@ -8,7 +8,7 @@ import type { EventNoticeNavigationInjected } from '../contract/event-notice.ts'
 import type { ChatToolHighlights } from '../contract/process-highlights.ts'
 import { NS } from '../locale.ts'
 import { AssistantNodeView, type AssistantNodeInjected } from './AssistantNodeView.tsx'
-import { sessionFilePath } from '../file-path.ts'
+import { sessionExecutionHost, sessionFilePath } from '../file-path.ts'
 import { CommandNodeView, ManualCompactionNodeView } from './CommandNodeView.tsx'
 import { EventNoticeHost, EventNoticeShell } from './EventNoticeView.tsx'
 import {
@@ -109,6 +109,7 @@ export function registerChatNodeRenderers(
     },
     inject: (sessionId): AssistantNodeInjected => ({
       resolveFilePath: sessionFilePath(ctx, sessionId),
+      resolveFileHost: () => sessionExecutionHost(ctx, sessionId)?.id,
       fileMentions: (owner, getFileTriggerProps) => ctx.get('chatFileMentions')?.forClosing(owner, sessionId, getFileTriggerProps),
     }),
   }, AssistantNodeView))

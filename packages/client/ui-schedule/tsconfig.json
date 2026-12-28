@@ -51,6 +51,9 @@
       "path": "../ui-session"
     },
     {
+      "path": "../store"
+    },
+    {
       "path": "../ui-slots"
     },
     {

@@ -6,28 +6,32 @@
 
 import {
   extractSessionEventText,
-  type SessionEventRecord,
-  type SessionEventSearchHit,
   type SessionEventTraceObservation,
   type SessionEventWindow,
   type SessionLineageTrace,
   type SessionRecord,
-  type SessionSearchHit,
 } from '@deepseek-ai/dsh-session-query'
+import type { SessionSearchMatch, SessionSearchSessionHit } from '@deepseek-ai/dsh-session-search'
 import type {
   SessionEvent,
   SessionId,
 } from '@deepseek-ai/dsh-session'
 import type { GenericCallView } from '@deepseek-ai/dsh-tools'
-import { workspaceAccess } from './workspace-access.ts'
+import {
+  type AuthorizedDescendant,
+  type CompleteTitleMap,
+  type TitleView,
+  titleText,
+  visitDescendants,
+} from './lineage-view.ts'
 
-type TitleView = Awaited<ReturnType<typeof workspaceAccess.readTitle>>
-type CompleteTitleMap = Awaited<ReturnType<typeof workspaceAccess.readTitles>>
-type AuthorizedDescendants = ReturnType<typeof workspaceAccess.authorizeDescendants>
+type AuthorizedDescendants = Array<AuthorizedDescendant | null>
 
 interface SearchCollection<T> {
   readonly items: T[]
   readonly capped: boolean
+  /** Whether all stored history in the search scope was searchable. */
+  readonly complete: boolean
 }
 
 interface SessionSearchCallArgs {
@@ -46,37 +50,42 @@ interface EventTargetCallArgs extends SessionTargetCallArgs {
   readonly seq: number
 }
 
+const INCOMPLETE_NOTE = 'The search index covers only part of the stored history. Some matches may be missing.'
+
 function formatSessionSearch(
-  collected: SearchCollection<SessionSearchHit>,
-  titles: CompleteTitleMap,
+  collected: SearchCollection<SessionSearchSessionHit>,
   authorizedParents: ReadonlySet<SessionId>,
 ): string {
-  if (collected.items.length === 0) return formatEmptySessionSearch()
+  if (collected.items.length === 0) {
+    return collected.complete ? formatEmptySessionSearch() : [formatEmptySessionSearch(), '', INCOMPLETE_NOTE].join('\n')
+  }
   const lines = [`Session search results (${collected.items.length}):`]
   for (const [index, hit] of collected.items.entries()) {
-    const parent = hit.header.parentSession === undefined
-      ? 'root'
-      : authorizedParents.has(hit.header.parentSession)
-        ? hit.header.parentSession
-        : '[outside workspace]'
-    const availability = [
-      hit.live ? 'live' : undefined,
-      hit.persisted ? 'persisted' : undefined,
-    ].filter((value): value is string => value !== undefined).join(', ') || 'unavailable'
+    const parent = parentText(hit.parentSession, authorizedParents)
     lines.push(
       '',
-      `${index + 1}. Session ${hit.header.id} — ${workspaceAccess.titleText(titles.get(hit.header.id))}`,
-      `   Created: ${formatTime(hit.header.createdAt)}`,
+      `${index + 1}. Session ${hit.sessionId} — ${hit.title ?? 'untitled'}`,
+      `   Created: ${formatTime(hit.createdAt)}`,
       `   Parent: ${parent}`,
-      `   Availability: ${availability}`,
-      `   Best match: seq ${hit.bestMatch.seq} | ${hit.bestMatch.type} | ${hit.bestMatch.surface} | ${formatTime(hit.bestMatch.time)}`,
-      `   Snippet: ${hit.bestMatch.snippet}`,
+      `   Match: ${matchLocation(hit.match.seq)} | ${hit.match.field} | ${formatTime(hit.match.time)}`,
+      `   Snippet: ${hit.match.snippet}`,
     )
   }
   if (collected.capped) {
     lines.push('', 'Result cap reached. Narrow the query or add filters to find additional matches.')
   }
+  if (!collected.complete) lines.push('', INCOMPLETE_NOTE)
   return lines.join('\n')
+}
+
+function parentText(parent: SessionId | undefined, authorizedParents: ReadonlySet<SessionId>): string {
+  if (parent === undefined) return 'root'
+  if (authorizedParents.has(parent)) return parent
+  return '[outside workspace]'
+}
+
+function matchLocation(seq: number | null): string {
+  return seq === null ? 'title' : `seq ${seq}`
 }
 
 function formatEmptySessionSearch(): string {
@@ -86,21 +95,25 @@ function formatEmptySessionSearch(): string {
 function formatEventSearch(
   sessionId: SessionId,
   title: TitleView,
-  collected: SearchCollection<SessionEventRecord | SessionEventSearchHit>,
+  collected: SearchCollection<SessionSearchMatch>,
 ): string {
-  const lines = [`Session ${sessionId} — ${workspaceAccess.titleText(title)}`]
+  const lines = [`Session ${sessionId} — ${titleText(title)}`]
   if (collected.items.length === 0) {
     lines.push('', 'No prior event matches found.')
+    if (!collected.complete) lines.push('', INCOMPLETE_NOTE)
     return lines.join('\n')
   }
   lines.push('', `Event search results (${collected.items.length}):`)
   for (const [index, hit] of collected.items.entries()) {
-    lines.push(`${index + 1}. seq ${hit.seq} | ${hit.type} | ${hit.surface} | ${formatTime(hit.time)}`)
-    if ('snippet' in hit) lines.push(`   Snippet: ${hit.snippet}`)
+    lines.push(
+      `${index + 1}. ${matchLocation(hit.seq)} | ${hit.field} | ${formatTime(hit.time)}`,
+      `   Snippet: ${hit.snippet}`,
+    )
   }
   if (collected.capped) {
     lines.push('', 'Result cap reached. Narrow the query or add filters to find additional matches.')
   }
+  if (!collected.complete) lines.push('', INCOMPLETE_NOTE)
   return lines.join('\n')
 }
 
@@ -112,7 +125,7 @@ function formatSessionTrace(
   titles: CompleteTitleMap,
 ): string {
   const lines = [
-    `Session ${trace.target.header.id} — ${workspaceAccess.titleText(titles.get(trace.target.header.id))}`,
+    `Session ${trace.target.header.id} — ${titleText(titles.get(trace.target.header.id))}`,
     `Created: ${formatTime(trace.target.header.createdAt)}`,
     `Availability: ${availabilityText(trace.target)}`,
     '',
@@ -120,7 +133,7 @@ function formatSessionTrace(
   ]
   if (ancestors.length === 0 && !ancestorBoundary) lines.push('- none (target is a root session)')
   for (const record of ancestors) {
-    lines.push(`- ${record.header.id} — ${workspaceAccess.titleText(titles.get(record.header.id))} | ${formatTime(record.header.createdAt)} | ${availabilityText(record)}`)
+    lines.push(`- ${record.header.id} — ${titleText(titles.get(record.header.id))} | ${formatTime(record.header.createdAt)} | ${availabilityText(record)}`)
   }
   if (ancestorBoundary) lines.push('- [outside workspace boundary]')
   lines.push('', 'Descendants:')
@@ -134,14 +147,14 @@ function renderDescendants(
   nodes: AuthorizedDescendants,
   titles: CompleteTitleMap,
 ): void {
-  for (const { node, depth } of workspaceAccess.visitDescendants(nodes)) {
+  for (const { node, depth } of visitDescendants(nodes)) {
     const indent = '  '.repeat(depth)
     if (node === null) {
       lines.push(`${indent}- [outside workspace subtree]`)
       continue
     }
     const id = node.record.header.id
-    lines.push(`${indent}- ${id} — ${workspaceAccess.titleText(titles.get(id))} | ${formatTime(node.record.header.createdAt)} | ${availabilityText(node.record)}`)
+    lines.push(`${indent}- ${id} — ${titleText(titles.get(id))} | ${formatTime(node.record.header.createdAt)} | ${availabilityText(node.record)}`)
   }
 }
 
@@ -151,7 +164,7 @@ function formatEventTrace(
   trace: SessionEventTraceObservation,
 ): string {
   return [
-    `Session ${sessionId} — ${workspaceAccess.titleText(title)}`,
+    `Session ${sessionId} — ${titleText(title)}`,
     `Target: seq ${trace.target.seq} | ${trace.target.type} | ${trace.target.surface} | ${formatTime(trace.target.time)}`,
     `Replaced by: ${trace.replacedBy ?? 'none'}`,
     `Replacement chain: ${seqList(trace.replacementChain)}`,
@@ -169,7 +182,7 @@ function formatEventRead(
   const before = window.events.filter(event => event.seq < window.target.seq)
   const after = window.events.filter(event => event.seq > window.target.seq)
   const lines = [
-    `Session ${sessionId} — ${workspaceAccess.titleText(title)}`,
+    `Session ${sessionId} — ${titleText(title)}`,
     `Target event seq ${window.target.seq}:`,
     '```json',
     JSON.stringify(window.target, null, 2),

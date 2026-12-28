@@ -1,4 +1,5 @@
-import { useCallback, useId, useLayoutEffect, useRef } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef } from 'react'
+import { setTimelineDockOpen } from './dock-state.ts'
 import type { ReactNode } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { PropsStore, ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
@@ -136,13 +137,18 @@ export function Panel({
   const toggleHistory = useCallback((historyOpen: boolean): void => {
     actions.update({ historyOpen })
   }, [actions])
+  const dockOpen = tabInfo.sidebar.expanded && tabInfo.tab.visible
+  useEffect(() => {
+    setTimelineDockOpen(sessionId, dockOpen)
+    return () => { setTimelineDockOpen(sessionId, false) }
+  }, [sessionId, dockOpen])
   const tabIds = ['tasks', 'timeline'] as const
   return (
     <div
       className="dsh-timeline"
       data-detail={page?.target.kind}
       ref={container}
-      data-timeline-dock-open={tabInfo.sidebar.expanded && tabInfo.tab.visible}
+      data-timeline-dock-open={dockOpen}
     >
       <header className="timeline-panel-header">
         <span>

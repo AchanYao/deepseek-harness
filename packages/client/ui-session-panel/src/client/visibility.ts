@@ -36,7 +36,7 @@ export function presentationOf(
  */
 export class SessionPanelState {
   // A stored value other than `false` keeps the default: the panel docks.
-  private readonly pinned = createSnapshotStore<unknown>(true, { persist: { name: PINNED_STORAGE_KEY } })
+  private readonly pinned = createSnapshotStore<unknown>(true, { persist: { name: PINNED_STORAGE_KEY, storage: 'host' } })
   private readonly overlay = createSnapshotStore<SessionId | null>(null)
   private readonly room = createSnapshotStore<SessionPanelDockable>(NO_SESSIONS)
   private readonly fits = createSnapshotStore<SessionPanelProbes>(NO_PROBES)

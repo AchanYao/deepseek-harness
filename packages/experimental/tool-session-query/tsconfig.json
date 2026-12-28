@@ -36,10 +36,22 @@
       "path": "../../session-query/session-query"
     },
     {
+      "path": "../../session-search/session-search"
+    },
+    {
       "path": "../../util/timeout"
     },
     {
       "path": "../../core/agent"
+    },
+    {
+      "path": "../../interaction/user-approval"
+    },
+    {
+      "path": "../../sandbox/sandbox-policy"
+    },
+    {
+      "path": "../../workspace/workspace"
     }
   ]
 }

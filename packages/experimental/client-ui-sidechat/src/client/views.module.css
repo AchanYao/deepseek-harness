@@ -150,6 +150,10 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.dialogInput:focus {
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
 .dialogInput:disabled {
   color: var(--dsw-alias-label-dimmed);
 }

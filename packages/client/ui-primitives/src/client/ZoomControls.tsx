@@ -71,7 +71,7 @@ export const ZoomControls = forwardRef<ZoomControlsHandle, {
     onFocusCapture={() => { setFocused(true) }} onBlurCapture={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false)
     }}>
-    <Tooltip label={labels.out} side="top">
+    <Tooltip label={labels.out} side="top" portal>
       <span className={css.controlAnchor}><Button size="sm" className={css.zoomButton} aria-label={labels.out}
         disabled={displayZoom <= DOCUMENT_ZOOM.minimum} onMouseDown={preventDefault}
         onClick={zoomOut}>
@@ -87,7 +87,7 @@ export const ZoomControls = forwardRef<ZoomControlsHandle, {
         <IconChevronDownOutlineRegular size={12} />
       </Button>}
       items={items} selectedId={selectedId} onClose={closeMenu} onSelect={selectEntry} />
-    <Tooltip label={labels.into} side="top">
+    <Tooltip label={labels.into} side="top" portal>
       <span className={css.controlAnchor}><Button size="sm" className={css.zoomButton} aria-label={labels.into}
         disabled={displayZoom >= DOCUMENT_ZOOM.maximum} onMouseDown={preventDefault}
         onClick={zoomIn}>

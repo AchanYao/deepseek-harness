@@ -10,7 +10,7 @@ export const zh = {
   'toggle.collapse': '收起侧边栏',
   'panels.label': '全局面板',
   'navigation.label': '导航',
-  'panels.more': '更多',
+  'panels.more': '更多面板',
   'version.copied': '版本号复制成功',
 } satisfies Record<string, string>
 
@@ -41,7 +41,7 @@ export const ja = {
   'toggle.collapse': 'サイドバーを折りたたむ',
   'panels.label': 'グローバルパネル',
   'navigation.label': 'ナビゲーション',
-  'panels.more': 'その他',
+  'panels.more': 'その他のパネル',
   'version.copied': 'バージョンをコピーしました',
 } satisfies Record<keyof typeof en, string>
 
@@ -55,7 +55,7 @@ export const es = {
   'toggle.collapse': 'Contraer barra lateral',
   'panels.label': 'Paneles globales',
   'navigation.label': 'Navegación',
-  'panels.more': 'Más',
+  'panels.more': 'Más paneles',
   'version.copied': 'Versión copiada',
 } satisfies Record<keyof typeof en, string>
 
@@ -69,7 +69,7 @@ export const fr = {
   'toggle.collapse': 'Réduire la barre latérale',
   'panels.label': 'Panneaux globaux',
   'navigation.label': 'Navigation',
-  'panels.more': 'Plus',
+  'panels.more': 'Plus de panneaux',
   'version.copied': 'Version copiée',
 } satisfies Record<keyof typeof en, string>
 
@@ -83,7 +83,7 @@ export const de = {
   'toggle.collapse': 'Seitenleiste einklappen',
   'panels.label': 'Globale Bereiche',
   'navigation.label': 'Navigation',
-  'panels.more': 'Mehr',
+  'panels.more': 'Mehr Bereiche',
   'version.copied': 'Version kopiert',
 } satisfies Record<keyof typeof en, string>
 
@@ -97,7 +97,7 @@ export const ru = {
   'toggle.collapse': 'Свернуть боковую панель',
   'panels.label': 'Глобальные панели',
   'navigation.label': 'Навигация',
-  'panels.more': 'Ещё',
+  'panels.more': 'Ещё панели',
   'version.copied': 'Версия скопирована',
 } satisfies Record<keyof typeof en, string>
 
@@ -111,6 +111,6 @@ export const pt = {
   'toggle.collapse': 'Recolher barra lateral',
   'panels.label': 'Painéis globais',
   'navigation.label': 'Navegação',
-  'panels.more': 'Mais',
+  'panels.more': 'Mais painéis',
   'version.copied': 'Versão copiada',
 } satisfies Record<keyof typeof en, string>

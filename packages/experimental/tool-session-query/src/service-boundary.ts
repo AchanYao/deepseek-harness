@@ -1,5 +1,5 @@
 /**
- * Session-query service error containment and model-safe translation.
+ * Session-query and session-search service error containment and model-safe translation.
  *
  * @module @deepseek-ai/dsh-tool-session-query/service-boundary
  */
@@ -10,9 +10,15 @@ import {
   SessionQueryError,
   type SessionQueryErrorCode,
 } from '@deepseek-ai/dsh-session-query'
+import { SessionSearchError, type SessionSearchErrorCode } from '@deepseek-ai/dsh-session-search'
 
 interface ModelSafeServiceFailure {
   readonly code: SessionQueryErrorCode | 'SESSION_QUERY_TOOL_FAILED'
+  readonly message: string
+}
+
+interface ModelSafeSearchFailure {
+  readonly code: SessionSearchErrorCode | 'SESSION_QUERY_TOOL_FAILED'
   readonly message: string
 }
 
@@ -89,10 +95,46 @@ const SAFE_SESSION_QUERY_FAILURES = {
   },
 } satisfies Record<SessionQueryErrorCode, ModelSafeServiceFailure>
 
+const SAFE_SESSION_SEARCH_FAILURES = {
+  SESSION_SEARCH_ABORTED: { code: 'SESSION_SEARCH_ABORTED', message: 'session search was cancelled' },
+  SESSION_SEARCH_CLOSED: { code: 'SESSION_SEARCH_DISABLED', message: 'session search is unavailable in this deployment' },
+  SESSION_SEARCH_DISABLED: { code: 'SESSION_SEARCH_DISABLED', message: 'session search is unavailable in this deployment' },
+  SESSION_SEARCH_INDEX_FAILED: { code: 'SESSION_SEARCH_INDEX_FAILED', message: 'session search index is unavailable' },
+  SESSION_SEARCH_INVALID_CONFIG: { code: 'SESSION_QUERY_TOOL_FAILED', message: 'session query operation failed' },
+  SESSION_SEARCH_INVALID_FILTER: { code: 'SESSION_SEARCH_INVALID_FILTER', message: 'session search filters were rejected' },
+  SESSION_SEARCH_INVALID_LIMIT: { code: 'SESSION_SEARCH_INVALID_LIMIT', message: 'session search result limit was rejected' },
+  SESSION_SEARCH_INVALID_QUERY: { code: 'SESSION_SEARCH_INVALID_QUERY', message: 'session search query was rejected' },
+  SESSION_SEARCH_SESSION_NOT_FOUND: { code: 'SESSION_SEARCH_SESSION_NOT_FOUND', message: 'session was not found in the search index' },
+  SESSION_SEARCH_SOURCE_UNAVAILABLE: { code: 'SESSION_SEARCH_DISABLED', message: 'session search is unavailable in this deployment' },
+} satisfies Record<SessionSearchErrorCode, ModelSafeSearchFailure>
+
 function unauthorizedTarget(): HarnessError {
   return new HarnessError(
     'session target is outside the caller workspace',
     'SESSION_QUERY_TOOL_UNAUTHORIZED',
+  )
+}
+
+function approvalRejected(disabled: boolean): HarnessError {
+  return new HarnessError(
+    disabled
+      ? 'cross-workspace session access was rejected because approval prompts are disabled in this session'
+      : 'the user rejected cross-workspace session access; it stays denied',
+    'SESSION_QUERY_TOOL_APPROVAL_REJECTED',
+  )
+}
+
+function approvalCancelled(): HarnessError {
+  return new HarnessError(
+    'approval for cross-workspace session access was cancelled',
+    'SESSION_QUERY_TOOL_APPROVAL_CANCELLED',
+  )
+}
+
+function approvalUnavailable(): HarnessError {
+  return new HarnessError(
+    'cross-workspace session access requires approval, but no approval channel is available',
+    'SESSION_QUERY_TOOL_APPROVAL_UNAVAILABLE',
   )
 }
 
@@ -129,6 +171,15 @@ function sanitizeError(
         : undefined
       if (failure !== undefined && failure.code !== 'SESSION_QUERY_TOOL_FAILED') {
         return new SessionQueryError(failure.message, failure.code)
+      }
+    }
+    if (error instanceof SessionSearchError) {
+      const code: unknown = error.code
+      const failure = typeof code === 'string' && Object.hasOwn(SAFE_SESSION_SEARCH_FAILURES, code)
+        ? SAFE_SESSION_SEARCH_FAILURES[code as SessionSearchErrorCode]
+        : undefined
+      if (failure !== undefined && failure.code !== 'SESSION_QUERY_TOOL_FAILED') {
+        return new SessionSearchError(failure.message, failure.code)
       }
     }
     if (error instanceof HarnessError && error.code === 'SESSION_QUERY_TOOL_UNAUTHORIZED') {
@@ -174,6 +225,9 @@ function renderFullError(error: unknown): string {
 /** Model-safe session-query invocation and error translation boundary. */
 export const serviceBoundary = {
   unauthorizedTarget,
+  approvalRejected,
+  approvalCancelled,
+  approvalUnavailable,
   call,
   sanitizeError,
 }

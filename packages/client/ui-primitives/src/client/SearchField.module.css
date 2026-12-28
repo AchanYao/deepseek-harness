@@ -16,6 +16,10 @@
   overflow: hidden;
 }
 
+.field:focus-within {
+  border-block-end-color: var(--dsw-alias-state-business-primary);
+}
+
 .leading,
 .clear {
   flex: none;

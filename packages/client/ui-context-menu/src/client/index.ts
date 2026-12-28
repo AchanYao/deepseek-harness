@@ -152,7 +152,12 @@ export function apply(ctx: Context, config: SyncedConfig<ContextMenuConfig>): vo
   ctx.effect(() => {
     const outside = (event: PointerEvent): void => {
       const target = event.target as Node
-      if (event.button === 2 || isContextMenuTrigger(target) || (target as Partial<Element>).closest?.('[role="menu"]')) return
+      if (event.button === 2 || isContextMenuTrigger(target) || (target as Partial<Element>).closest?.('[role="menu"], [data-menu-popup]')) return
+      close()
+    }
+    const outsideClick = (event: MouseEvent): void => {
+      const target = event.target as Node
+      if (isContextMenuTrigger(target) || (target as Partial<Element>).closest?.('[role="menu"], [data-menu-popup]')) return
       close()
     }
     const context = (event: MouseEvent): void => { if (!event.defaultPrevented) close() }
@@ -162,13 +167,19 @@ export function apply(ctx: Context, config: SyncedConfig<ContextMenuConfig>): vo
       }
     }
     document.addEventListener('pointerdown', outside)
+    document.addEventListener('click', outsideClick, true)
     document.addEventListener('contextmenu', context)
     window.addEventListener('keydown', escape, true)
+    window.addEventListener('popstate', close)
+    window.addEventListener('hashchange', close)
     return () => {
       disposed = true; cancelOpening(); clearTimeout(closeTimer); registry.dispose(); instance.actions.close()
       document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('click', outsideClick, true)
       document.removeEventListener('contextmenu', context)
       window.removeEventListener('keydown', escape, true)
+      window.removeEventListener('popstate', close)
+      window.removeEventListener('hashchange', close)
     }
   }, 'context menu: lifetime')
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({

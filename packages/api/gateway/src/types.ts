@@ -196,10 +196,3 @@ export interface TypertGateway {
    */
   stream(request: InvokeRemoteRequest): Promise<AsyncIterable<unknown>>
 }
-
-declare module '@deepseek-ai/cordis' {
-  interface Context {
-    /** Host dispatcher for Typert Remote calls. */
-    typertGateway: TypertGateway
-  }
-}

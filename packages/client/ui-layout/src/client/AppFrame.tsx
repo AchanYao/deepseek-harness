@@ -44,6 +44,25 @@ function CenterColumn(props: { children?: ReactNode; inert: boolean }) {
   return <div className={css.centerCol} {...inertProps(props.inert)}>{props.children}</div>
 }
 
+/** Subscribe to the active panel flag without subscribing AppFrame to panel changes. */
+function LeadingSeat({ usePanelInfo, inert, children }: {
+  usePanelInfo: PropsRuntime<'root'>['usePanelInfo']
+  inert: boolean
+  children: ReactNode
+}) {
+  const hasGlobalPanel = usePanelInfo(info => info.activePanelId !== null)
+  return (
+    <div
+      className={css.leadingSeat}
+      data-shell-leading
+      data-global-panel={hasGlobalPanel || undefined}
+      {...inertProps(inert)}
+    >
+      {children}
+    </div>
+  )
+}
+
 /** Subscribe to the main key without subscribing the column frame to each panel id. */
 function MainPanel({ usePanelInfo, renderSlot }: Pick<PropsRuntime<'root'>, 'usePanelInfo'> & PropsRenderSlots<'main'>) {
   const panelId = usePanelInfo(info => info.activePanelId)
@@ -295,6 +314,9 @@ export function AppFrame({
   const leading = useMemo(() => renderSlot('shell.leading', {}), [renderSlot])
   const leadingMounted = drawer || darwin && sidebarCollapsed
 
+  const sidebarInert = drawer ? sidebarCollapsed : (!windowsTitlebar && layoutInfo.rightbarFullscreen)
+  const mainInert = drawerOpen || layoutInfo.rightbarFullscreen
+
   return (
     <div
       ref={frameRef}
@@ -323,23 +345,23 @@ export function AppFrame({
         onClick={drawerOpen ? onMaskClick : undefined} />}
       <div ref={sidebarColRef} className={css.sidebarCol}
         style={drawer ? { width: sidebarWidth } : undefined}
-        {...inertProps(drawer && sidebarCollapsed)}>
+        {...inertProps(sidebarInert)}>
         {sidebar}
       </div>
       <>
-        <CenterColumn inert={drawerOpen}>{main}</CenterColumn>
+        <CenterColumn inert={mainInert}>{main}</CenterColumn>
         <RightbarColumn inert={drawerOpen}>{rightbar}</RightbarColumn>
       </>
-      <div className={css.bottomRow} data-shell-bottom {...inertProps(drawerOpen)}>
+      <div className={css.bottomRow} data-shell-bottom {...inertProps(mainInert)}>
         {bottom}
       </div>
       <div className={css.overlayLayer} data-shell-overlay>
         {overlays}
       </div>
       {leadingMounted && (
-        <div className={css.leadingSeat} data-shell-leading {...inertProps(drawerOpen)}>
+        <LeadingSeat usePanelInfo={usePanelInfo} inert={mainInert}>
           {leading}
-        </div>
+        </LeadingSeat>
       )}
       {/* The collapsed rail is fixed-width: no resize handle while closed. */}
       {!drawer && !centeredSidebar && !sidebarCollapsed && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
