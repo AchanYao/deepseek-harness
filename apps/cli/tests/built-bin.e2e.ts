@@ -1,4 +1,6 @@
+import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -9,6 +11,7 @@ import {
   methods,
   ndJsonStream,
   PROTOCOL_VERSION,
+  type NewSessionRequest,
   type SessionNotification,
 } from '@agentclientprotocol/sdk'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
@@ -610,6 +613,125 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
       child.kill('SIGKILL')
       await child
       await server.close()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, SPAWN_TIMEOUT_MS + 30_000)
+
+  it('streams thought and text over built ACP stdio before provider finish and assigns fresh IDs after load and resume', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-built-acp-stream-'))
+    const finishFirst = Promise.withResolvers<undefined>()
+    let requests = 0
+    const server = createServer((request, response) => {
+      request.resume()
+      request.once('end', () => {
+        const answer = `reply ${++requests}`
+        const first = requests === 1
+        const send = (event: Record<string, unknown>): void => {
+          response.write(`event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`)
+        }
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        send({ type: 'message_start', message: { id: 'fixture', type: 'message', role: 'assistant', model: 'fixture', content: [], usage: { input_tokens: 3, output_tokens: 0 } } })
+        send({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } })
+        send({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'thought ' } })
+        send({ type: 'content_block_stop', index: 0 })
+        send({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } })
+        send({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: answer } })
+        const finish = (): void => {
+          if (response.destroyed) return
+          send({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: ' done' } })
+          send({ type: 'content_block_stop', index: 1 })
+          send({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 2 } })
+          send({ type: 'message_stop' })
+          response.end()
+        }
+        if (first) void finishFirst.promise.then(finish)
+        else finish()
+      })
+    })
+    let stopChild: (() => Promise<void>) | undefined
+    try {
+      server.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      const address = server.address()
+      if (address === null || typeof address === 'string') throw new Error('Expected a loopback TCP address')
+      const launched = execa(process.execPath, [dshBin, '--profile', 'acp'], {
+        cwd: home, timeout: SPAWN_TIMEOUT_MS, reject: false, killSignal: 'SIGKILL', extendEnv: false,
+        env: {
+          PATH: process.env.PATH,
+          SystemRoot: process.env.SystemRoot,
+          HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home,
+          DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1', DSH_PERMISSION_MODE: 'danger-full-access',
+          DEEPSEEK_API_KEY: 'built-stream-fixture-key', DEEPSEEK_BASE_URL: `http://127.0.0.1:${address.port}`,
+        },
+      })
+      stopChild = async () => {
+        launched.kill('SIGKILL')
+        await launched
+      }
+      const updates: SessionNotification['update'][] = []
+      const client = createAcpClientApp({ name: 'dsh-built-acp-streaming' })
+        .onNotification(methods.client.session.update, ({ params }) => {
+          updates.push(params.update)
+          return Promise.resolve()
+        })
+        .connect(ndJsonStream(
+          Writable.toWeb(launched.stdin) as WritableStream<Uint8Array>,
+          Readable.toWeb(launched.stdout) as ReadableStream<Uint8Array>,
+        )).agent
+      const thoughtAndText = () => updates.flatMap(update => (
+        (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk') && update.content.type === 'text'
+          ? [update.content.text] : []
+      )).join('')
+      const id = () => {
+        const ids = [...new Set(updates.flatMap(update => (
+          update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk' ? [update.messageId] : []
+        )))]
+        expect(ids).toEqual([expect.stringMatching(/^[0-9a-f-]{36}$/)])
+        return ids[0]
+      }
+      const params: NewSessionRequest = { cwd: home, mcpServers: [], _meta: { streamAssistantChunks: true } }
+      await client.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} })
+      const { sessionId } = await client.request(methods.agent.session.new, params)
+      const sendPrompt = () => client.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: 'go' }] })
+      const pending = sendPrompt()
+      try {
+        await vi.waitFor(() => {
+          expect(thoughtAndText()).toBe('thought reply 1')
+          expect(updates).toContainEqual(expect.objectContaining({ sessionUpdate: 'agent_thought_chunk' }))
+        }, { timeout: 10_000 })
+      } finally {
+        finishFirst.resolve(undefined)
+        await expect(pending).resolves.toMatchObject({ stopReason: 'end_turn' })
+      }
+      expect(thoughtAndText()).toBe('thought reply 1 done')
+      const firstId = id()
+      await client.request(methods.agent.session.close, { sessionId })
+      updates.length = 0
+      await client.request(methods.agent.session.load, { ...params, sessionId })
+      expect(thoughtAndText()).toBe('thought reply 1 done')
+      const replayId = id()
+      updates.length = 0
+      await expect(sendPrompt()).resolves.toMatchObject({ stopReason: 'end_turn' })
+      expect(thoughtAndText()).toBe('thought reply 2 done')
+      const loadedLiveId = id()
+      await client.request(methods.agent.session.close, { sessionId })
+      updates.length = 0
+      await client.request(methods.agent.session.resume, { ...params, sessionId })
+      expect(thoughtAndText()).toBe('')
+      await expect(sendPrompt()).resolves.toMatchObject({ stopReason: 'end_turn' })
+      expect(thoughtAndText()).toBe('thought reply 3 done')
+      expect(new Set([firstId, replayId, loadedLiveId, id()]).size).toBe(4)
+      expect(requests).toBe(3)
+      launched.stdin.end()
+      const result = await launched
+      expect(result.exitCode, `signal=${String(result.signal)}; stderr=${result.stderr}`).toBe(0)
+    } finally {
+      finishFirst.resolve(undefined)
+      await stopChild?.()
+      const stopped = Promise.withResolvers<undefined>()
+      server.close(() => { stopped.resolve(undefined) })
+      server.closeAllConnections()
+      await stopped.promise
       rmSync(home, { recursive: true, force: true })
     }
   }, SPAWN_TIMEOUT_MS + 30_000)

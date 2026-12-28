@@ -3,7 +3,7 @@
  *
  * The bridge exposes persistent harness sessions to trusted programmatic
  * clients. It carries standard configuration, MCP mounts, prompt content,
- * committed semantic updates, cancellation, and one-shot permission decisions;
+ * semantic updates, cancellation, and one-shot permission decisions;
  * presentation and human-interaction features stay with the harness's UI modules.
  *
  * @module @deepseek-ai/dsh-acp
@@ -101,6 +101,77 @@ export const Config: Schema<AcpConfig> = Schema.object({
   sessionListPageSize: Schema.natural().min(1).default(DEFAULT_SESSION_LIST_PAGE_SIZE),
 })
 
+/** A cancelled prompt's association with its exact outbound response. */
+interface CancelledPromptResponse {
+  readonly promise: Promise<void>
+  readonly released: boolean
+  match(response: PromptResponse): void
+  release(): void
+}
+
+/** Observe cancelled prompt results before NDJSON serialization, without inspecting inbound traffic. */
+function observeCancellationResponses(transport: Stream) {
+  const pending = new Set<() => void>()
+  const responses = new WeakMap<object, () => void>()
+  let closed = false
+
+  const releaseAll = (): void => {
+    closed = true
+    for (const release of pending) release()
+  }
+
+  function begin(): CancelledPromptResponse | undefined {
+    if (closed) return undefined
+    const { promise, resolve } = Promise.withResolvers<void>()
+    let response: PromptResponse | undefined
+    const release = (): void => {
+      if (!pending.delete(release)) return
+      if (response !== undefined) responses.delete(response)
+      resolve()
+    }
+    pending.add(release)
+    return {
+      promise,
+      get released() { return !pending.has(release) },
+      match(result: PromptResponse): void {
+        if (!pending.has(release)) return
+        response = result
+        responses.set(result, release)
+      },
+      release,
+    }
+  }
+
+  const stream: Stream = {
+    readable: transport.readable,
+    writable: new WritableStream({
+      async write(message) {
+        const writer = transport.writable.getWriter()
+        try {
+          const written = writer.write(message)
+          // Stable ACP returns the handler's result object unchanged. The SDK's
+          // serial writer already owns this response; later updates may queue now.
+          if (pending.size !== 0 && 'result' in message && typeof message.result === 'object' && message.result !== null) {
+            responses.get(message.result)?.()
+          }
+          await written
+        } finally {
+          writer.releaseLock()
+        }
+      },
+      close() {
+        releaseAll()
+        return transport.writable.close()
+      },
+      abort(reason: unknown) {
+        releaseAll()
+        return transport.writable.abort(reason)
+      },
+    }),
+  }
+  return { stream, begin, releaseAll }
+}
+
 /**
  * Mount the automation-only ACP server.
  * @param ctx - Cordis context carrying the agent factory and session events.
@@ -165,6 +236,10 @@ export function apply(ctx: Context, config: AcpConfig): void {
   ctx.on('session/event', (session, event) => {
     const record = sessions.get(session.header.id)
     if (record?.ownsSession(session) === true) record.onSessionEvent(session, event)
+  })
+
+  ctx.on('agent/assistant-stream', ({ agent, frame }) => {
+    ownedRecord(agent)?.onAssistantStream(frame)
   })
 
   ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
@@ -243,6 +318,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
     assertOpen()
     validateWorkspaceParams(params)
     const appendSystemPrompt = appendSystemPromptOf(params._meta)
+    const streamAssistantChunks = streamAssistantChunksOf(params._meta)
     const sessionId = brandString<SessionId>(params.sessionId)
     if (sessions.has(sessionId) || activating.has(sessionId) || ctx.sessions.get(sessionId) !== undefined) {
       throw invalidParams(`session is already active: ${sessionId}`)
@@ -264,6 +340,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
           mcpServers: params.mcpServers ?? [],
           agentOptions: agentOptions(config),
           ...appendSystemPrompt === undefined ? {} : { appendSystemPrompt },
+          streamAssistantChunks,
           resolvePresetPlan: session => resolveResumedAcpPreset(ctx, session, persisted.agentPreset),
           signal,
           notify,
@@ -322,6 +399,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
       assertOpen()
       validateWorkspaceParams(params)
       const appendSystemPrompt = appendSystemPromptOf(params._meta)
+      const streamAssistantChunks = streamAssistantChunksOf(params._meta)
       const sessionId = brandString<SessionId>(randomUUID())
       const presetPlan = await resolveNewAcpPreset(ctx, config.preset)
       let record: AcpSession
@@ -332,6 +410,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
           mcpServers: params.mcpServers,
           agentOptions: agentOptions(config),
           ...appendSystemPrompt === undefined ? {} : { appendSystemPrompt },
+          streamAssistantChunks,
           presetPlan,
           signal,
           notify,
@@ -450,7 +529,18 @@ export function apply(ctx: Context, config: AcpConfig): void {
     async prompt(params: PromptRequest, requestSignal: AbortSignal): Promise<PromptResponse> {
       assertOpen()
       const record = requireSession(brandString<SessionId>(params.sessionId))
-      return record.prompt(params, imagePromptEnabled, requestSignal)
+      let cancellation: CancelledPromptResponse | undefined
+      try {
+        const result = await record.prompt(params, imagePromptEnabled, requestSignal, () => {
+          cancellation = outbound.begin()
+          return cancellation
+        })
+        cancellation?.match(result)
+        return result
+      } catch (error: unknown) {
+        cancellation?.release()
+        throw error
+      }
     },
 
     cancel(params: CancelNotification): Promise<void> {
@@ -464,6 +554,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
     Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
     Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,
   )
+  const outbound = observeCancellationResponses(stream)
   const app = createAcpAgentApp({ name: 'deepseek-harness-acp' })
     .onRequest(methods.agent.initialize, ({ params }) => implementation.initialize(params))
     .onRequest(methods.agent.authenticate, async ({ params }) => {
@@ -479,7 +570,8 @@ export function apply(ctx: Context, config: AcpConfig): void {
     .onRequest(methods.agent.session.setMode, ({ params }) => implementation.setSessionMode(params))
     .onRequest(methods.agent.session.prompt, ({ params, signal }) => implementation.prompt(params, signal))
     .onNotification(methods.agent.session.cancel, ({ params }) => implementation.cancel(params))
-  const connection = app.connect(stream)
+  const connection = app.connect(outbound.stream)
+  connection.signal.addEventListener('abort', outbound.releaseAll, { once: true })
   const conn: AgentContext = connection.client
 
   let quiescing: Promise<void> | undefined
@@ -662,6 +754,14 @@ function appendSystemPromptOf(meta: { [key: string]: unknown } | null | undefine
   if (typeof value !== 'string') throw invalidParams('_meta.appendSystemPrompt must be a string')
   const text = value.trim()
   return text.length === 0 ? undefined : text
+}
+
+/** Read the session's live-output opt-in. Missing and null values keep committed output. */
+function streamAssistantChunksOf(meta: { [key: string]: unknown } | null | undefined): boolean {
+  const value = meta?.streamAssistantChunks
+  if (value === undefined || value === null) return false
+  if (typeof value !== 'boolean') throw invalidParams('_meta.streamAssistantChunks must be a boolean')
+  return value
 }
 
 /** Resolve and validate the deployment-owned session page limit. */

@@ -219,6 +219,7 @@ export interface BridgeHarness {
   replacePrimaryProviders: (providers: string[]) => void
   closeClientTransport: () => Promise<void>
   abortClientTransport: () => Promise<void>
+  sendClientLine: (line: string) => Promise<void>
   acpFiber: Awaited<ReturnType<Context['plugin']>>
   /** The AgentLoop fiber, so a test can reload the loop out from under the bridge. */
   loopFiber: Awaited<ReturnType<Context['plugin']>>
@@ -237,6 +238,8 @@ export async function makeBridgeHarness(options: {
   /** Mount the shipped permission presets and approval seam so session modes decide. */
   permissions?: boolean
   persistenceRoot?: string
+  /** Hold or fail a serialized server write before the client receives it. */
+  beforeAgentWrite?: (line: string) => Promise<void> | void
 } = {}): Promise<BridgeHarness> {
   const adapter = new MockAdapter(options.script ?? [], options.imageCapable === true)
   const ctx = new Context()
@@ -273,7 +276,19 @@ export async function makeBridgeHarness(options: {
   const clientOutput = new WritableStream<Uint8Array>({
     write: chunk => clientToAgentWriter.write(chunk),
   })
-  const agentStream: Stream = ndJsonStream(agentToClient.writable, clientToAgent.readable)
+  const beforeAgentWrite = options.beforeAgentWrite
+  const agentOutput = beforeAgentWrite === undefined ? agentToClient.writable : new WritableStream<Uint8Array>({
+    async write(chunk) {
+      await beforeAgentWrite(new TextDecoder().decode(chunk))
+      const writer = agentToClient.writable.getWriter()
+      try {
+        await writer.write(chunk)
+      } finally {
+        writer.releaseLock()
+      }
+    },
+  })
+  const agentStream: Stream = ndJsonStream(agentOutput, clientToAgent.readable)
   const clientStream: Stream = ndJsonStream(clientOutput, agentToClient.readable)
 
   const updates: CapturedUpdate[] = []
@@ -296,6 +311,7 @@ export async function makeBridgeHarness(options: {
     loopFiber,
     closeClientTransport: async () => { await clientToAgentWriter.close() },
     abortClientTransport: async () => { await clientToAgentWriter.abort(new Error('client transport failed')) },
+    sendClientLine: line => clientToAgentWriter.write(new TextEncoder().encode(`${line}\n`)),
     dispose: async () => {
       await ctx.fiber.dispose()
       if (ownsPersistenceRoot) await rm(persistenceRoot, { recursive: true, force: true })
