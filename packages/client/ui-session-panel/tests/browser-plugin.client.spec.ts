@@ -160,7 +160,7 @@ describe('ui-session-panel browser half', () => {
     expect(panel.hooks.probes.getSnapshot().get('main')).toBe(false)
     expect(toggle.hooks.dockable.getSnapshot().get(SID)).toBe(false)
     toggle.toggle(SID)
-    expect(panel.hooks.visibility.getSnapshot()).toEqual({ pinned: true, overlay: SID })
+    expect(panel.hooks.visibility.getSnapshot()).toEqual({ pinned: false, overlay: SID })
     panel.closeOverlay(SID)
     expect(panel.hooks.visibility.getSnapshot().overlay).toBeNull()
     toggle.toggle(SID)

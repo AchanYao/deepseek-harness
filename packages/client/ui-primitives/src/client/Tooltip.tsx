@@ -299,6 +299,7 @@ export function Tooltip({ label, shortcutKeys, side = 'right', align = 'center',
         onClick: (e) => {
           children.props.onClick?.(e)
           triggers.current.focus = false
+          if (!openOnClick) triggers.current.hover = false
           cancelShow()
           if (openOnClick && !disabled && !pinned) { setPinned(true); show() }
           else withdraw()
@@ -306,6 +307,7 @@ export function Tooltip({ label, shortcutKeys, side = 'right', align = 'center',
         onFocus: (e) => {
           children.props.onFocus?.(e)
           if (!openOnClick && noPrimaryHover()) return
+          if (e.currentTarget.hasAttribute('data-dsh-automatic-focus')) return
           if (pointerModality()) return
           if (!matchesFocusVisible(e.currentTarget)) return
           triggers.current.focus = true

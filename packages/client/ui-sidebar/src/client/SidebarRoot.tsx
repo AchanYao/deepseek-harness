@@ -8,7 +8,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import clsx from 'clsx'
 import {
-  FishLogo, IconAppsAddOutlineRegular, IconNewChatOutlineMedium, IconNewChatOutlineRegular,
+  FishLogo, IconAppsAddOutlineRegular, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular,
+  IconNewChatOutlineMedium, IconNewChatOutlineRegular,
   IconPanelLeftOutlineRegular, IconPinFillRegular, focusWithoutRing, isBehindModal, isDarwinDesktop, Menu, ShortcutKeys, Toast,
   Tooltip, useModalLayer, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -23,8 +24,13 @@ import css from './SidebarRoot.module.css'
 
 /** Wide-content unmount delay; matches the 150ms wide-content fade-out. */
 const COLLAPSE_SETTLE_MS = 150
+/** Maximum primary panel rows shown directly above the fold before folding secondary entries. */
+const PRIMARY_PANEL_LIMIT = 4
 /** Fallback selector when a direct component mount omits the optional `sidebar.sections` occupancy hook. */
 const noSections: NonNullable<SidebarRootComponentProps['useSectionEntries']> = selector => selector(false)
+/** Fallback selector when a direct component mount omits the optional trailing-id hook. */
+const EMPTY_TRAILING_IDS: ReadonlySet<string> = new Set()
+const noPanelTrailingIds: NonNullable<SidebarRootComponentProps['usePanelTrailingIds']> = selector => selector(EMPTY_TRAILING_IDS)
 
 /** Format complete-build metadata for the local brand badge. */
 function localBuildVersion(): string | undefined {
@@ -132,6 +138,7 @@ export function SidebarRoot({
   useEntryPins,
   useEntryActions,
   useSectionEntries = noSections,
+  usePanelTrailingIds = noPanelTrailingIds,
   useShortcuts,
   usePanelInfo,
   t,
@@ -143,6 +150,8 @@ export function SidebarRoot({
   const activePanelId = usePanelInfo(info => info.activePanelId)
   const hasEntryActions = useEntryActions(registered => registered)
   const hasSections = useSectionEntries(registered => registered)
+  const trailingPanelIds = usePanelTrailingIds(ids => ids)
+  const [overflowOpen, setOverflowOpen] = useState(false)
   const shortcut = useShortcuts(rows => rows.find(row => row.id === 'sidebar.left.toggle'))
   const newShortcut = useShortcuts(rows => rows.find(row => row.id === 'session.new'))
   // A page whose access snapshot excludes starting a Session offers no New Session affordance.
@@ -261,7 +270,7 @@ export function SidebarRoot({
   // (the expand affordance, figma sidebar-hover flow). Expanded it is a plain
   // panel icon.
   const toggle = (
-    <Tooltip label={toggleLabel} shortcutKeys={shortcut?.keys} delayMs={500} side={captionTooltipSide} portal={drawer}>
+    <Tooltip label={toggleLabel} shortcutKeys={shortcut?.keys} delayMs={500} side={captionTooltipSide} portal={drawer} disabled={drawer}>
       <button
         data-sidebar-toggle
         data-modal-autofocus={drawer || undefined}
@@ -394,36 +403,83 @@ export function SidebarRoot({
           className={css.scrollArea}
           data-sidebar-scrollport={wide ? '' : undefined}
         >
-          {panels.length > 0 && (
-            <nav className={css.panelList} aria-label={t('panels.label')}>
-              {panels.filter(({ id }) => id === FIXED_PANEL_ID || !hasEntryActions || !unpinned.includes(id)).map(({ id, label }) => (
-                <PanelRow
-                  key={id}
-                  id={id}
-                  label={label}
-                  wide={wide}
-                  unpinLabel={t('panels.unpin', { name: label })}
-                  unpinTooltip={t('panels.unpinTooltip')}
-                  canUnpin={hasEntryActions && id !== FIXED_PANEL_ID}
-                  setPinned={setPinned}
-                  usePanelInfo={usePanelInfo}
-                  selectPanel={selectPanel}
-                  renderFactorySlot={renderFactorySlot}
-                />
-              ))}
-              {hasEntryActions && (
-                <PanelMoreMenu
-                  wide={wide}
-                  label={t('panels.more')}
-                  entries={panels.filter(({ id }) => id !== FIXED_PANEL_ID)
-                    .map(({ id, label }) => ({ id, label, pinned: !unpinned.includes(id), active: id === activePanelId }))}
-                  onOpen={openPanel}
-                  onPinnedChange={setPinned}
-                  renderSlot={renderSlot}
-                />
-              )}
-            </nav>
-          )}
+          {panels.length > 0 && (() => {
+            const pinnedPanels = panels.filter(({ id }) => id === FIXED_PANEL_ID || !hasEntryActions || !unpinned.includes(id))
+            let primaryPanels = pinnedPanels
+            let overflowPanels: readonly SidebarPanelMetadata[] = []
+            if (wide && pinnedPanels.length > PRIMARY_PANEL_LIMIT) {
+              const selected = new Set<string>()
+              if (pinnedPanels.some(panel => panel.id === FIXED_PANEL_ID)) selected.add(FIXED_PANEL_ID)
+              if (activePanelId !== null && pinnedPanels.some(panel => panel.id === activePanelId)) {
+                selected.add(activePanelId)
+              }
+              for (const panel of pinnedPanels) {
+                if (selected.size >= PRIMARY_PANEL_LIMIT) break
+                if (trailingPanelIds.has(panel.id)) selected.add(panel.id)
+              }
+              for (const panel of pinnedPanels) {
+                if (selected.size >= PRIMARY_PANEL_LIMIT) break
+                selected.add(panel.id)
+              }
+              primaryPanels = pinnedPanels.filter(panel => selected.has(panel.id))
+              overflowPanels = pinnedPanels.filter(panel => !selected.has(panel.id))
+            }
+            const renderPanel = ({ id, label }: SidebarPanelMetadata) => (
+              <PanelRow
+                key={id}
+                id={id}
+                label={label}
+                wide={wide}
+                unpinLabel={t('panels.unpin', { name: label })}
+                unpinTooltip={t('panels.unpinTooltip')}
+                canUnpin={hasEntryActions && id !== FIXED_PANEL_ID}
+                setPinned={setPinned}
+                usePanelInfo={usePanelInfo}
+                selectPanel={selectPanel}
+                renderFactorySlot={renderFactorySlot}
+              />
+            )
+            const moreMenu = hasEntryActions ? (
+              <PanelMoreMenu
+                wide={wide}
+                label={t('panels.more')}
+                entries={panels.filter(({ id }) => id !== FIXED_PANEL_ID)
+                  .map(({ id, label }) => ({ id, label, pinned: !unpinned.includes(id), active: id === activePanelId }))}
+                onOpen={openPanel}
+                onPinnedChange={setPinned}
+                renderSlot={renderSlot}
+              />
+            ) : null
+            return (
+              <nav className={css.panelList} aria-label={t('panels.label')}>
+                {primaryPanels.map(renderPanel)}
+                {overflowPanels.length > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      className={clsx(css.panelRow, css.panelMoreToggle)}
+                      aria-expanded={overflowOpen}
+                      aria-label={t('panels.more')}
+                      onClick={() => { setOverflowOpen(value => !value) }}
+                    >
+                      <span className={css.panelGlyph} aria-hidden="true"><IconAppsAddOutlineRegular size={16} /></span>
+                      <span className={clsx(css.panelTitle, css.wide)}>{t('panels.more')}</span>
+                      <span className={css.panelMoreCount}>{overflowPanels.length}</span>
+                      <span className={css.panelMoreChevron} aria-hidden="true">
+                        {overflowOpen ? <IconChevronDownOutlineRegular size={12} /> : <IconChevronRightOutlineRegular size={12} />}
+                      </span>
+                    </button>
+                    {overflowOpen && (
+                      <div className={css.panelOverflow}>
+                        {overflowPanels.map(renderPanel)}
+                        {moreMenu}
+                      </div>
+                    )}
+                  </>
+                ) : moreMenu}
+              </nav>
+            )
+          })()}
           <div className={css.regionArea}>
             {sectionsRegion !== null && (
               <div className={css.sectionsArea}>

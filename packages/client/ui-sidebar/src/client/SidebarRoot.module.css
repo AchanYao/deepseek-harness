@@ -820,16 +820,44 @@
   white-space: nowrap;
 }
 
-/* Mobile overlay drawer: pack global panel launchers into a compact 2-column
-   grid and tighten the brand header so the session list stays above the fold. */
+.panelMoreToggle {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.panelMoreCount {
+  margin-left: auto;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.panelMoreChevron {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.panelOverflow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 8px;
+}
+
+/* Mobile overlay drawer: single-column compact list with 2-tier folding so
+   panel titles stay readable without 2-column ellipsis truncation. */
 .root[role='dialog'] .logoRow {
   height: 48px;
 }
 
 .root[role='dialog'] .panelList {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   padding-inline: var(--dsh-sidebar-paint-inset);
   margin-bottom: 6px;
 }
