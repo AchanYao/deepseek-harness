@@ -1,7 +1,7 @@
 /** The changed-files card, shown only while the Host serves the turn's summary, and explicitly declared files for a closing turn. */
 import { resolveWorkingDirectory, resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
 import type {} from '@deepseek-ai/dsh-working-directory/types'
-import { useCallback, useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import type { TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import { Button, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { GlobalStandardProps, InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, SessionStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -40,7 +40,7 @@ export interface DeliverablesInjected {
 }
 
 /** One turn's changed-files card, with its review opener bound to that turn's coordinates. */
-function TurnChangedFiles({ changes, t, sessionId, useChangesDiff, loadChangesDiff, openChangesReview }:
+const TurnChangedFiles = memo(function TurnChangedFiles({ changes, t, sessionId, useChangesDiff, loadChangesDiff, openChangesReview }:
   Pick<Parameters<typeof ChangedFiles>[0], 't' | 'sessionId' | 'useChangesDiff' | 'loadChangesDiff'> & {
     readonly changes: ChangesTurnData & ChangesSummary
     readonly openChangesReview: DeliverablesInjected['openChangesReview']
@@ -50,7 +50,7 @@ function TurnChangedFiles({ changes, t, sessionId, useChangesDiff, loadChangesDi
   }, [changes.seq, changes.turn, openChangesReview, sessionId])
   return <ChangedFiles changes={changes} openReview={openReview} t={t} sessionId={sessionId}
     useChangesDiff={useChangesDiff} loadChangesDiff={loadChangesDiff} />
-}
+})
 
 /** Compare complete path segments across all deliveries, including those hidden by the four-card limit. */
 function deliveryName(path: string, files: readonly PresentedPath[]): string {
@@ -126,9 +126,13 @@ export function Deliverables({
   useEffect(() => {
     if (announced !== null && summary === undefined) void loadChangesSummary(sessionId, announced.seq)
   }, [announced, summary, sessionId, loadChangesSummary])
-  const changes = announced !== null && typeof summary === 'object' && summary.files.length > 0
-    ? { seq: announced.seq, ...summary }
-    : null
+  const announcedSeq = announced?.seq ?? null
+  const changes = useMemo(
+    () => announcedSeq !== null && typeof summary === 'object' && summary.files.length > 0
+      ? { seq: announcedSeq, ...summary }
+      : null,
+    [announcedSeq, summary],
+  )
   const collapsible = matched.presented.length > COLLAPSED_PRESENTED_COUNT
   const presented = collapsible && !expanded
     ? matched.presented.slice(0, COLLAPSED_PRESENTED_COUNT)
