@@ -20,7 +20,7 @@
 .status[data-error='true'] { color: var(--dsw-alias-state-error-primary); }
 .description { pointer-events: auto; }
 .description summary { cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.description summary:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); border-radius: var(--dsw-radius-sm); }
+.description summary:focus-visible { outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); border-radius: var(--dsw-radius-sm); }
 .description[open] summary { white-space: pre-wrap; }
 .toggle { align-self: center; display: inline-flex; align-items: center; gap: 4px; min-width: 0; padding: 1px 11px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-tertiary); cursor: pointer; font: inherit; font-size: 12px; line-height: 18px; }
 @media (hover: hover) {

@@ -7,6 +7,7 @@
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
+  overflow-x: clip;
 }
 
 /* The expanded section is at most one shell viewport tall: once the shell has
@@ -161,6 +162,7 @@
    it takes no gap of the header and the header's own controls stay where they are. */
 .headerActionList {
   display: none;
+  gap: 2px;
   max-width: calc(var(--workspace-header-action-count) * 32px - 4px);
 }
 
@@ -233,6 +235,10 @@
   border-radius: var(--dsw-radius-md);
   background: transparent;
   color: var(--dsw-alias-label-tertiary);
+}
+
+.searchExpanded:focus-within {
+  border-color: var(--dsw-alias-state-business-primary);
 }
 
 .searchButton {
@@ -369,6 +375,26 @@
   overflow: visible;
 }
 
+/* The shell tracks pointer position. Only the scroller changes colour, and a
+   returning pointer reveals its thumb immediately without changing the gutter. */
+.listArea[data-sidebar-scrollbar-quiet] {
+  --dsh-scrollbar-thumb: transparent;
+  --dsh-scrollbar-thumb-hover: transparent;
+  transition:
+    --dsh-scrollbar-thumb 200ms linear 500ms,
+    --dsh-scrollbar-thumb-hover 200ms linear 500ms;
+}
+
+.listArea.collapsing[data-sidebar-scrollbar-quiet] {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .listArea[data-sidebar-scrollbar-quiet] {
+    transition-duration: 0s;
+  }
+}
+
 /* Expanded, the seat is the section's own vertical scroller below the toolbar;
    its rows keep their natural height. The left margin and padding keep 4px of
    unclipped room for insertion markers. On the right, the seat reaches 2px from
@@ -395,6 +421,9 @@
 
 /* Positions the top insertion marker and the exit overlay of animated rows. */
 .treeBody {
+  /* Keep the scroller's thumb fade out of the rows, including search results. */
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
   flex: 1;
   min-height: 0;
   display: flex;
@@ -420,22 +449,43 @@
   padding-bottom: 16px;
 }
 
-.flatList > * + *,
+.flatList > *,
 .searchTree > [role='treeitem'] + [role='treeitem'],
-.groupSection > * + * {
+.groupSection > * {
   margin-top: 2px;
 }
 
-.searchStatus {
-  padding: 10px 12px;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--dsw-alias-label-tertiary);
+/* `:where()` leaves the first child its own margin, such as `.emptyState`'s. */
+.flatList > :where(:first-child),
+.groupSection > :where(:first-child) {
+  margin-top: 0;
+}
+
+/* The trailing skeleton never anchors scrolling. Otherwise a page inserted above it keeps the list at its bottom,
+   and that scroll requests the next page in turn. */
+.searchTail,
+.searchMore {
+  overflow-anchor: none;
+}
+
+.searchMore {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-lg);
+  background: transparent;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .searchMore:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 /* Pending content search: skeleton rows on searchResultRow metrics — a round
-   leading glyph beside a title bar and a wider snippet bar, breathing through
-   opacity (same pulse as the input-trigger menu skeleton). */
+   leading glyph beside a title bar and a wider snippet bar. */
 .skeletonRow {
   display: flex;
   /* Top alignment lines the 16px dot up with the equally tall title bar;
@@ -466,6 +516,12 @@
 .skeletonDot,
 .skeletonBar {
   background: var(--dsw-alias-bg-skeleton);
+}
+
+/* Skeleton rows breathe through their shared container's opacity (same pulse as the input-trigger menu skeleton),
+   so a row added later pulses in step with the rows already shown. */
+.skeletonPulse {
+  display: block;
   animation: search-skeleton 2s cubic-bezier(0.36, 0, 0.64, 1) infinite;
 }
 
@@ -614,6 +670,10 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.renameInput:focus {
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
 .renameInput:disabled {
   color: var(--dsw-alias-label-dimmed);
 }
@@ -657,6 +717,55 @@
   .renameInput {
     font-size: 16px;
   }
+
+  /* Give wide sidebar session-header action icons larger touch targets without
+     clipping or overflowing the 280px mobile drawer. */
+  .root:not(.rail) [data-sidebar-workspace-header] {
+    --workspace-toolbar-height: 40px;
+    gap: 2px;
+    padding-left: 8px;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .iconButton,
+  .root:not(.rail) [data-sidebar-workspace-header] .headerActionList button,
+  .root:not(.rail) [data-sidebar-workspace-header] .searchButton {
+    width: 34px;
+    height: 36px;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .searchSlot {
+    max-width: 34px;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .searchSlot:has(~ .headerActionList [data-slot-item]:not(:empty)) {
+    min-width: 34px;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .searchSlot.searchSlotExpanded {
+    max-width: 100%;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .searchExpanded {
+    height: 36px;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .clearButton {
+    width: 32px;
+    height: 32px;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .headerActions {
+    gap: 2px;
+    max-width: 72px;
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .headerActionList {
+    max-width: calc(var(--workspace-header-action-count) * 36px);
+  }
+
+  .root:not(.rail) [data-sidebar-workspace-header] .headerActions.headerActionsHidden {
+    max-width: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -664,8 +773,7 @@
     animation: none;
   }
 
-  .skeletonDot,
-  .skeletonBar {
+  .skeletonPulse {
     animation: none;
   }
 

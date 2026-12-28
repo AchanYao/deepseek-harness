@@ -426,7 +426,7 @@ function CatalogRows({
               </div>
             )}
             {childCatalog !== undefined && isExpanded && (
-              <div role="group" className={css.children}>
+              <div role="group" className={css.children} data-depth-capped={level >= 5 ? '' : undefined}>
                 <CatalogRows
                   parentSessionId={entry.id}
                   currentSessionId={currentSessionId}

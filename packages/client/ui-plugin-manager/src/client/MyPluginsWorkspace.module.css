@@ -45,6 +45,17 @@
   outline: none;
 }
 
+.resizeHandle:focus-visible::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
 .navigation {
   position: relative;
   display: flex;
@@ -113,6 +124,10 @@
   border-radius: var(--dsw-radius-md);
   background: transparent;
   color: var(--dsw-alias-label-caption);
+}
+
+.searchField:focus-within {
+  border-color: var(--dsw-alias-state-business-primary);
 }
 
 .searchLeading {

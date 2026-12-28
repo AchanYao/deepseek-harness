@@ -56,6 +56,8 @@ export type BakedActions<T, A extends ActionsDecl<T>> = {
 export interface StoreSpec<T, A extends ActionsDecl<T>> {
   init: () => T
   persist?: string
+  /** Persistence backend: browser-local (default) or Host-synced. */
+  persistStorage?: 'local' | 'host'
   actions: A
 }
 

@@ -51,6 +51,9 @@ async function answerApproval(
       : { callId: request.callId }),
     ...(request.reason === undefined ? {} : { reason: request.reason }),
     ...(request.displayReason === undefined ? {} : { displayReason: request.displayReason }),
+    ...(request.displayDetail === undefined ? {} : { displayDetail: request.displayDetail }),
+    ...(request.allowSession === undefined ? {} : { allowSession: request.allowSession }),
+    ...(request.allowSessionLabel === undefined ? {} : { allowSessionLabel: request.allowSessionLabel }),
     ...(request.signal === undefined ? {} : { signal: request.signal }),
   })
   const completed = Promise.withResolvers<void>()

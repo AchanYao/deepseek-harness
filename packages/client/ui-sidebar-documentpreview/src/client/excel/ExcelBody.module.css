@@ -90,7 +90,7 @@
 .formulaWarning {
   position: absolute;
   top: 4px;
-  left: 142px;
+  right: 8px;
   z-index: 3;
   display: flex;
   width: 20px;
@@ -104,7 +104,8 @@
 
 .formulaWarning:focus-visible {
   background: var(--dsw-alias-state-warn-tertiary);
-  outline: none;
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 1px;
 }
 
 @media (hover: hover) {

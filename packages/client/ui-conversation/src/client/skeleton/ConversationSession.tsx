@@ -179,7 +179,7 @@ export function ConversationSessionHeader({
                 const title = last
                   ? (
                     <Tooltip label={summary.displayTitle} side="bottom" delayMs={300} portal onlyWhenClipped openOnClick>
-                      <span className={clsx(css.crumb, css.crumbCurrent)}>
+                      <span className={clsx(css.crumb, css.crumbCurrent)} title={summary.displayTitle}>
                         {summary.displayTitle}
                       </span>
                     </Tooltip>
@@ -189,6 +189,7 @@ export function ConversationSessionHeader({
                       <button
                         type="button"
                         className={css.crumb}
+                        title={summary.displayTitle}
                         onClick={() => { open(summary.id) }}
                       >
                         {summary.displayTitle}

@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { ShortcutKeys } from './ShortcutKeys.tsx'
 import { placeTooltip, type TooltipSide } from './tooltip-placement.ts'
 import { useDismissOnOutsidePointer } from './useDismissOnOutsidePointer.ts'
+import { isBehindModal, menuPopupSelector } from './useModalLayer.ts'
 import css from './Tooltip.module.css'
 // Tooltips take the wide answer — any key returns to the keyboard. Focus rings read the
 // narrower `data-input-modality` attribute the same module publishes.
@@ -46,6 +47,30 @@ function anchorRef(anchor: ReactElement<AnchorProps>): Ref<HTMLElement> | undefi
 function clipped(anchor: HTMLElement): boolean {
   return [anchor, ...anchor.querySelectorAll<HTMLElement>('*')]
     .some(el => el instanceof HTMLElement && el.scrollWidth > el.clientWidth)
+}
+
+/** Whether the primary pointing device cannot hover (mobile touch viewports). */
+function noPrimaryHover(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  // Real hover-incapable browsers match (hover: none) and fail (hover: hover); checking both
+  // keeps uniform test matchMedia stubs neutral while suppressing auxiliary mobile tooltips.
+  return window.matchMedia('(hover: none)').matches && !window.matchMedia('(hover: hover)').matches
+}
+
+/** Whether focus arrived through a focus-visible modality rather than programmatic focus return. */
+function matchesFocusVisible(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  // Feature-detect real :focus-visible support; jsdom exposes no CSS.supports and
+  // does not model keyboard modality for button :focus-visible matching.
+  if (typeof CSS === 'undefined' || typeof CSS.supports !== 'function' || !CSS.supports('selector(:focus-visible)')) {
+    return true
+  }
+  try {
+    return target.matches(':focus-visible')
+  } catch {
+    // Older DOM engines without :focus-visible selector support fall back to modality tracking.
+    return true
+  }
 }
 
 /**
@@ -170,6 +195,7 @@ export function Tooltip({ label, shortcutKeys, side = 'right', align = 'center',
 
   const show = () => {
     if (disabled) return
+    if (!openOnClick && noPrimaryHover()) return
     const el = anchor.current
     /* v8 ignore next -- the ref is attached by event time: events fire on the cloned anchor. */
     if (el === null) return
@@ -207,7 +233,15 @@ export function Tooltip({ label, shortcutKeys, side = 'right', align = 'center',
     if (!openOnClick || !visible) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' && event.key !== 'Tab') return
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation() }
+      if (event.isComposing || isBehindModal(anchor.current)) return
+      if (event.key === 'Escape') {
+        if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+        const doc = anchor.current?.ownerDocument
+        if (doc !== undefined && doc.querySelector(menuPopupSelector) !== null
+          && !anchor.current?.closest(menuPopupSelector)) return
+        event.preventDefault()
+        event.stopPropagation()
+      }
       dismiss()
     }
     document.addEventListener('keydown', onKeyDown, true)
@@ -245,6 +279,7 @@ export function Tooltip({ label, shortcutKeys, side = 'right', align = 'center',
           if (e.pointerType === 'touch') return
           // iOS can emit mouse entry when a tapped control replaces its icon.
           if (e.pointerType === 'mouse' && !window.matchMedia('(any-hover: hover)').matches) return
+          if (!openOnClick && noPrimaryHover()) return
           triggers.current.hover = true
           showAfterDelay(delayMs)
         },
@@ -270,7 +305,9 @@ export function Tooltip({ label, shortcutKeys, side = 'right', align = 'center',
         },
         onFocus: (e) => {
           children.props.onFocus?.(e)
+          if (!openOnClick && noPrimaryHover()) return
           if (pointerModality()) return
+          if (!matchesFocusVisible(e.currentTarget)) return
           triggers.current.focus = true
           showAfterDelay(focusDelayMs)
         },

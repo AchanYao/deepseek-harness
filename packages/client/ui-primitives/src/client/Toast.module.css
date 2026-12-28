@@ -5,7 +5,7 @@
 
 .toast {
   position: fixed;
-  top: 40px;
+  top: calc(max(40px, var(--dsh-frame-overlay-top, 40px)) + var(--dsh-toast-offset, 0px));
   left: 50%;
   /* Above the 1000 the image lightbox backdrop uses: a failure reported while
      a preview is open must stay readable. */
@@ -50,6 +50,7 @@
 
 .text {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .action {

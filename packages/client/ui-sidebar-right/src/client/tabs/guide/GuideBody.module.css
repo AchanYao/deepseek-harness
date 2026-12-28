@@ -130,3 +130,15 @@
 .moreAnchor .entry[aria-expanded='true'] { background: var(--dsw-alias-interactive-bg-hover); }
 
 .moreMenu { width: max-content; max-width: min(480px, calc(100vw - 24px)); }
+
+.entryShortcut {
+  display: inline-flex;
+  flex: none;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .entryShortcut,
+  .guide [data-shortcut-keys] {
+    display: none;
+  }
+}

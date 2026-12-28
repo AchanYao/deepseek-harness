@@ -16,5 +16,5 @@ export function createStatsPreferences(): SnapshotStore<StatsPreferences> {
     showEvents: false,
     showContextDelta: false,
     contextMode: 'latest',
-  }, { persist: { name: 'dsh.stats.preferences' } })
+  }, { persist: { name: 'dsh.stats.preferences', storage: 'host' } })
 }

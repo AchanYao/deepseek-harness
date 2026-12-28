@@ -72,7 +72,11 @@ function EntryBox({ entry, described, onPick, shortcut }: {
         <span className={css.entryTitle} title={title}>{title}</span>
         {description !== undefined && <span className={css.entryDescription} title={description}>{description}</span>}
       </span>
-      {shortcut !== undefined && shortcut.keys.length > 0 && <ShortcutKeys keys={shortcut.keys} />}
+      {shortcut !== undefined && shortcut.keys.length > 0 && (
+        <span className={css.entryShortcut} aria-hidden="true">
+          <ShortcutKeys keys={shortcut.keys} />
+        </span>
+      )}
     </button>
   )
 }

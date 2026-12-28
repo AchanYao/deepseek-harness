@@ -30,6 +30,7 @@ function renderSettled(
   omitHtml: boolean,
   renderInline: MarkdownDelegate['renderInline'],
   variant: 'body' | 'compact',
+  textInteractionSource: boolean,
 ): ReactNode[] {
   const root = parseGfmWithMath(text)
   const targets = createReferenceTargets()
@@ -42,6 +43,7 @@ function renderSettled(
     omitHtml,
     variant,
     renderInline,
+    textInteractionSource,
     targets,
     footnoteOrder: [],
     footnoteCounts: new Map(),
@@ -212,7 +214,7 @@ export const MarkdownText = memo(function MarkdownText({
   const children = useMemo(() => {
     if (!streaming) {
       streamRef.current = null
-      return renderSettled(text, labels, fileMentions, pathImages, omitHtml, renderInline, variant)
+      return renderSettled(text, labels, fileMentions, pathImages, omitHtml, renderInline, variant, textInteractionSource)
     }
     if (
       streamRef.current === null
@@ -224,7 +226,7 @@ export const MarkdownText = memo(function MarkdownText({
       streamLabelsRef.current = labels
     }
     return streamRef.current.render(text)
-  }, [text, streaming, labels, fileMentions, pathImages, omitHtml, renderInline, variant])
+  }, [text, streaming, labels, fileMentions, pathImages, omitHtml, renderInline, variant, textInteractionSource])
   return <div className={clsx(css.markdown, variant === 'compact' && css.compact)}
     data-text-interaction-source={textInteractionSource ? '' : undefined}
     data-markdown-variant={variant === 'compact' ? variant : undefined}

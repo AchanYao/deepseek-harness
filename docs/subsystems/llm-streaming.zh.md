@@ -341,8 +341,6 @@ interface AppIdentity {
   version: string
   /** Repository home URL of the app, used as the `User-Agent` comment. */
   url: string
-  /** RFC 9110 product token appended after the comment, such as `dsh-profile/web`. */
-  suffix?: string | undefined
 }
 ```
 
@@ -354,7 +352,7 @@ interface AppIdentity {
 
 ```ts type-equiv
 /**
- * Token accounting for one model call (cache fields are optional).
+ * Token accounting reported by an adapter (cache fields are optional).
  *
  * Counts are DISJOINT: `inputTokens` is uncached input only; cached input is
  * reported separately as `cacheReadTokens`/`cacheWriteTokens` (billed input =
@@ -364,8 +362,10 @@ interface AppIdentity {
 interface TokenUsage {
   inputTokens: number
   outputTokens: number
+  /** Output spans the adapter’s whole turn rather than the current step. */
+  outputTokensScope?: 'turn'
   /**
-   * Exact full-call total including aggregate prompt and output tokens.
+   * Exact total including aggregate prompt and output tokens.
    *
    * Adapters preserve a provider total or derive it from authoritative
    * aggregate prompt/output counters; they omit it when unavailable or

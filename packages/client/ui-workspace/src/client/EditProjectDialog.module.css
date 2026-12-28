@@ -21,6 +21,10 @@
   color: var(--dsw-alias-label-primary);
 }
 
+.nameInput:focus {
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
 .nameInput:disabled {
   color: var(--dsw-alias-label-dimmed);
 }

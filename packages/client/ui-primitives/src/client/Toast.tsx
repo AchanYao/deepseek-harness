@@ -8,6 +8,28 @@ import css from './Toast.module.css'
 const HOLD_MS = 3000
 /** Fade duration. Must agree with the stylesheet's toast-fade duration. */
 const FADE_MS = 1000
+/** Minimum horizontal margin between an anchored toast and the viewport edges. */
+const VIEWPORT_MARGIN_PX = 24
+/** Vertical gap between concurrent stacked toasts. */
+const STACK_GAP_PX = 8
+/** Fallback banner height when layout measurement is unavailable. */
+const FALLBACK_TOAST_HEIGHT_PX = 46
+
+interface MountedToast {
+  readonly element: () => HTMLDivElement | null
+  readonly setOffset: (offset: number) => void
+}
+
+const activeToasts: MountedToast[] = []
+
+function updateToastStack(): void {
+  let offset = 0
+  for (const entry of activeToasts) {
+    entry.setOffset(offset)
+    const measured = entry.element()?.getBoundingClientRect().height ?? 0
+    offset += (measured > 0 ? measured : FALLBACK_TOAST_HEIGHT_PX) + STACK_GAP_PX
+  }
+}
 
 /**
  * Transient top-center banner: slides in, holds at full opacity, fades out,
@@ -58,26 +80,53 @@ export function Toast({ text, icon, tone, anchor, holdMs = HOLD_MS, actions, onD
     const timer = setTimeout(() => { latestOnDone.current() }, holdMs + FADE_MS)
     return () => { clearTimeout(timer) }
   }, [holdMs])
-  // Anchor-centered placement re-measures on window resizes; the banner lives
-  // four seconds, so sub-window layout drift within that span stays out of
-  // scope.
+  const bannerRef = useRef<HTMLDivElement | null>(null)
+  const [stackOffset, setStackOffset] = useState(0)
+  useLayoutEffect(() => {
+    const entry: MountedToast = {
+      element: () => bannerRef.current,
+      setOffset: setStackOffset,
+    }
+    activeToasts.push(entry)
+    updateToastStack()
+    return () => {
+      const idx = activeToasts.indexOf(entry)
+      if (idx !== -1) activeToasts.splice(idx, 1)
+      updateToastStack()
+    }
+  }, [])
+  // Anchor-centered placement re-measures on window resizes and clamps to the
+  // viewport with VIEWPORT_MARGIN_PX clearance so narrow right-pane anchors
+  // cannot clip the banner off the right edge.
   const [left, setLeft] = useState<number | null>(null)
   useLayoutEffect(() => {
-    if (anchor == null) return
+    if (anchor == null) {
+      setLeft(null)
+      return
+    }
     const measure = (): void => {
       const rect = anchor.getBoundingClientRect()
-      setLeft(rect.left + rect.width / 2)
+      const raw = rect.left + rect.width / 2
+      const vw = window.innerWidth
+      const bannerWidth = bannerRef.current?.getBoundingClientRect().width ?? 0
+      const half = Math.min(bannerWidth, Math.max(0, vw - VIEWPORT_MARGIN_PX * 2)) / 2
+      const clamped = vw > VIEWPORT_MARGIN_PX * 2
+        ? Math.min(vw - VIEWPORT_MARGIN_PX - half, Math.max(VIEWPORT_MARGIN_PX + half, raw))
+        : raw
+      setLeft(clamped)
     }
     measure()
     window.addEventListener('resize', measure)
     return () => { window.removeEventListener('resize', measure) }
-  }, [anchor])
+  }, [anchor, text])
   return createPortal(
     <div
+      ref={bannerRef}
       className={css.toast}
       role="alert"
       style={{
         ...left === null ? {} : { left },
+        ...stackOffset === 0 ? {} : { '--dsh-toast-offset': `${String(stackOffset)}px` },
         '--dsh-toast-hold': `${String(holdMs)}ms`,
       } as CSSProperties}
     >

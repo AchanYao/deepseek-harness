@@ -4,5 +4,5 @@ import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client
  * @returns a plugin-owned preference; unavailable storage only disables persistence.
  */
 export function createCreationInfoStore(): SnapshotStore<boolean> {
-  return createSnapshotStore(false, { persist: { name: 'dsh.creation-recommendations.info-dismissed' } })
+  return createSnapshotStore(false, { persist: { name: 'dsh.creation-recommendations.info-dismissed', storage: 'host' } })
 }

@@ -166,7 +166,7 @@ export function apply(ctx: ClientContext): void {
       }),
     }, PluginRefreshToast))
     yield ctx.slots.inject('main', function* () {
-      const sidebarWidthMemory = createSnapshotStore<number | null>(null, { persist: { name: MINE_SIDEBAR_WIDTH_STORAGE_KEY } })
+      const sidebarWidthMemory = createSnapshotStore<number | null>(null, { persist: { name: MINE_SIDEBAR_WIDTH_STORAGE_KEY, storage: 'host' } })
       const savedWidth = sidebarWidthMemory.getSnapshot()
       const handle = createNavigationStore(typeof savedWidth === 'number' && Number.isFinite(savedWidth) ? savedWidth : null)
       const instance = handle.create()

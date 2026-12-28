@@ -14,7 +14,7 @@
 .plot {
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr);
-  height: 50px;
+  height: 62px;
   overflow: hidden;
   background: var(--dsw-alias-bg-layer-2);
 }
@@ -22,32 +22,32 @@
 .labels {
   position: relative;
   border-right: 0.5px solid var(--dsw-alias-border-l1);
-  color: var(--dsw-alias-label-caption);
+  color: var(--dsw-alias-label-secondary);
   font: var(--dsw-font-xs-13);
-  font-size: 10px;
-  line-height: 1;
+  font-size: 11px;
+  line-height: 14px;
 }
 
 .labels span {
   position: absolute;
-  right: 3px;
+  right: 4px;
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  height: 8px;
+  height: 14px;
   text-align: right;
 }
 
 .labels span:nth-child(1) {
-  top: 7px;
+  top: 6px;
 }
 
 .labels span:nth-child(2) {
-  top: 21px;
+  top: 24px;
 }
 
 .labels span:nth-child(3) {
-  top: 35px;
+  top: 42px;
 }
 
 .track {
@@ -120,8 +120,8 @@
 .lanes {
   position: absolute;
   z-index: 2;
-  top: 7px;
-  bottom: 7px;
+  top: 6px;
+  bottom: 6px;
   left: var(--trajectory-domain-left);
   width: var(--trajectory-domain-width);
 }
@@ -154,7 +154,7 @@
 
 .span {
   position: absolute;
-  top: calc(var(--trajectory-span-lane) * 14px);
+  top: calc(var(--trajectory-span-lane) * 18px + 2px);
   left: calc(var(--trajectory-span-left) + var(--trajectory-span-gap));
   width: max(
     2px,
@@ -164,7 +164,7 @@
       - var(--trajectory-span-gap)
     )
   );
-  height: 8px;
+  height: 10px;
   min-width: 2px;
   border-radius: 1px;
   background: var(--dsw-alias-label-secondary);
