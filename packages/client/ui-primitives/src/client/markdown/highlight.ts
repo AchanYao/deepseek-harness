@@ -435,6 +435,27 @@ if (typeof requestIdleCallback === 'function') {
   ;(warmupTimer as { unref?: () => void }).unref?.()
 }
 
+const HIGHLIGHT_CACHE_MAX_ENTRIES = 256
+const HIGHLIGHT_CACHE_MAX_CODE_CHARS = 65_536
+const htmlHighlightCache = new Map<string, string>()
+const linesHighlightCache = new Map<string, HighlightSpan[][]>()
+
+function lruGet<T>(cache: Map<string, T>, key: string): T | undefined {
+  const value = cache.get(key)
+  if (value === undefined) return undefined
+  cache.delete(key)
+  cache.set(key, value)
+  return value
+}
+
+function lruSet<T>(cache: Map<string, T>, key: string, value: T): void {
+  if (cache.size >= HIGHLIGHT_CACHE_MAX_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, value)
+}
+
 /**
  * Highlight `code` into shiki's HTML (a single `<pre class="shiki">` tree)
  * when `lang` maps to a registered grammar; `undefined` means the caller
@@ -449,9 +470,17 @@ export function highlightToHtml(code: string, lang: string | undefined): string 
   const resolved = grammarForHint(lang)
   if (resolved === undefined) return undefined
   if (!ensureGrammar(resolved)) return undefined
-  return highlighter().codeToHtml(code, {
+  const cacheable = code.length <= HIGHLIGHT_CACHE_MAX_CODE_CHARS
+  const key = cacheable ? `${resolved}\0${code}` : ''
+  if (cacheable) {
+    const cached = lruGet(htmlHighlightCache, key)
+    if (cached !== undefined) return cached
+  }
+  const html = highlighter().codeToHtml(code, {
     lang: resolved, theme: 'css-variables', tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
   })
+  if (cacheable) lruSet(htmlHighlightCache, key, html)
+  return html
 }
 
 /**
@@ -643,6 +672,12 @@ export function highlightLines(code: string, lang: string | undefined): Highligh
   const resolved = grammarForHint(lang)
   if (resolved === undefined) return undefined
   if (!ensureGrammar(resolved)) return undefined
+  const cacheable = code.length <= HIGHLIGHT_CACHE_MAX_CODE_CHARS
+  const key = cacheable ? `${resolved}\0${code}` : ''
+  if (cacheable) {
+    const cached = lruGet(linesHighlightCache, key)
+    if (cached !== undefined) return cached
+  }
   const { tokens } = highlighter().codeToTokens(code, {
     lang: resolved, theme: 'css-variables', tokenizeMaxLineLength: TOKENIZE_MAX_LINE_LENGTH,
   })
@@ -655,5 +690,7 @@ export function highlightLines(code: string, lang: string | undefined): Highligh
   const lines = tokens.length > 1 && last !== undefined && last.length === 0
     ? tokens.slice(0, -1)
     : tokens
-  return lines.map(line => line.map(token => ({ text: token.content, style: { color: token.color } })))
+  const result = lines.map(line => line.map(token => ({ text: token.content, style: { color: token.color } })))
+  if (cacheable) lruSet(linesHighlightCache, key, result)
+  return result
 }

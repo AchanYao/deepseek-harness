@@ -14,6 +14,8 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
+import { gzip } from 'node:zlib'
+import { promisify } from 'node:util'
 import { Service } from '@deepseek-ai/cordis'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Entry } from '@deepseek-ai/cordis-plugin-loader'
@@ -166,6 +168,26 @@ interface ComboResource {
 interface LazyResponse {
   contentType: string
   body: () => Promise<Buffer>
+  gzipBody?: () => Promise<Buffer>
+}
+
+const gzipAsync = promisify(gzip)
+const GZIP_MIN_BYTES = 1024
+
+function acceptsGzip(header: string | null | undefined): boolean {
+  if (!header) return false
+  for (const part of header.split(',')) {
+    const [rawName, ...params] = part.trim().split(';')
+    const name = rawName?.trim().toLowerCase()
+    if (name !== 'gzip' && name !== '*') continue
+    let q = 1
+    for (const p of params) {
+      const m = /^q\s*=\s*([0-9.]+)$/i.exec(p.trim())
+      if (m) q = Number(m[1])
+    }
+    if (q > 0) return true
+  }
+  return false
 }
 
 /** Fields shared by every generated combo plan. */
@@ -668,7 +690,12 @@ export class ClientModuleRegistry extends Service {
    * @returns the exact response also exposed by the optional Web route.
    */
   async fetchBundle(request: Request): Promise<Response> {
-    const resource = await this.bundleResource(request.method, request.url, request.headers.get('if-none-match') ?? undefined)
+    const resource = await this.bundleResource(
+      request.method,
+      request.url,
+      request.headers.get('if-none-match') ?? undefined,
+      request.headers.get('accept-encoding') ?? undefined,
+    )
     const body = resource.body === undefined ? null
       : resource.body instanceof Readable ? transforStreamBody(resource.body) : heldBody(resource.body)
     return new Response(body, {
@@ -1203,7 +1230,12 @@ export class ClientModuleRegistry extends Service {
    * combo or its map, a prior startup generation, or a current-revision
    * package-local chunk, in that order, and otherwise 404.
    */
-  private async bundleResource(method: string | undefined, url: string, ifNoneMatch: string | undefined): Promise<{
+  private async bundleResource(
+    method: string | undefined,
+    url: string,
+    ifNoneMatch: string | undefined,
+    acceptEncoding?: string,
+  ): Promise<{
     status: number
     headers?: Record<string, string>
     body?: Buffer | Readable
@@ -1220,10 +1252,32 @@ export class ClientModuleRegistry extends Service {
       ?? this.previousBatchResponses.get(resourceUrl)
       ?? this.chunkResponse(requestUrl)
     if (response !== undefined) {
+      if (method === 'HEAD') {
+        return {
+          status: 200,
+          headers: { 'content-type': response.contentType, 'cache-control': IMMUTABLE_CACHE },
+        }
+      }
+      const raw = await response.body()
+      if (raw.byteLength >= GZIP_MIN_BYTES && acceptsGzip(acceptEncoding)) {
+        response.gzipBody ??= lazyBody(() => gzipAsync(raw, { level: 1 }))
+        const compressed = await response.gzipBody()
+        return {
+          status: 200,
+          headers: {
+            'content-type': response.contentType,
+            'cache-control': IMMUTABLE_CACHE,
+            'content-encoding': 'gzip',
+            'content-length': String(compressed.byteLength),
+            vary: 'Accept-Encoding',
+          },
+          body: compressed,
+        }
+      }
       return {
         status: 200,
         headers: { 'content-type': response.contentType, 'cache-control': IMMUTABLE_CACHE },
-        ...(method === 'HEAD' ? {} : { body: await response.body() }),
+        body: raw,
       }
     }
     // Anything else under /plugins (including unadvertised combinations and
