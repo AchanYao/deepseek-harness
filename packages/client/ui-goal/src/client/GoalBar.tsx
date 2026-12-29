@@ -54,11 +54,17 @@ function GoalStrip({ goal, activation, onEdit, onPause, onResume, onClear, t }: 
     pendingRef.current = true
     setPending(true)
     setActionError(null)
-    const result = await action()
-    pendingRef.current = false
-    setPending(false)
-    if (!result.ok) setActionError(`${result.error.message} (${result.error.code})`)
-    return result
+    try {
+      const result = await action()
+      if (!result.ok) setActionError(`${result.error.message} (${result.error.code})`)
+      return result
+    } catch (error) {
+      setActionError(error instanceof Error && error.message !== '' ? error.message : String(error))
+      return undefined
+    } finally {
+      pendingRef.current = false
+      setPending(false)
+    }
   }, [])
 
   const handleEdit = useCallback(async () => {
