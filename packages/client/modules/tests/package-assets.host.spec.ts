@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url'
 import { Context, LoggerLevel } from '@deepseek-ai/cordis'
 import { ModuleLoader } from '@deepseek-ai/cordis-plugin-loader'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
+import type { PeerScope } from '@deepseek-ai/dsh-typert-protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { packageAssetReference } from '../src/assets.ts'
 import { ClientModuleRegistry } from '../src/index.ts'
@@ -114,6 +115,12 @@ interface AssetRequestInit {
   headers?: Record<string, string>
 }
 
+/** Options controlling how {@link composeHost} wires the Web carrier. */
+interface ComposeHostOptions {
+  /** Mount a minimal owner authentication stub on `webserver/authorize`. Defaults to `true`. */
+  authenticate?: boolean
+}
+
 /** Composed Host: the modules service and a requester through both carriers. */
 interface Host {
   service: ClientModuleRegistry
@@ -121,6 +128,8 @@ interface Host {
   port: number
   /** Warnings any plugin of the composed Host logged. */
   warnings: unknown[][]
+  /** Send one raw request target over HTTP to the composed Web server. */
+  http: (path: string, init?: AssetRequestInit) => Promise<Answer>
   /**
    * Send one raw request target over HTTP, through `webServer.readResource`,
    * and through `fetchBundle`, and require identical answers.
@@ -129,7 +138,8 @@ interface Host {
 }
 
 /** Compose the real Web server and the modules service over a Loader double listing the active rows. */
-async function composeHost(): Promise<Host> {
+async function composeHost(options: ComposeHostOptions = {}): Promise<Host> {
+  const { authenticate = true } = options
   const internal = ModuleLoader.fromInternal()
   if (internal === undefined) throw new Error('package-asset tests require the Node module loader internals')
   const context = new Context()
@@ -146,6 +156,20 @@ async function composeHost(): Promise<Host> {
       }
     },
   })
+  const abort = new AbortController()
+  const ownerPeer: PeerScope = {
+    id: 'package-assets-owner' as PeerScope['id'],
+    ctx: context,
+    principal: { kind: 'owner' },
+    signal: abort.signal,
+    interactions: 'none',
+    async dispose() { abort.abort() },
+  }
+  context.effect(() => () => ownerPeer.dispose())
+  if (authenticate) {
+    // Minimal owner auth provider stub for the Web carrier (`auth: 'required'`).
+    context.on('webserver/authorize', () => ({ kind: 'allow', peer: ownerPeer }))
+  }
   await context.plugin(WebServer, { host: '127.0.0.1', port: 0 })
   await context.plugin(ClientModuleRegistry)
   const service = context.get('clientModules')!
@@ -162,11 +186,10 @@ async function composeHost(): Promise<Host> {
     outgoing.on('error', reject)
     outgoing.end()
   })
-  const reader = { principal: { kind: 'owner' } } as Parameters<WebServer['readResource']>[1]
   const both = async (path: string, init?: AssetRequestInit): Promise<Answer> => {
     const answer = await http(path, init)
     for (const response of [
-      await context.webServer.readResource(new Request(`http://localhost${path}`, init), reader),
+      await context.webServer.readResource(new Request(`http://localhost${path}`, init), ownerPeer),
       await service.fetchBundle(new Request(`http://localhost${path}`, init)),
     ]) {
       expect({
@@ -178,8 +201,8 @@ async function composeHost(): Promise<Host> {
     return answer
   }
   // The Web route registers once the injected webServer is ready.
-  await expect.poll(async () => (await http(assetUrl(ASSETS_ID, 'photo.png'))).status).toBe(200)
-  return { service, port, warnings, both }
+  await expect.poll(async () => (await http(assetUrl(ASSETS_ID, 'photo.png'))).status).toBe(authenticate ? 200 : 503)
+  return { service, port, warnings, http, both }
 }
 
 /** Absolute route the browser requests for the document-relative build reference to an emitted file. */
@@ -313,5 +336,16 @@ describe('package asset route', () => {
     const { both } = await composeHost()
 
     expect(await both(url)).toEqual({ status: 404, headers: {}, body: Buffer.alloc(0) })
+  })
+
+  it('answers 503 without caching when no authentication provider is mounted', async () => {
+    writeFixture()
+    const { http } = await composeHost({ authenticate: false })
+
+    expect(await http(assetUrl(ASSETS_ID, 'photo.png'))).toEqual({
+      status: 503,
+      headers: { 'cache-control': 'no-store' },
+      body: Buffer.from('authentication unavailable'),
+    })
   })
 })
