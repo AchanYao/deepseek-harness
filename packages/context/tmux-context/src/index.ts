@@ -9,6 +9,8 @@ import type { Context, LoggerService } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { z as zod } from 'zod'
 import type { PreStepDecision } from '@deepseek-ai/dsh-agent'
+import { isReplacementSurfaceEvent } from '@deepseek-ai/dsh-session'
+import type { SessionSeq } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type { ShellExecutor, ShellRunResult } from '@deepseek-ai/dsh-shell'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -177,6 +179,7 @@ function validateRefreshInterval(refreshIntervalMs: number | undefined): void {
 const tmuxContextStateSchema = zod.object({
   state: zod.string(),
   time: zod.number(),
+  seq: zod.number().optional(),
 }).nullable()
 
 /**
@@ -198,13 +201,23 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     stateSchema: tmuxContextStateSchema,
     init: () => null,
     apply: (state, event) => {
-      if (event.type !== 'user/message'
-        || event.data.source.kind !== name) return state
-      const [block] = event.data.content
-      if (block?.type !== 'text') return state
-      const newline = block.text.indexOf('\n')
-      const stableState = newline === -1 ? '' : block.text.slice(newline + 1)
-      return { state: stableState, time: event.time }
+      if (event.type === 'user/message' && event.data.source.kind === name) {
+        const [block] = event.data.content
+        if (block?.type !== 'text') return state
+        const newline = block.text.indexOf('\n')
+        const stableState = newline === -1 ? '' : block.text.slice(newline + 1)
+        return { state: stableState, time: event.time, seq: event.seq }
+      }
+      if (state !== null && isReplacementSurfaceEvent(event)) {
+        const seq = state.seq
+        const op = event.surfaceOp
+        if (seq === undefined
+          || event.sourceEventSeqs?.includes(seq as SessionSeq) === true
+          || (seq >= op.startSeq && seq <= op.endSeq)) {
+          return null
+        }
+      }
+      return state
     },
   })
 
@@ -218,7 +231,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     if (decision.kind === 'reject' || signal.aborted || step !== 1) return decision
     const bash = ctx.get('shell')
     if (bash === undefined) return decision
-    const previous = tmuxContextProjectionHandle.stateOf(agent.session)
+    const recorded = tmuxContextProjectionHandle.stateOf(agent.session)
+    const previous = recorded !== null
+      && (recorded.seq === undefined || agent.session.surface.nodes.includes(recorded.seq as SessionSeq))
+      ? recorded
+      : null
     if (refreshIntervalMs !== undefined && refreshIntervalMs > 0 && previous !== null) {
       const now = Date.now()
       if (now >= previous.time && now - previous.time < refreshIntervalMs) return decision
