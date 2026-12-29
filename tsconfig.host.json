@@ -201,6 +201,7 @@
     { "path": "./packages/llm/auxiliary-model" },
     { "path": "./packages/llm/llm" },
     { "path": "./packages/llm/token-meter" },
+    { "path": "./packages/core/daemon-protocol" },
     { "path": "./packages/core/session" },
     { "path": "./packages/core/session-data" },
     { "path": "./packages/core/session-store" },

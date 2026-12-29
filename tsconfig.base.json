@@ -590,6 +590,7 @@
       "@deepseek-ai/dsh-credentials-local": ["./packages/credentials/credentials-local/src"],
       "@deepseek-ai/dsh-cua-animations": ["./packages/computer-use/cua-animations/src"],
       "@deepseek-ai/dsh-cua-mcp": ["./packages/computer-use/cua-mcp/src"],
+      "@deepseek-ai/dsh-daemon-protocol": ["./packages/core/daemon-protocol/src"],
       "@deepseek-ai/dsh-deepseek-auth": ["./packages/account/deepseek-auth/src"],
       "@deepseek-ai/dsh-deepseek-chat-import": ["./packages/account/deepseek-chat-import/src"],
       "@deepseek-ai/dsh-deliverable-file-references": ["./packages/deliverables/deliverable-file-references/src"],

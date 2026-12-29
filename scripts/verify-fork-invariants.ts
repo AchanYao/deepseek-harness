@@ -31,6 +31,7 @@ const FORBIDDEN_TELEMETRY_DIRECTORIES: readonly string[] = [
   'packages/client/ui-account-notifications',
   'packages/llm/deepseek-llm-api-extensions',
   'packages/llm/plugin-package-inventory-deepseek',
+  'packages/boot/remote-config',
 ]
 
 const FORBIDDEN_FILES: readonly { readonly path: string; readonly reason: string }[] = [
