@@ -246,11 +246,15 @@ export async function apply(ctx: Context): Promise<void> {
           return
         }
       }
+      const batch: Array<readonly [string, ClientPreferenceRecord]> = []
       for (const [key, value] of patch.set) {
-        await entries.put(key, { value, updatedAt: now })
+        batch.push([key, { value, updatedAt: now }])
       }
       for (const key of patch.remove) {
-        await entries.put(key, { value: null, updatedAt: now })
+        batch.push([key, { value: null, updatedAt: now }])
+      }
+      if (batch.length > 0) {
+        await entries.putMany(batch)
       }
       await pruneOldestTombstones(entries, MAX_STORED_ENTRIES)
     }

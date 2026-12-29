@@ -6,7 +6,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -53,6 +53,44 @@ const STATIC_MISS_CODES: ReadonlySet<string | undefined> = new Set([
   'ENOTDIR',
 ])
 
+const MAX_ETAG_CACHE_ENTRIES = 512
+const IMMUTABLE_CACHE_CONTROL = 'private, max-age=31536000, immutable'
+/** Vite content-hashed bundle assets emitted directly under `/assets/<name>-<hash>.<ext>`. */
+const HASHED_ASSET_RE = /^\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/
+
+interface CachedEtagEntry {
+  readonly mtimeMs: number
+  readonly size: number
+  readonly etag: string
+}
+
+function readCachedEtag(
+  cache: Map<string, CachedEtagEntry>,
+  target: string,
+  mtimeMs: number,
+  size: number,
+): string | undefined {
+  const hit = cache.get(target)
+  if (hit === undefined || hit.mtimeMs !== mtimeMs || hit.size !== size) return undefined
+  cache.delete(target)
+  cache.set(target, hit)
+  return hit.etag
+}
+
+function writeCachedEtag(
+  cache: Map<string, CachedEtagEntry>,
+  target: string,
+  entry: CachedEtagEntry,
+): void {
+  cache.delete(target)
+  cache.set(target, entry)
+  while (cache.size > MAX_ETAG_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) break
+    cache.delete(oldest)
+  }
+}
+
 /** A Response body that is `bytes` itself, without the copy a buffer body gets. */
 function bytesBody(bytes: Uint8Array): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
@@ -79,6 +117,7 @@ function bytesBody(bytes: Uint8Array): ReadableStream<Uint8Array> {
  */
 async function serveStatic(
   request: Request, distRoot: string, distIndex: string,
+  etagCache: Map<string, CachedEtagEntry>,
   renderIndex?: (html: string) => string,
 ): Promise<Response> {
   const target = resolve(normalize(join(distRoot, decodeURIComponent(new URL(request.url).pathname))))
@@ -95,10 +134,32 @@ async function serveStatic(
       body = renderIndex(html)
       headers = { 'content-type': HTML_MIME }
     } else {
+      const info = await stat(target)
+      if (!info.isFile()) return new Response(null, { status: 404 })
+      const relPath = `/${target.slice(distRoot.length + 1).replaceAll('\\', '/')}`
+      const cacheControl = HASHED_ASSET_RE.test(relPath) ? IMMUTABLE_CACHE_CONTROL : 'no-cache'
+      const ifNoneMatch = request.headers.get('if-none-match')
+      let etag = readCachedEtag(etagCache, target, info.mtimeMs, info.size)
+      if (etag !== undefined) {
+        const cache = { 'cache-control': cacheControl, etag }
+        if (ifNoneMatch === etag) return new Response(null, { status: 304, headers: cache })
+        if (request.method === 'HEAD') {
+          return new Response(null, {
+            status: 200,
+            headers: { 'content-type': MIME[extname(target)] ?? 'application/octet-stream', ...cache },
+          })
+        }
+      }
       body = await readFile(target)
-      // Weak: gzip changes the transferred bytes.
-      const cache = { 'cache-control': 'no-cache', etag: `W/"${createHash('sha1').update(body).digest('base64url')}"` }
-      if (request.headers.get('if-none-match') === cache.etag) return new Response(null, { status: 304, headers: cache })
+      if (etag === undefined) {
+        // Weak: gzip changes the transferred bytes.
+        etag = `W/"${createHash('sha1').update(body).digest('base64url')}"`
+        if (body.byteLength === info.size) {
+          writeCachedEtag(etagCache, target, { mtimeMs: info.mtimeMs, size: info.size, etag })
+        }
+      }
+      const cache = { 'cache-control': cacheControl, etag }
+      if (ifNoneMatch === etag) return new Response(null, { status: 304, headers: cache })
       headers = { 'content-type': MIME[extname(target)] ?? 'application/octet-stream', ...cache }
     }
   } catch (error) {
@@ -119,21 +180,28 @@ async function serveStatic(
 export function apply(ctx: Context, config: Config): void {
   const distIndex = config.distIndex
   const distRoot = dirname(distIndex)
-  ctx.effect(() => ctx.webServer.registerFallback({
-    auth: 'required',
-    resource: (request, peer) => {
-      request.signal.throwIfAborted()
-      const target = resolve(normalize(join(distRoot, decodeURIComponent(new URL(request.url).pathname))))
-      if (target !== distRoot && target !== distIndex) return serveStatic(request, distRoot, distIndex)
-      // WebServer admits every index request before invoking this resource.
-      const pagePeer = peer as PeerScope
-      const render = (html: string): string => {
+  const etagCache = new Map<string, CachedEtagEntry>()
+  ctx.effect(() => {
+    const dispose = ctx.webServer.registerFallback({
+      auth: 'required',
+      resource: (request, peer) => {
         request.signal.throwIfAborted()
-        pagePeer.signal.throwIfAborted()
-        return ctx.webServer.renderIndex(html, pagePeer)
-          .replace(/<head(?:\s[^>]*)?>/i, open => `${open}<base href="./">`)
-      }
-      return serveStatic(request, distRoot, distIndex, render)
-    },
-  }), 'frontend-static: fallback seat')
+        const target = resolve(normalize(join(distRoot, decodeURIComponent(new URL(request.url).pathname))))
+        if (target !== distRoot && target !== distIndex) return serveStatic(request, distRoot, distIndex, etagCache)
+        // WebServer admits every index request before invoking this resource.
+        const pagePeer = peer as PeerScope
+        const render = (html: string): string => {
+          request.signal.throwIfAborted()
+          pagePeer.signal.throwIfAborted()
+          return ctx.webServer.renderIndex(html, pagePeer)
+            .replace(/<head(?:\s[^>]*)?>/i, open => `${open}<base href="./">`)
+        }
+        return serveStatic(request, distRoot, distIndex, etagCache, render)
+      },
+    })
+    return () => {
+      etagCache.clear()
+      dispose()
+    }
+  }, 'frontend-static: fallback seat')
 }
