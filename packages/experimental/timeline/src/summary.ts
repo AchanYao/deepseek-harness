@@ -20,7 +20,7 @@ interface SummaryInput {
   request: StoredRequest
   children: readonly IntervalReport[]
   previous: Summary | undefined
-  settings: Pick<Config, 'language' | 'uiLanguage' | 'levelPrompts' | 'summaryPrompt' | 'maxResponseBytes' | 'reportMaxTokens' | 'reportProvider' | 'reportModel' | 'reportReasoningEffort' | 'maxInputChars'>
+  settings: Pick<Config, 'language' | 'uiLanguage' | 'levelPrompts' | 'summaryPrompt' | 'maxResponseBytes' | 'reportMaxTokens' | 'reportProvider' | 'reportModel' | 'maxInputChars'>
   record: (request: StoredRequest) => Promise<void>
 }
 
@@ -212,7 +212,7 @@ export async function summarizeReport(
         model,
         signal,
         (controls, info) => {
-          const cw = (info as { contextWindow?: number }).contextWindow
+          const cw = info.context?.contextWindow
           if (typeof cw === 'number' && Number.isFinite(cw) && cw > 0) modelContextWindow = cw
           if (resolvedSlot !== undefined) {
             return {
@@ -220,12 +220,7 @@ export async function summarizeReport(
               maxTokens: Math.min(info.defaultMaxTokens ?? settings.reportMaxTokens, settings.reportMaxTokens),
             }
           }
-          const requested = settings.reportReasoningEffort
-          const effort = info.reasoning?.efforts.find(item => item.id === requested)?.id
-          if (requested !== undefined && effort === undefined)
-            throw new Error(`Timeline report model ${route.model} does not support reasoning effort "${requested}".`)
           return {
-            ...(effort === undefined ? {} : { reasoningEffort: effort }),
             maxTokens: Math.min(info.defaultMaxTokens ?? settings.reportMaxTokens, settings.reportMaxTokens),
           }
         },

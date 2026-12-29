@@ -3,7 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { MessageId } from '@deepseek-ai/dsh-llm'
 import type { Config } from './config.ts'
-import { isWorker } from './delegation.ts'
+import { hasPlanningTools, isWorker } from './delegation.ts'
 import type { OwnsAgent } from './delegation.ts'
 import { fixedText } from './policy.ts'
 import type { TimelineStorage } from './storage.ts'
@@ -40,7 +40,7 @@ export function installReminders(ctx: Context, config: Config, storage: Timeline
   let disposed = false
   ctx.on('timeline/priority', (session) => {
     for (const agent of ctx.agents.list()) {
-      if (isWorker(agent) || agent.session.id !== session.id || agent.status !== 'running' || !owns(agent)) continue
+      if (isWorker(agent) || agent.session.id !== session.id || agent.status !== 'running' || !owns(agent) || !hasPlanningTools(ctx, agent)) continue
       let state = urgent.get(agent)
       if (state === undefined) {
         state = { timer: undefined, pending: undefined }
@@ -82,7 +82,7 @@ export function installReminders(ctx: Context, config: Config, storage: Timeline
     required: true,
     interpolate: false,
     text: ({ agent }) => {
-      if (agent === undefined || isWorker(agent) || !storage.available(agent.session)) return ''
+      if (agent === undefined || isWorker(agent) || !owns(agent) || !hasPlanningTools(ctx, agent) || !storage.available(agent.session)) return ''
       const state = activity.get(agent)
       if (state === undefined || state.stale < config.reminderIterations) return ''
       return 'Task progress checkpoint: Save changes to the current goal’s tree, or start one if this multi-step goal has none. Use timeline_pull when choosing the next task.'
@@ -92,7 +92,7 @@ export function installReminders(ctx: Context, config: Config, storage: Timeline
     'agent/request',
     async ({ agent, turn, step, signal }, next) => {
       const callConfig = await next()
-      if (signal.aborted || disposed || isWorker(agent) || !owns(agent)) return callConfig
+      if (signal.aborted || disposed || isWorker(agent) || !owns(agent) || !hasPlanningTools(ctx, agent)) return callConfig
       let state = activity.get(agent)
       if (state === undefined || state.turn !== turn) {
         state = { turn, step: -1, stale: 0 }
