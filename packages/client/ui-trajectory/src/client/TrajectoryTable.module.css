@@ -18,8 +18,25 @@
   min-width: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  padding-bottom: var(--dsh-trajectory-bottom-clearance, 0px);
+  padding-bottom: calc(var(--dsh-trajectory-bottom-clearance, 0px) + var(--trajectory-row-snap-pad, 0px));
   container: trajectory-table / inline-size;
+}
+
+/* Feather the top clipping edge when scrolled to a mid-row offset beneath .plot. */
+.tablePane[data-scrolled-clipped]::before {
+  content: '';
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: block;
+  height: 10px;
+  margin-bottom: -10px;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    var(--dsw-alias-bg-layer-1) 0%,
+    color-mix(in srgb, var(--dsw-alias-bg-layer-1) 0%, transparent) 100%
+  );
 }
 
 .historyLoading {
