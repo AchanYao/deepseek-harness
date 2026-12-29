@@ -1,0 +1,40 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write deploy/cloud-hub/README.md
+/dsh-self-hosted-24x7-cloud-hub-deployment-stack:
+  en: a167c4bc69830549
+  zh: 0d724516a2d2dc4c
+/dsh-self-hosted-24x7-cloud-hub-deployment-stack/trust-model-and-architecture:
+  en: eb077dd9ff8895b4
+  zh: 382595561ecb485d
+/dsh-self-hosted-24x7-cloud-hub-deployment-stack/vps-sizing:
+  en: 3b65a69f1c3148d1
+  zh: dd5753622ac94e97
+/dsh-self-hosted-24x7-cloud-hub-deployment-stack/quickstart-1-command-bringup:
+  en: a8a15dc7053a7d2b
+  zh: e5a95050088459a5
+/dsh-self-hosted-24x7-cloud-hub-deployment-stack/authentication-and-totp-bootstrap:
+  en: 134955580d141db8
+  zh: 6bcba68e4fcd51f9
+/dsh-self-hosted-24x7-cloud-hub-deployment-stack/deployment-modes:
+  en: 347088d4fd7d24a3
+  zh: e1f2e778aae97ffa
+/dsh-self-hosted-24x7-cloud-hub-deployment-stack/deployment-modes/mode-a-public-caddy-auto-tls-default:
+  en: 1df4cbd5aa67c8f1
+  zh: 27a66075c69fe449
+/dsh-self-hosted-24x7-cloud-hub-deployment-stack/deployment-modes/mode-b-private-tailscale-only-zero-public-ports:
+  en: 68721768f6cbe9d1
+  zh: 9747760c62d9f594
+/dsh-self-hosted-24x7-cloud-hub-deployment-stack/deployment-modes/mode-c-hybrid-caddy-public-ingress-tailscale-sidecar:
+  en: 15c9ef7174d06652
+  zh: ae30422c18567f98
+/dsh-self-hosted-24x7-cloud-hub-deployment-stack/backups-and-restore-drills:
+  en: 088e10cf4f4cddd8
+  zh: ba986e431af555b0
+/dsh-self-hosted-24x7-cloud-hub-deployment-stack/72-hour-burn-in-and-restore-drill-checklist:
+  en: 5b91478426b78d72
+  zh: fa6f5beb3f641f50
+/dsh-self-hosted-24x7-cloud-hub-deployment-stack/rollback-procedure:
+  en: 4deb92a7b298fee9
+  zh: c3930188c88ecb99

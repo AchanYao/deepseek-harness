@@ -1,0 +1,19 @@
+# Read-only Cordis --patch overlay for hardened 24x7 Cloud Hub authentication.
+# Applied after the profile's own cordis.patch.yml so browser sessions cannot
+# weaken authentication policy from the Web UI.
+#
+# Matches @deepseek-ai/dsh-host-authentication-session Config schema.
+# Note: secureCookie: always assumes HTTPS termination at Caddy or Tailscale Serve.
+# Override to auto only when testing over loopback HTTP.
+
+- id: authentication-session
+  config:
+    dataDir: /data/auth
+    idleTimeoutHours: 24
+    maxAgeDays: 7
+    minPasswordLength: 12
+    rateLimitMaxFailures: 5
+    rateLimitWindowMinutes: 15
+    rateLimitLockoutMinutes: 15
+    totpIssuer: DSH Cloud Hub
+    secureCookie: always
