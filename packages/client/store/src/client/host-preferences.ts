@@ -61,6 +61,7 @@ interface ActiveHostState {
   readonly pendingSet: Map<string, string>
   readonly pendingRemove: Set<string>
   readonly pendingCleanup: Set<string>
+  readonly keyVersion: Map<string, number>
   readonly listeners: Map<string, Set<() => void>>
   readonly migratedKeys: Set<string>
   migratedLoaded: boolean
@@ -70,8 +71,19 @@ interface ActiveHostState {
   flushing: boolean
   dirtyWhileFlushing: boolean
   unloadHooked: boolean
+  pagehideListener: (() => void) | undefined
+  visibilityListener: (() => void) | undefined
   channel: BroadcastChannel | undefined
 }
+
+interface MutationBatch {
+  readonly sentSet: readonly (readonly [string, string])[]
+  readonly sentRemove: readonly string[]
+  readonly sentCleanup: readonly string[]
+  readonly sentVersions: ReadonlyMap<string, number>
+}
+
+type FlushMode = 'normal' | 'hidden' | 'unload'
 
 const BOOTSTRAP_GLOBAL = '__DSH_CLIENT_PREFS__'
 const API_GLOBAL = '__DSH_CLIENT_PREFS_API__'
@@ -80,6 +92,9 @@ const CHANNEL_NAME = 'dsh.client-prefs.v1'
 const FLUSH_DELAY_MS = 150
 const RETRY_DELAY_MS = 2000
 const MAX_RETRY_ATTEMPTS = 3
+const MAX_OPS_PER_REQUEST = 100
+const MAX_KEEPALIVE_BYTES = 60 * 1024
+const textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : undefined
 
 let activeState: ActiveHostState | undefined
 
@@ -192,6 +207,15 @@ function postBroadcast(state: ActiveHostState, payload: BroadcastPayload): void 
   }
 }
 
+function bumpKeyVersion(state: ActiveHostState, key: string): void {
+  state.keyVersion.set(key, (state.keyVersion.get(key) ?? 0) + 1)
+}
+
+function utf8ByteLength(text: string): number {
+  if (textEncoder !== undefined) return textEncoder.encode(text).byteLength
+  return text.length * 3
+}
+
 function applyIncomingBroadcast(state: ActiveHostState, raw: unknown): void {
   if (!isRecord(raw) || raw['kind'] !== 'dsh-client-prefs-update') return
   const touched: string[] = []
@@ -199,6 +223,10 @@ function applyIncomingBroadcast(state: ActiveHostState, raw: unknown): void {
   if (isRecord(incomingSet)) {
     for (const [key, value] of Object.entries(incomingSet)) {
       if (typeof value !== 'string') continue
+      bumpKeyVersion(state, key)
+      state.pendingSet.delete(key)
+      state.pendingRemove.delete(key)
+      state.pendingCleanup.delete(key)
       if (state.values.get(key) !== value || state.deleted.has(key)) {
         state.values.set(key, value)
         state.deleted.delete(key)
@@ -210,6 +238,10 @@ function applyIncomingBroadcast(state: ActiveHostState, raw: unknown): void {
   if (Array.isArray(incomingRemove)) {
     for (const item of incomingRemove) {
       if (typeof item !== 'string') continue
+      bumpKeyVersion(state, item)
+      state.pendingSet.delete(item)
+      state.pendingRemove.delete(item)
+      state.pendingCleanup.delete(item)
       if (state.values.has(item) || !state.deleted.has(item)) {
         state.values.delete(item)
         state.deleted.add(item)
@@ -221,14 +253,30 @@ function applyIncomingBroadcast(state: ActiveHostState, raw: unknown): void {
 }
 
 function disposeState(state: ActiveHostState): void {
-  if (state.flushTimer !== undefined) clearTimeout(state.flushTimer)
-  if (state.retryTimer !== undefined) clearTimeout(state.retryTimer)
+  if (state.flushTimer !== undefined) {
+    clearTimeout(state.flushTimer)
+    state.flushTimer = undefined
+  }
+  if (state.retryTimer !== undefined) {
+    clearTimeout(state.retryTimer)
+    state.retryTimer = undefined
+  }
+  if (state.pagehideListener !== undefined && typeof window !== 'undefined') {
+    window.removeEventListener('pagehide', state.pagehideListener)
+    state.pagehideListener = undefined
+  }
+  if (state.visibilityListener !== undefined && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', state.visibilityListener)
+    state.visibilityListener = undefined
+  }
+  state.unloadHooked = false
   if (state.channel !== undefined) {
     try {
       state.channel.close()
     } catch (_alreadyClosed) {
       // Closing an already-closed channel is a no-op.
     }
+    state.channel = undefined
   }
 }
 
@@ -241,6 +289,7 @@ function createActiveState(source: object, bootstrap: HostPrefsBootstrap): Activ
     pendingSet: new Map(),
     pendingRemove: new Set(),
     pendingCleanup: new Set(),
+    keyVersion: new Map(),
     listeners: new Map(),
     migratedKeys: new Set(),
     migratedLoaded: false,
@@ -250,6 +299,8 @@ function createActiveState(source: object, bootstrap: HostPrefsBootstrap): Activ
     flushing: false,
     dirtyWhileFlushing: false,
     unloadHooked: false,
+    pagehideListener: undefined,
+    visibilityListener: undefined,
     channel: undefined,
   }
   if (typeof BroadcastChannel !== 'undefined') {
@@ -260,7 +311,7 @@ function createActiveState(source: object, bootstrap: HostPrefsBootstrap): Activ
       return state
     }
     channel.addEventListener('message', (event: MessageEvent) => {
-      applyIncomingBroadcast(state, event.data)
+      if (activeState === state) applyIncomingBroadcast(state, event.data)
     })
     state.channel = channel
   }
@@ -296,49 +347,101 @@ function ensureUnloadHooks(state: ActiveHostState): void {
   if (state.unloadHooked || typeof window === 'undefined') return
   state.unloadHooked = true
   const flushOnLeave = (): void => {
-    if (activeState === state) void flushPending(state, true)
+    if (activeState === state) void flushPending(state, 'unload')
   }
+  state.pagehideListener = flushOnLeave
   window.addEventListener('pagehide', flushOnLeave)
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => {
+    const flushOnHidden = (): void => {
       if (document.visibilityState === 'hidden' && activeState === state) {
-        void flushPending(state, true)
+        void flushPending(state, 'hidden')
       }
-    })
+    }
+    state.visibilityListener = flushOnHidden
+    document.addEventListener('visibilitychange', flushOnHidden)
   }
 }
 
 function scheduleFlush(state: ActiveHostState): void {
+  if (activeState !== state) return
   ensureUnloadHooks(state)
   if (state.flushTimer !== undefined) return
   state.flushTimer = setTimeout(() => {
     state.flushTimer = undefined
-    void flushPending(state, false)
+    if (activeState === state) void flushPending(state, 'normal')
   }, FLUSH_DELAY_MS)
 }
 
-function requeueBatch(
-  state: ActiveHostState,
-  sentSet: readonly (readonly [string, string])[],
-  sentRemove: readonly string[],
-  sentCleanup: readonly string[],
-): void {
-  for (const [key, value] of sentSet) {
-    if (!state.pendingSet.has(key) && !state.pendingRemove.has(key)) {
+function takeBatch(state: ActiveHostState): MutationBatch {
+  const sentSet: [string, string][] = []
+  const sentRemove: string[] = []
+  const sentCleanup: string[] = []
+  const sentVersions = new Map<string, number>()
+
+  let remaining = MAX_OPS_PER_REQUEST
+  for (const [key, value] of state.pendingSet.entries()) {
+    if (remaining <= 0) break
+    sentSet.push([key, value])
+    state.pendingSet.delete(key)
+    sentVersions.set(key, state.keyVersion.get(key) ?? 0)
+    if (state.pendingCleanup.delete(key)) sentCleanup.push(key)
+    remaining -= 1
+  }
+  for (const key of state.pendingRemove.values()) {
+    if (remaining <= 0) break
+    sentRemove.push(key)
+    state.pendingRemove.delete(key)
+    sentVersions.set(key, state.keyVersion.get(key) ?? 0)
+    if (state.pendingCleanup.delete(key)) sentCleanup.push(key)
+    remaining -= 1
+  }
+  if (state.pendingSet.size === 0 && state.pendingRemove.size === 0 && state.pendingCleanup.size > 0) {
+    for (const key of state.pendingCleanup.values()) {
+      sentCleanup.push(key)
+      if (!sentVersions.has(key)) sentVersions.set(key, state.keyVersion.get(key) ?? 0)
+    }
+    state.pendingCleanup.clear()
+  }
+  return { sentSet, sentRemove, sentCleanup, sentVersions }
+}
+
+function requeueBatch(state: ActiveHostState, batch: MutationBatch): void {
+  for (const [key, value] of batch.sentSet) {
+    if (
+      (state.keyVersion.get(key) ?? 0) === batch.sentVersions.get(key)
+      && !state.pendingSet.has(key)
+      && !state.pendingRemove.has(key)
+    ) {
       state.pendingSet.set(key, value)
     }
   }
-  for (const key of sentRemove) {
-    if (!state.pendingSet.has(key) && !state.pendingRemove.has(key)) {
+  for (const key of batch.sentRemove) {
+    if (
+      (state.keyVersion.get(key) ?? 0) === batch.sentVersions.get(key)
+      && !state.pendingSet.has(key)
+      && !state.pendingRemove.has(key)
+    ) {
       state.pendingRemove.add(key)
     }
   }
-  for (const key of sentCleanup) {
-    state.pendingCleanup.add(key)
+  for (const key of batch.sentCleanup) {
+    if ((state.keyVersion.get(key) ?? 0) === batch.sentVersions.get(key)) {
+      state.pendingCleanup.add(key)
+    }
   }
 }
 
-async function flushPending(state: ActiveHostState, keepalive: boolean): Promise<void> {
+function scheduleRetry(state: ActiveHostState, batch: MutationBatch): void {
+  requeueBatch(state, batch)
+  state.retryCount += 1
+  state.retryTimer = setTimeout(() => {
+    state.retryTimer = undefined
+    if (activeState === state) void flushPending(state, 'normal')
+  }, RETRY_DELAY_MS * state.retryCount)
+}
+
+async function flushPending(state: ActiveHostState, mode: FlushMode): Promise<void> {
+  if (activeState !== state) return
   if (state.flushTimer !== undefined) {
     clearTimeout(state.flushTimer)
     state.flushTimer = undefined
@@ -348,71 +451,51 @@ async function flushPending(state: ActiveHostState, keepalive: boolean): Promise
     state.retryTimer = undefined
   }
   if (state.pendingSet.size === 0 && state.pendingRemove.size === 0) return
-  if (state.flushing && !keepalive) {
+  if (state.flushing) {
     state.dirtyWhileFlushing = true
     return
   }
   if (typeof fetch !== 'function') return
 
-  const sentSet = [...state.pendingSet.entries()]
-  const sentRemove = [...state.pendingRemove.values()]
-  const sentCleanup = [...state.pendingCleanup.values()]
-  state.pendingSet.clear()
-  state.pendingRemove.clear()
-  state.pendingCleanup.clear()
-
+  const batch = takeBatch(state)
   const payload: { set?: Record<string, string>; remove?: string[] } = {}
-  if (sentSet.length > 0) payload.set = Object.fromEntries(sentSet)
-  if (sentRemove.length > 0) payload.remove = sentRemove
+  if (batch.sentSet.length > 0) payload.set = Object.fromEntries(batch.sentSet)
+  if (batch.sentRemove.length > 0) payload.remove = [...batch.sentRemove]
+  const body = JSON.stringify(payload)
+  const useKeepalive = mode !== 'normal' && utf8ByteLength(body) <= MAX_KEEPALIVE_BYTES
 
-  if (keepalive) {
-    try {
-      void fetch(state.endpoint, {
-        method: 'PATCH',
-        credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
-        keepalive: true,
-      })
-    } catch (_keepaliveFailed) {
-      // Unload keepalive dispatch is best-effort.
-    }
-    return
-  }
-
+  let retryScheduled = false
   state.flushing = true
   try {
     const response = await fetch(state.endpoint, {
       method: 'PATCH',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
+      body,
+      ...(useKeepalive ? { keepalive: true } : {}),
     })
+    if (activeState !== state) return
     if (response.ok) {
       state.retryCount = 0
-      markKeysMigrated(state, sentCleanup)
+      markKeysMigrated(state, batch.sentCleanup)
     } else if (response.status >= 500 && state.retryCount < MAX_RETRY_ATTEMPTS) {
-      requeueBatch(state, sentSet, sentRemove, sentCleanup)
-      state.retryCount += 1
-      state.retryTimer = setTimeout(() => {
-        state.retryTimer = undefined
-        void flushPending(state, false)
-      }, RETRY_DELAY_MS * state.retryCount)
+      scheduleRetry(state, batch)
+      retryScheduled = true
     }
   } catch (_networkError) {
+    if (activeState !== state) return
     if (state.retryCount < MAX_RETRY_ATTEMPTS) {
-      requeueBatch(state, sentSet, sentRemove, sentCleanup)
-      state.retryCount += 1
-      state.retryTimer = setTimeout(() => {
-        state.retryTimer = undefined
-        void flushPending(state, false)
-      }, RETRY_DELAY_MS * state.retryCount)
+      scheduleRetry(state, batch)
+      retryScheduled = true
     }
   } finally {
     state.flushing = false
-    if (state.dirtyWhileFlushing || state.pendingSet.size > 0 || state.pendingRemove.size > 0) {
+    if (
+      activeState === state
+      && (state.dirtyWhileFlushing || state.pendingSet.size > 0 || state.pendingRemove.size > 0)
+    ) {
       state.dirtyWhileFlushing = false
-      if (state.retryTimer === undefined) scheduleFlush(state)
+      if (!retryScheduled) scheduleFlush(state)
     }
   }
 }
@@ -450,6 +533,7 @@ export function readHostPreference(key: string): string | null {
   const legacy = safeLocalGet(key)
   if (legacy === null) return null
 
+  bumpKeyVersion(state, key)
   state.values.set(key, legacy)
   state.pendingSet.set(key, legacy)
   state.pendingRemove.delete(key)
@@ -473,6 +557,7 @@ export function writeHostPreference(key: string, value: string): void {
   const unchanged = state.values.get(key) === value && !state.deleted.has(key)
   if (unchanged) return
 
+  bumpKeyVersion(state, key)
   state.values.set(key, value)
   state.deleted.delete(key)
   state.pendingSet.set(key, value)
@@ -494,6 +579,7 @@ export function removeHostPreference(key: string): void {
     safeLocalRemove(key)
     return
   }
+  bumpKeyVersion(state, key)
   state.values.delete(key)
   state.deleted.add(key)
   state.pendingSet.delete(key)
