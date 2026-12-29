@@ -66,6 +66,7 @@ Standard operating checklist for syncing `seefs001/deepseek-harness` with upstre
 - [ ] Run repository static, fork, and build gates (note: GitHub Actions stay disabled on the fork; `lefthook.yml` `pre-push` enforces `pnpm run verify-fork` and `pnpm run typecheck` locally):
   - `pnpm run verify-fork` (plus `pnpm run verify-fork --include-docs` when docs changed)
   - `pnpm run report-fork-diff`
+  - `pnpm run check:formal-drift` (identify host runtime TLA+ models affected by upstream changes; run `pnpm run check:formal-drift -- --strict` after syncing specs and refreshing `.agents/skills/verify-host-runtime-formal/spec/manifest.json`)
   - `pnpm run typecheck`
   - `pnpm run verify-cordis-config`
   - `pnpm run verify-tsconfig-paths`

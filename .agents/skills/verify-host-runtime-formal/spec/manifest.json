@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "skill": "verify-host-runtime-formal",
+  "models": {
+    "AuthSessionLifecycle": {
+      "spec": ".agents/skills/verify-host-runtime-formal/spec/AuthSessionLifecycle.tla",
+      "cfg": ".agents/skills/verify-host-runtime-formal/spec/AuthSessionLifecycle.cfg",
+      "view": ".agents/skills/verify-host-runtime-formal/spec/AuthSessionLifecycle.view.mjs",
+      "coveredFiles": {
+        "packages/host/authentication-session/src/index.ts": "74fef36f80f34156ad6b3da20982f837f4f459e5250995d479ab86da8d377e88",
+        "packages/host/authentication-session/src/session-peers.ts": "a53171efa9efff534361151130750f1a9a0f77b8f0d75262de9e8b7ce1bb8515",
+        "packages/host/authentication-session/src/rate-limiter.ts": "b86b12a07d934d209cf566a1842126a90bfe0f436cd94641d371b67103928907",
+        "packages/host/authentication-session/src/credentials-store.ts": "476482cd7f1d659a4f6e254f03a8d011c58314fba7ce6fe15e27d7a49f7bbc85",
+        "packages/host/authentication-session/src/session-store.ts": "8f423eaf476f0363946858ca86541c00a91a7faa72882a0d5f68a38affb6f4b0"
+      }
+    },
+    "AgentLoopLifecycle": {
+      "spec": ".agents/skills/verify-host-runtime-formal/spec/AgentLoopLifecycle.tla",
+      "cfg": ".agents/skills/verify-host-runtime-formal/spec/AgentLoopLifecycle.cfg",
+      "view": ".agents/skills/verify-host-runtime-formal/spec/AgentLoopLifecycle.view.mjs",
+      "coveredFiles": {
+        "packages/core/agent-loop/src/agent.ts": "19ea92bbd0b88e47aa1e21f2552d568aaf8ef81f194ae4c345d499ec4320b139",
+        "packages/core/agent-loop/src/index.ts": "8d10e0f32a3973e4a39925cc517762d976854c2b5c42dd939c8217edc213cd62",
+        "packages/core/agent-loop/src/inbox.ts": "f823e7f53eff283dbcd7b81c50a320265110face6f307cfd1ac4b564a0cf3ac5"
+      }
+    },
+    "SessionControllerReaper": {
+      "spec": ".agents/skills/verify-host-runtime-formal/spec/SessionControllerReaper.tla",
+      "cfg": ".agents/skills/verify-host-runtime-formal/spec/SessionControllerReaper.cfg",
+      "view": ".agents/skills/verify-host-runtime-formal/spec/SessionControllerReaper.view.mjs",
+      "coveredFiles": {
+        "packages/api/session-controller/src/agent.ts": "13470d1aab49383350b9ab41ce34bc4a41667678c73ad6e5153ea11c2e9f7162",
+        "packages/api/session-controller/src/commands.ts": "208b6797a9b339fed48b6de1973658bc837e1fca403ffc7e9a811715d714acd3",
+        "packages/core/agent-loop/src/agent.ts": "19ea92bbd0b88e47aa1e21f2552d568aaf8ef81f194ae4c345d499ec4320b139"
+      }
+    },
+    "JsonlPersistenceLeaseAndClose": {
+      "spec": ".agents/skills/verify-host-runtime-formal/spec/JsonlPersistenceLeaseAndClose.tla",
+      "cfg": ".agents/skills/verify-host-runtime-formal/spec/JsonlPersistenceLeaseAndClose.cfg",
+      "view": ".agents/skills/verify-host-runtime-formal/spec/JsonlPersistenceLeaseAndClose.view.mjs",
+      "coveredFiles": {
+        "packages/session/session-persistence-jsonl/src/storage.ts": "67b010da09f79e671ab9694f0b34537e3386e512d86a054e00e24035710fdcb4",
+        "packages/session/session-persistence-jsonl/src/index.ts": "0efe0bfe81b977768f02261eb081396335d0ac3c8c5d9af0fd2991f95b148675",
+        "packages/session/session-persistence-jsonl/src/lease.ts": "be55348c19e5794691f4ef9a1f1ce6414f96843d00b1f60b4b80b3e8857ddc38"
+      }
+    },
+    "SubagentTreeLifecycle": {
+      "spec": ".agents/skills/verify-host-runtime-formal/spec/SubagentTreeLifecycle.tla",
+      "cfg": ".agents/skills/verify-host-runtime-formal/spec/SubagentTreeLifecycle.cfg",
+      "view": ".agents/skills/verify-host-runtime-formal/spec/SubagentTreeLifecycle.view.mjs",
+      "coveredFiles": {
+        "packages/subagent/subagent/src/manager.ts": "258f757d8645cb2c8b9d0e75ed7065c96ca79351269083d3ccc1c078f45cbf0d",
+        "packages/subagent/subagent/src/activation.ts": "6e4c46f178754b9107bf483203ed48751117b2a7b35beafd78aed1f1b353158a",
+        "packages/subagent/tool-subagent-control/src/wait-agent.ts": "cdf317f554e53747287e3f8c0e9536e897ddf15597918997d737b3c17250244e"
+      }
+    },
+    "HostPreferencesSync": {
+      "spec": ".agents/skills/verify-host-runtime-formal/spec/HostPreferencesSync.tla",
+      "cfg": ".agents/skills/verify-host-runtime-formal/spec/HostPreferencesSync.cfg",
+      "view": ".agents/skills/verify-host-runtime-formal/spec/HostPreferencesSync.view.mjs",
+      "coveredFiles": {
+        "packages/client/store/src/client/host-preferences.ts": "b6c735cc995077d91324086007205cc6f7b0ac8b8e91b509a4a3637f32b28a78",
+        "packages/host/client-preferences/src/index.ts": "ae1fad7c7d469dbe778e813712b1921d04c76cd0eaf089d3ac8a03eb87ef31ea"
+      }
+    }
+  }
+}
