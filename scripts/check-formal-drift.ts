@@ -32,6 +32,9 @@ export type DriftFindingKind =
   | 'MISSING_SPEC'
   | 'INVALID_DIGEST'
 
+/** Lifecycle stage for a pre-implementation formal model declared in `pendingModels`. */
+export type PendingModelStage = 'design-stage' | 'protocol-pending'
+
 /** One model entry declared inside `spec/manifest.json`. */
 export interface FormalModelManifestEntry {
   readonly spec: string
@@ -40,11 +43,21 @@ export interface FormalModelManifestEntry {
   readonly coveredFiles: Readonly<Record<string, string>>
 }
 
+/** One pre-implementation formal model entry declared under `pendingModels`. */
+export interface FormalPendingModelManifestEntry {
+  readonly spec: string
+  readonly cfg: string
+  readonly view?: string
+  readonly status: PendingModelStage
+  readonly plannedCoveredFiles?: readonly string[]
+}
+
 /** Parsed schema v1 formal verification manifest. */
 export interface FormalManifest {
   readonly schemaVersion: 1
   readonly skill: string
   readonly models: Readonly<Record<string, FormalModelManifestEntry>>
+  readonly pendingModels?: Readonly<Record<string, FormalPendingModelManifestEntry>>
 }
 
 /** One detected drift, missing file, or invalid digest finding. */
@@ -61,6 +74,7 @@ export interface DriftFinding {
 export interface ModelCheckResult {
   readonly model: string
   readonly status: 'ok' | 'drifted' | 'invalid'
+  readonly lifecycle?: PendingModelStage
   readonly spec: string
   readonly cfg: string
   readonly view?: string
@@ -280,19 +294,99 @@ export function loadFormalManifest(
     }
   }
 
+  let pendingModels: Record<string, FormalPendingModelManifestEntry> | undefined
+  if (rootObj.pendingModels !== undefined) {
+    const rawPending = asPlainRecord(rootObj.pendingModels)
+    if (rawPending === undefined) {
+      throw new Error(`Formal manifest ${manifestPath} "pendingModels" must be an object`)
+    }
+    const parsedPending: Record<string, FormalPendingModelManifestEntry> = {}
+    for (const [modelName, rawEntry] of Object.entries(rawPending)) {
+      if (modelName.trim().length === 0) {
+        throw new Error(`Formal manifest ${manifestPath} contains an empty pending model name`)
+      }
+      if (models[modelName] !== undefined) {
+        throw new Error(
+          `Pending model "${modelName}" in ${manifestPath} duplicates an entry in "models"`,
+        )
+      }
+      const entryObj = asPlainRecord(rawEntry)
+      if (entryObj === undefined) {
+        throw new Error(`Pending model "${modelName}" in ${manifestPath} must be an object`)
+      }
+      if (typeof entryObj.spec !== 'string') {
+        throw new Error(`Pending model "${modelName}" in ${manifestPath} must declare string "spec"`)
+      }
+      if (typeof entryObj.cfg !== 'string') {
+        throw new Error(`Pending model "${modelName}" in ${manifestPath} must declare string "cfg"`)
+      }
+      if (entryObj.view !== undefined && typeof entryObj.view !== 'string') {
+        throw new Error(`Pending model "${modelName}" in ${manifestPath} has non-string "view"`)
+      }
+      if (entryObj.status !== 'design-stage' && entryObj.status !== 'protocol-pending') {
+        throw new Error(
+          `Pending model "${modelName}" in ${manifestPath} must declare status "design-stage" or "protocol-pending"`,
+        )
+      }
+
+      let plannedCoveredFiles: string[] | undefined
+      if (entryObj.plannedCoveredFiles !== undefined) {
+        if (!Array.isArray(entryObj.plannedCoveredFiles)) {
+          throw new Error(
+            `Pending model "${modelName}" in ${manifestPath} "plannedCoveredFiles" must be a string array`,
+          )
+        }
+        plannedCoveredFiles = entryObj.plannedCoveredFiles.map((rawPlanned, idx) => {
+          if (typeof rawPlanned !== 'string') {
+            throw new Error(
+              `Pending model "${modelName}" plannedCoveredFiles[${idx}] must be a string`,
+            )
+          }
+          return normalizeRelativePath(
+            rawPlanned,
+            `Pending model "${modelName}" plannedCoveredFiles[${idx}]`,
+            repoRoot,
+          )
+        })
+      }
+
+      const spec = normalizeRelativePath(entryObj.spec, `Pending model "${modelName}" spec`, repoRoot)
+      const cfg = normalizeRelativePath(entryObj.cfg, `Pending model "${modelName}" cfg`, repoRoot)
+      const view = entryObj.view === undefined
+        ? undefined
+        : normalizeRelativePath(entryObj.view, `Pending model "${modelName}" view`, repoRoot)
+
+      parsedPending[modelName] = {
+        spec,
+        cfg,
+        ...(view !== undefined ? { view } : {}),
+        status: entryObj.status,
+        ...(plannedCoveredFiles !== undefined ? { plannedCoveredFiles } : {}),
+      }
+    }
+    if (Object.keys(parsedPending).length > 0) {
+      pendingModels = parsedPending
+    }
+  }
+
   return {
     schemaVersion: 1,
     skill: rootObj.skill.trim(),
     models,
+    ...(pendingModels !== undefined ? { pendingModels } : {}),
   }
 }
 
 function selectModelNames(manifest: FormalManifest, requested?: readonly string[]): string[] {
-  const allNames = Object.keys(manifest.models)
+  const implementedNames = Object.keys(manifest.models)
+  const pendingNames = manifest.pendingModels === undefined ? [] : Object.keys(manifest.pendingModels)
+  const allNames = [...implementedNames, ...pendingNames]
   if (requested === undefined || requested.length === 0) return allNames
 
   const uniqueRequested = [...new Set(requested)]
-  const unknown = uniqueRequested.filter(name => manifest.models[name] === undefined)
+  const unknown = uniqueRequested.filter(
+    name => manifest.models[name] === undefined && manifest.pendingModels?.[name] === undefined,
+  )
   if (unknown.length > 0) {
     throw new Error(
       `Unknown model(s): ${unknown.join(', ')}. Available models: ${allNames.join(', ')}`,
@@ -321,6 +415,46 @@ export function checkFormalDrift(options: CheckFormalDriftOptions = {}): FormalD
   let findingCount = 0
 
   for (const modelName of selectedNames) {
+    const pendingEntry = manifest.pendingModels?.[modelName]
+    if (pendingEntry !== undefined) {
+      const findings: DriftFinding[] = []
+      if (!allowMissingSpecs) {
+        const artifactChecks: readonly { readonly role: string; readonly path: string }[] = [
+          { role: 'spec', path: pendingEntry.spec },
+          { role: 'cfg', path: pendingEntry.cfg },
+          ...(pendingEntry.view !== undefined ? [{ role: 'view', path: pendingEntry.view }] : []),
+        ]
+        for (const artifact of artifactChecks) {
+          if (!isRegularFile(resolve(repoRoot, artifact.path))) {
+            findings.push({
+              model: modelName,
+              kind: 'MISSING_SPEC',
+              path: artifact.path,
+              detail: `Missing formal ${artifact.role} file`,
+            })
+          }
+        }
+      }
+
+      const status: ModelCheckResult['status'] = findings.length > 0 ? 'drifted' : 'ok'
+      if (status === 'drifted') {
+        driftedModels += 1
+      }
+      findingCount += findings.length
+
+      modelResults.push({
+        model: modelName,
+        status,
+        lifecycle: pendingEntry.status,
+        spec: pendingEntry.spec,
+        cfg: pendingEntry.cfg,
+        ...(pendingEntry.view !== undefined ? { view: pendingEntry.view } : {}),
+        coveredFileCount: 0,
+        findings,
+      })
+      continue
+    }
+
     const entry = manifest.models[modelName]
     if (entry === undefined) continue
 
@@ -492,6 +626,7 @@ export function updateFormalManifest(options: UpdateFormalManifestOptions = {}):
     schemaVersion: 1,
     skill: manifest.skill,
     models: nextModels,
+    ...(manifest.pendingModels !== undefined ? { pendingModels: manifest.pendingModels } : {}),
   }
   writeFileSync(resolvedManifest, `${JSON.stringify(nextManifest, null, 2)}\n`, 'utf8')
 
@@ -626,7 +761,11 @@ function formatHumanReport(report: FormalDriftReport): string {
   const lines: string[] = []
   for (const model of report.models) {
     if (model.status === 'ok') {
-      lines.push(`✔ ${model.model}: ${model.coveredFileCount} covered file(s) match SHA-256 manifest`)
+      if (model.lifecycle !== undefined) {
+        lines.push(`✔ ${model.model}: ${model.lifecycle} spec verified (pre-implementation; 0 covered files yet)`)
+      } else {
+        lines.push(`✔ ${model.model}: ${model.coveredFileCount} covered file(s) match SHA-256 manifest`)
+      }
       continue
     }
     const prefix = model.status === 'invalid' ? '✖' : '⚠'

@@ -63,5 +63,29 @@
         "packages/host/client-preferences/src/index.ts": "323befef32a896aa17964554d07b3992b9de09e03480d6a51a65ef65e10ce91a"
       }
     }
+  },
+  "pendingModels": {
+    "DaemonPairingAndEpochHandover": {
+      "spec": ".agents/skills/verify-host-runtime-formal/spec/DaemonPairingAndEpochHandover.tla",
+      "cfg": ".agents/skills/verify-host-runtime-formal/spec/DaemonPairingAndEpochHandover.cfg",
+      "status": "design-stage",
+      "plannedCoveredFiles": [
+        "packages/daemon-protocol/src/pairing.ts",
+        "packages/daemon-protocol/src/transport.ts",
+        "apps/dshd/src/pairing.ts",
+        "apps/dshd/src/carrier.ts",
+        "packages/host/daemon-registry/src/registry.ts"
+      ]
+    },
+    "EphemeralSandboxLifecycle": {
+      "spec": ".agents/skills/verify-host-runtime-formal/spec/EphemeralSandboxLifecycle.tla",
+      "cfg": ".agents/skills/verify-host-runtime-formal/spec/EphemeralSandboxLifecycle.cfg",
+      "status": "design-stage",
+      "plannedCoveredFiles": [
+        "packages/daemon-protocol/src/sandbox.ts",
+        "apps/dshd/src/sandbox-lifecycle.ts",
+        "packages/host/daemon-registry/src/sandbox-lifecycle.ts"
+      ]
+    }
   }
 }

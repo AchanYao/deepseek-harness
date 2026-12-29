@@ -1,11 +1,11 @@
 ---
 name: verify-host-runtime-formal
-description: Formally verify host runtime async concurrency lifecycles in deepseek-harness with TLA+ (TLC 2.19) and SHA-256 drift checks. Use whenever editing authentication-session login/TOTP/SessionPeers, agent-loop turn/cancel/maintenance/teardown, session-controller idle reaper/resume, session-persistence-jsonl buffered writes/flock lease/close, subagent tree settlement/disposal, or host-preferences cross-tab PATCH sync, or after merging upstream changes into those files.
+description: Formally verify host runtime and Cloud Hub/dshd async concurrency lifecycles in deepseek-harness with TLA+ (TLC 2.19) and SHA-256 drift checks. Use whenever editing authentication-session login/TOTP/SessionPeers, agent-loop turn/cancel/maintenance/teardown, session-controller idle reaper/resume, session-persistence-jsonl buffered writes/flock lease/close, subagent tree settlement/disposal, host-preferences cross-tab PATCH sync, daemon pairing/epoch handover, or ephemeral cloud sandbox lifecycle, or after merging upstream changes into those files.
 ---
 
 # Verify Host Runtime Lifecycles (Formal)
 
-Model-check async interleavings across six stateful subsystems in `deepseek-harness` with TLA+ (`TLC Version 2.19`) and keep every model synchronized with source via 64-character lowercase SHA-256 digests in [spec/manifest.json](spec/manifest.json).
+Model-check async interleavings across six implemented host runtime subsystems plus two Phase-0 design-stage Cloud Hub / `dshd` models in `deepseek-harness` with TLA+ (`TLC Version 2.19`), keeping implemented models synchronized with source via 64-character lowercase SHA-256 digests in [spec/manifest.json](spec/manifest.json) (`models`) and tracking pre-implementation specifications under `pendingModels` until their runtime modules land.
 
 Repository rule: track source drift strictly through [spec/manifest.json](spec/manifest.json) and [scripts/check-formal-drift.ts](../../../scripts/check-formal-drift.ts). Keep 7-to-40-character Git commit hashes and personal absolute paths out of `.tla`, `.cfg`, `.view.mjs`, `manifest.json`, and this document so `pnpm run verify-repository-references` and `pnpm run verify-md-links` stay green.
 
@@ -37,14 +37,16 @@ MODEL="AuthSessionLifecycle"
   -config ".agents/skills/verify-host-runtime-formal/spec/${MODEL}.cfg" \
   ".agents/skills/verify-host-runtime-formal/spec/${MODEL}.tla"
 
-# Run all six models
+# Run all eight models (six implemented + two Phase-0 design-stage)
 for model in \
   AuthSessionLifecycle \
   AgentLoopLifecycle \
   SessionControllerReaper \
   JsonlPersistenceLeaseAndClose \
   SubagentTreeLifecycle \
-  HostPreferencesSync; do
+  HostPreferencesSync \
+  DaemonPairingAndEpochHandover \
+  EphemeralSandboxLifecycle; do
   "$JAVA" -XX:+UseParallelGC -cp "$TLA_JAR" tlc2.TLC \
     -workers auto -cleanup -metadir "/tmp/tlc-${model}" \
     -config ".agents/skills/verify-host-runtime-formal/spec/${model}.cfg" \
@@ -54,7 +56,7 @@ done
 
 For visual statechart inspection, run `/statechart` against any `.agents/skills/verify-host-runtime-formal/spec/<Model>.{tla,cfg,view.mjs}` triplet with `--out /tmp/verify-<Model>` outside the repository and inspect `report.md` and `chart.mmd`. Keep `.cfg` alongside `.tla` (TLC fails with `ConfigFileException` when `-config` points outside the `.tla` directory).
 
-Default `.cfg` files enforce every safety invariant and liveness property unweakened; all six models pass TLC 2.19 with zero violations. When diagnosing a newly introduced regression, run TLC against a scratch `.cfg` in `/tmp/` only if you need the full state graph of the remaining passing invariants before fixing the violation.
+Default `.cfg` files enforce every safety invariant and liveness property unweakened; all eight models (six implemented + two Phase-0 design-stage) pass TLC 2.19 with zero violations. When diagnosing a newly introduced regression, run TLC against a scratch `.cfg` in `/tmp/` only if you need the full state graph of the remaining passing invariants before fixing the violation.
 
 Completion criterion for verification: every touched model finishes TLC 2.19 against its default `.cfg` with zero violations (or every newly found violation is classified via step 3 below).
 
@@ -91,7 +93,7 @@ Completion criterion: `pnpm run check:formal-drift -- --strict` exits `0`, and t
 
 ## Coverage matrix
 
-All model files live under `.agents/skills/verify-host-runtime-formal/spec/<Model>.{tla,cfg,view.mjs}`. Exact covered file paths and SHA-256 digests are owned by [spec/manifest.json](spec/manifest.json).
+All model files live under `.agents/skills/verify-host-runtime-formal/spec/<Model>.{tla,cfg}` (with optional `.view.mjs`). Exact covered file paths and SHA-256 digests for implemented models (`models`) and pre-implementation specs (`pendingModels`) are owned by [spec/manifest.json](spec/manifest.json).
 
 | Model | Covered source files | Core safety and liveness invariants | User harm if broken |
 | --- | --- | --- | --- |
@@ -101,10 +103,12 @@ All model files live under `.agents/skills/verify-host-runtime-formal/spec/<Mode
 | `JsonlPersistenceLeaseAndClose` | `packages/session/session-persistence-jsonl/src/{storage,index,lease}.ts` | `TypeOK`, `DurableSeqAndTornRepairSafe`, `CleanCloseDropsNoAcceptedEvent`, `OpenMaterializedExcludesExt`, `NoDiskWriteWithoutHeldKernelLease`, `NoWriteOrTimerAfterCloseRelease`, `ClosedHandleHoldsNoKernelLease` | Late `batchTimer` firing after `close()` writes without holding the kernel flock lease or leaks an orphaned flock lock permanently (`SessionAlreadyOwnedError`); transient I/O error or torn tail breaks sequence contiguity. |
 | `SubagentTreeLifecycle` | `packages/subagent/subagent/src/{manager,activation}.ts`, `packages/subagent/tool-subagent-control/src/wait-agent.ts` | `PoolCapacityExact`, `SingleResidentPerChildId`, `ConsistentTerminalOutcome`, `NoDuplicateOrLostCompletionNotification`, `ChildIdleLockHeldThroughDisposal`, `NoIdleInboxParkingAfterTerminalFailure`, `DeliverToMemberTerminatesOrRejects` | `subagent/end`, parent notification, and `activation.result` disagree on `stopReason`; transient maintenance lock release exposes a disposing child to out-of-lock callers; slot capacity leaks or terminal error/blocked subagent stalls settlement. |
 | `HostPreferencesSync` | `packages/client/store/src/client/host-preferences.ts`, `packages/host/client-preferences/src/index.ts` | `QuiescentHostMatchesLatestTabs`, `NoStaleRetryOverwrite`, `NoLostWriteOnPagehide`, `PendingCleanupEventuallyFlushed` | Out-of-order cross-tab `PATCH` rolls host preferences back while both tabs display newer values; crossing `BroadcastChannel` updates cancel both tabs' `pendingSet` into permanent 3-way divergence; `pagehide` during `flushing` drops dirty updates. |
+| `DaemonPairingAndEpochHandover` *(Phase-0 design-stage)* | Planned: `packages/daemon-protocol/src/{pairing,transport}.ts`, `apps/dshd/src/{pairing,carrier}.ts`, `packages/host/daemon-registry/src/registry.ts` | `TypeOK`, `SingleActiveCarrierEpoch`, `PairingTokenSingleUse`, `ClaimMacNoRaceSteal`, `KeyPinMismatchFailClosed`, `MakeBeforeBreakNoReorder`, `GracefulShutdownFence`, `EventuallyShutdownTerminates` | Concurrent `claimMac` racer steals a pairing token or skips SAS confirmation; forged signature or Noise/Ed25519 key-pin mismatch activates a carrier; Make-Before-Break WSS <-> Tailscale handover drops or reorders frames or lets a late old-carrier close nuke the new epoch; stale carrier bypasses the 1000ms graceful shutdown fence. |
+| `EphemeralSandboxLifecycle` *(Phase-0 design-stage)* | Planned: `packages/daemon-protocol/src/sandbox.ts`, `apps/dshd/src/sandbox-lifecycle.ts`, `packages/host/daemon-registry/src/sandbox-lifecycle.ts` | `TypeOK`, `DestroyEpochMonotonicFence`, `ArchiveBeforeDestroy`, `CredentialsRevokedOnDestroy`, `NoTokenReuseAfterDestroy`, `ArchivedVmDestroyed`, `NoOrphanedBillingVm` | Delayed `DSH_JOIN_TOKEN` enrollment races past TTL/owner destroy and resurrects a torn-down sandbox; VM destroy runs before patch archive or before step-scoped external credential leases are revoked; failed or stalled teardown leaves an orphaned billing cloud VM. |
 
 ## Baseline verification status (TLC 2.19 / Temurin 25)
 
-Full state-graph counts below are verified with Temurin `25.0.5.1` LTS + `TLC Version 2.19` against each model's full unweakened default `.cfg` (all 39 invariants and liveness properties pass with zero violations; all 16 confirmed bugs are fixed and 1 dead-code branch is removed).
+Full state-graph counts below are verified with Temurin `25.0.5.1` LTS + `TLC Version 2.19` against each model's full unweakened default `.cfg` (all 54 invariants and liveness properties across 6 implemented + 2 Phase-0 design-stage models pass with zero violations; all 16 confirmed host bugs are fixed and 1 dead-code branch is removed).
 
 | Model | States generated | Distinct states | Depth | Passing invariants / properties | Open findings |
 | --- | ---: | ---: | ---: | --- | --- |
@@ -114,9 +118,11 @@ Full state-graph counts below are verified with Temurin `25.0.5.1` LTS + `TLC Ve
 | `JsonlPersistenceLeaseAndClose` | 768 | 430 | 14 | 7/7 (`TypeOK`, `DurableSeqAndTornRepairSafe`, `CleanCloseDropsNoAcceptedEvent`, `OpenMaterializedExcludesExt`, `NoDiskWriteWithoutHeldKernelLease`, `NoWriteOrTimerAfterCloseRelease`, `ClosedHandleHoldsNoKernelLease`) | 0 (fixed `JL-1`, `JL-2`) |
 | `SubagentTreeLifecycle` | 1,948 | 1,098 | 17 | 7/7 (`PoolCapacityExact`, `SingleResidentPerChildId`, `ConsistentTerminalOutcome`, `NoDuplicateOrLostCompletionNotification`, `ChildIdleLockHeldThroughDisposal`, `NoIdleInboxParkingAfterTerminalFailure`, `DeliverToMemberTerminatesOrRejects`) | 0 (fixed `5A`, `5B`) |
 | `HostPreferencesSync` | 13,438 | 5,328 | 18 | 4/4 (`QuiescentHostMatchesLatestTabs`, `NoStaleRetryOverwrite`, `NoLostWriteOnPagehide`, `PendingCleanupEventuallyFlushed`) | 0 (fixed `6A-1`, `6A-2`, `6C`; removed `6B`) |
-| **Total (6 models)** | **81,599** | **22,657** | **14–20** | **39/39 passing** (32 domain safety + 3 `TypeOK` + 4 liveness) | **0 open (16/16 bugs fixed + 1/1 dead code removed)** |
+| `DaemonPairingAndEpochHandover` *(design-stage)* | 154,722 | 40,722 | 27 | 8/8 (`TypeOK`, `SingleActiveCarrierEpoch`, `PairingTokenSingleUse`, `ClaimMacNoRaceSteal`, `KeyPinMismatchFailClosed`, `MakeBeforeBreakNoReorder`, `GracefulShutdownFence`, `EventuallyShutdownTerminates`) | 0 (Phase-0 pre-implementation spec) |
+| `EphemeralSandboxLifecycle` *(design-stage)* | 1,384 | 694 | 16 | 7/7 (`TypeOK`, `DestroyEpochMonotonicFence`, `ArchiveBeforeDestroy`, `CredentialsRevokedOnDestroy`, `NoTokenReuseAfterDestroy`, `ArchivedVmDestroyed`, `NoOrphanedBillingVm`) | 0 (Phase-0 pre-implementation spec) |
+| **Total (8 models)** | **237,705** | **64,073** | **14–27** | **54/54 passing** (43 domain safety + 5 `TypeOK` + 6 liveness) | **0 open (16/16 host bugs fixed + 1/1 dead code removed)** |
 
-Mutation refutation summary: initial baseline verification killed 23/23 targeted single-guard mutants across all six models; post-fix guard verification killed an additional 32/32 mutants on their expected invariants (`AuthSessionLifecycle` 4/4 fix-guard mutants, `HostPreferencesSync` 4/4, `AgentLoopLifecycle` 6/6, `SessionControllerReaper` 8/8, and `JsonlPersistenceLeaseAndClose` + `SubagentTreeLifecycle` 10/10).
+Mutation refutation summary: initial baseline verification killed 23/23 targeted single-guard mutants across the six implemented host models; post-fix guard verification killed an additional 32/32 mutants on their expected invariants (`AuthSessionLifecycle` 4/4 fix-guard mutants, `HostPreferencesSync` 4/4, `AgentLoopLifecycle` 6/6, `SessionControllerReaper` 8/8, and `JsonlPersistenceLeaseAndClose` + `SubagentTreeLifecycle` 10/10); Phase-0 design-stage verification killed 11/11 single-guard mutants (`DaemonPairingAndEpochHandover` 6/6 and `EphemeralSandboxLifecycle` 5/5).
 
 ## Resolved findings by ownership (0 open; 16 bugs fixed + 1 dead code removed)
 
@@ -159,3 +165,5 @@ These minimal patches target upstream-owned regions; keep them tracked against u
 - **`JsonlPersistenceLeaseAndClose`:** 1 session across 3 initial states (unmaterialized `create()`, clean materialized `open()`, and materialized `open()` with pending torn-tail repair), 1 active writer handle (`enqueueLive`, `append`, `flush`, `close`, `batchTimerFire`), 1 competing writer (`ext`), `MaxEvents = 2`, `MaxIoFailures = 1`; omits JSONL format version upgrades and multi-generation compaction reads.
 - **`SubagentTreeLifecycle`:** 1 parent and 1 child (`CAPACITY = 1`, up to 2 epochs for cold restore), covering `watchLocalSettlement`, `deliverToMember`, `interrupt`/`disposeScoped`, normal/error/blocked turn ends (verifying fork's `hasLocalTerminalFailure` fix), and `handle.dispose()` success/failure; omits external ACP/OAR subprocess transport internals.
 - **`HostPreferencesSync`:** 1 preference key `k`, values `{v1, v2, deleted}`, 2 browser tabs exchanging write-stamped `{ ts, seq, tabId }` updates over async `BroadcastChannel`, up to 2 writes on Tab A and 1 write on Tab B, `MAX_RETRY = 1` for out-of-order or 5xx network responses, and 1 `pagehide` concurrent-flush `keepalive` drain; omits multi-key batching and cookie/localStorage hydration layout.
+- **`DaemonPairingAndEpochHandover`:** 2 concurrent candidate daemons (`d1`, `d2`) across both `persistent` (30m, dual-side SAS gate) and `ephemeral` (5m, zero-touch) one-time tokens, offline Ed25519 signature gate, `claimMac` anti-race preemption, SHA-256 `credentialVerifier` storage only, 2 carriers (`hub_wss` <-> `tailscale_direct`), `MaxEpoch = 3`, `MaxFrames = 2`, revocation (`4403`), and the `1000ms` graceful shutdown fence (`1001`/`503`); omits RTT rolling-window arithmetic and wake-drift jitter distribution.
+- **`EphemeralSandboxLifecycle`:** 1 ephemeral cloud sandbox `MachineNode` (`booting -> enrolled -> active -> idle_sleeping -> archiving -> destroying -> archived`), 5m single-use `DSH_JOIN_TOKEN` with env scrub, monotonic `destroyEpoch` fencing, `MaxWakes = 1`, `MaxLeases = 1` (memory-only step-scoped external credential leases revoked before destroy), `MaxLateJoins = 2`, `MaxDestroyRetries = 1`, and archive-before-destroy patch barrier; omits cloud-provider-specific HTTP retry backoff curves and multi-sandbox quota scheduling.
