@@ -116,6 +116,9 @@ export function apiSessionSubagentOwnershipError(sessionId: SessionId): ApiSessi
 /** Idle duration after which a persisted, quiescent managed Agent returns to cold state. */
 const IDLE_AGENT_REAP_MS = 5 * 60_000
 
+/** Deferral interval before re-checking an overdue idle Agent currently blocked from reaping. */
+const BLOCKED_REAP_RETRY_MS = 30_000
+
 /** Maximum number of idle managed Agents retained warm before LRU eviction. */
 const MAX_IDLE_AGENTS = 6
 
@@ -329,27 +332,44 @@ export class ApiSessionAgentController {
   }
 
   /**
+   * Pin an Agent against idle reaping and overflow eviction while asynchronous
+   * admission work is in flight.
+   * @param agent - live Agent pinned synchronously until `operation` settles.
+   * @param operation - asynchronous operation executed while the Agent is pinned.
+   * @returns the operation result or rejection.
+   */
+  pinAdmission<Value>(agent: Agent, operation: () => Promise<Value>): Promise<Value> {
+    this.touch(agent.id)
+    this.activeAdmissions.set(agent.id, (this.activeAdmissions.get(agent.id) ?? 0) + 1)
+    const release = (): void => {
+      const remaining = (this.activeAdmissions.get(agent.id) ?? 1) - 1
+      if (remaining <= 0) this.activeAdmissions.delete(agent.id)
+      else this.activeAdmissions.set(agent.id, remaining)
+      this.touch(agent.id)
+      this.scheduleReap()
+    }
+    let result: Promise<Value>
+    try {
+      result = operation()
+    } catch (error) {
+      release()
+      throw error
+    }
+    return result.finally(release)
+  }
+
+  /**
    * Serialize image admission and model selection for one Agent.
    * @param agent - live Agent that owns the serialization chain.
    * @param operation - asynchronous operation admitted after prior work settles.
    * @returns the operation result or rejection.
    */
   serializeImageAdmission<Value>(agent: Agent, operation: () => Promise<Value>): Promise<Value> {
-    this.touch(agent.id)
-    const run = async (): Promise<Value> => {
-      this.activeAdmissions.set(agent.id, (this.activeAdmissions.get(agent.id) ?? 0) + 1)
-      try {
-        return await operation()
-      } finally {
-        const remaining = (this.activeAdmissions.get(agent.id) ?? 1) - 1
-        if (remaining <= 0) this.activeAdmissions.delete(agent.id)
-        else this.activeAdmissions.set(agent.id, remaining)
-        this.touch(agent.id)
-      }
-    }
-    const result = (this.imageAdmissionChains.get(agent) ?? Promise.resolve()).then(run)
-    this.imageAdmissionChains.set(agent, result.then(() => undefined, () => undefined))
-    return result
+    return this.pinAdmission(agent, () => {
+      const result = (this.imageAdmissionChains.get(agent) ?? Promise.resolve()).then(operation)
+      this.imageAdmissionChains.set(agent, result.then(() => undefined, () => undefined))
+      return result
+    })
   }
 
   /**
@@ -612,14 +632,19 @@ export class ApiSessionAgentController {
       return
     }
     if (this.reapTimer !== undefined) return
+    const now = Date.now()
     let earliestDeadline = Number.POSITIVE_INFINITY
-    for (const entry of this.managed.values()) {
+    for (const [sessionId, entry] of this.managed) {
       if (entry.reaping) continue
+      if (entry.handle.agent.status !== 'idle') continue
       const due = entry.lastActiveAt + IDLE_AGENT_REAP_MS
-      if (due < earliestDeadline) earliestDeadline = due
+      const candidate = due <= now && !this.canReap(sessionId, entry)
+        ? now + BLOCKED_REAP_RETRY_MS
+        : due
+      if (candidate < earliestDeadline) earliestDeadline = candidate
     }
     if (!Number.isFinite(earliestDeadline)) return
-    const delayMs = Math.max(1_000, earliestDeadline - Date.now())
+    const delayMs = Math.max(1_000, earliestDeadline - now)
     this.reapTimer = setTimeout(() => { this.reapIdleAgents() }, delayMs)
     this.reapTimer.unref()
   }
@@ -668,7 +693,7 @@ export class ApiSessionAgentController {
     if (agent.status !== 'idle') return false
     if (hasApiSessionSubagentOwner(agent.session)) return false
     const inbox: Agent['inbox'] | undefined = (agent as { readonly inbox?: Agent['inbox'] }).inbox
-    if (inbox !== undefined && (inbox.nextTurn.length > 0 || inbox.nextStep.length > 0)) return false
+    if (inbox !== undefined && inbox.nextTurn.length > 0) return false
     const gateway = this.ctx.get('typertGateway')
     if (gateway !== undefined && gateway.getPendingRemoteEvents().some(event => String(event.agentId) === sessionId)) {
       return false
@@ -677,7 +702,7 @@ export class ApiSessionAgentController {
     return true
   }
 
-  /** Whether any live subagent descendant of `sessionId` is still running or holds queued work. */
+  /** Whether any live subagent descendant of `sessionId` is still running or holds queued turn work. */
   private hasActiveSubagentDescendant(sessionId: SessionId): boolean {
     const liveSessions = this.ctx.sessions.list()
     const parentById = new Map<SessionId, SessionId>()
@@ -693,7 +718,7 @@ export class ApiSessionAgentController {
       if (childAgent === undefined) continue
       const childInbox: Agent['inbox'] | undefined = (childAgent as { readonly inbox?: Agent['inbox'] }).inbox
       const childActive = childAgent.status !== 'idle'
-        || (childInbox !== undefined && (childInbox.nextTurn.length > 0 || childInbox.nextStep.length > 0))
+        || (childInbox !== undefined && childInbox.nextTurn.length > 0)
       if (!childActive) continue
       let cursor: SessionId | undefined = parentById.get(session.id)
       const seen = new Set<SessionId>([session.id])

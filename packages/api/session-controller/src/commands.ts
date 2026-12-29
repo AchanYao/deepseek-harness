@@ -379,21 +379,23 @@ export class SessionCommandController {
     const agent = await this.resolveAgent(request.sessionId)
     if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
     if (request.content.length === 0) {
-      try {
-        return await agent.runMaintenance(() => {
-          const inbox = agent.inbox
-          if (request.mode !== 'queue' || this.continuation.stateOf(agent.session).ending === null
-            || inbox.nextTurn.length > 0 || inbox.nextStep.some(message => message.source.kind === 'user')) {
-            throw new RemoteError('session/agent-busy', 'generation continuation is unavailable', { reason: 'NO_CONTINUABLE_FAILURE_OR_PENDING_INPUT' })
-          }
-          agent.followup(createUserMessage({ content: [], source }))
-          return Promise.resolve({ accepted: true as const })
-        })
-      } catch (error: unknown) {
-        if (remoteErrorOf(error) !== undefined) throw error
-        const reason = String(error)
-        throw new RemoteError('session/agent-busy', `generation continuation was not accepted: ${reason}`, { reason })
-      }
+      return this.agents.pinAdmission(agent, async () => {
+        try {
+          return await agent.runMaintenance(() => {
+            const inbox = agent.inbox
+            if (request.mode !== 'queue' || this.continuation.stateOf(agent.session).ending === null
+              || inbox.nextTurn.length > 0 || inbox.nextStep.some(message => message.source.kind === 'user')) {
+              throw new RemoteError('session/agent-busy', 'generation continuation is unavailable', { reason: 'NO_CONTINUABLE_FAILURE_OR_PENDING_INPUT' })
+            }
+            agent.followup(createUserMessage({ content: [], source }))
+            return Promise.resolve({ accepted: true as const })
+          })
+        } catch (error: unknown) {
+          if (remoteErrorOf(error) !== undefined) throw error
+          const reason = String(error)
+          throw new RemoteError('session/agent-busy', `generation continuation was not accepted: ${reason}`, { reason })
+        }
+      })
     }
     const admission = resolvePromptFileReceipts(
       request.content,
@@ -442,7 +444,9 @@ export class SessionCommandController {
       }
       return { accepted: true }
     }
-    return hasImage ? this.agents.serializeImageAdmission(agent, admit) : admit()
+    return hasImage
+      ? this.agents.serializeImageAdmission(agent, admit)
+      : this.agents.pinAdmission(agent, admit)
   }
 
   /** Recover first input acceptance, including claimed or removed messages, from unseen log entries. */

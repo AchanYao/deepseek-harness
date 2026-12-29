@@ -23,7 +23,9 @@ export function mergeOrderedBaseline<T>(
     if (!established.has(key)) {
       if (!baselineByKey.has(key)) pending.push(value)
     } else if (pending.length > 0) {
-      before.set(key, pending)
+      const existing = before.get(key)
+      if (existing === undefined) before.set(key, pending)
+      else existing.push(...pending)
       pending = []
     }
     baselineByKey.set(key, value)
@@ -36,11 +38,11 @@ export function mergeOrderedBaseline<T>(
     if (value === undefined) continue
     const additions = before.get(key)
     if (additions !== undefined) {
-      for (const addition of additions) merged.push(addition)
+      for (const addition of additions) merged.push(baselineByKey.get(keyOf(addition)) ?? addition)
       before.delete(key)
     }
     merged.push(value)
   }
-  for (const value of pending) merged.push(value)
+  for (const value of pending) merged.push(baselineByKey.get(keyOf(value)) ?? value)
   return merged
 }
