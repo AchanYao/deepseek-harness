@@ -60,6 +60,11 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
       process.exitCode = await runAuthCli(invocation.args)
       break
     }
+    case 'daemon': {
+      const { runDaemonCli } = await import('./daemon.ts')
+      process.exitCode = await runDaemonCli(invocation.args)
+      break
+    }
     case 'dump-config': {
       const { runDumpConfig } = await import('./dump-config.ts')
       runDumpConfig(

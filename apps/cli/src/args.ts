@@ -54,6 +54,13 @@ interface AuthInvocation {
   args: string[]
 }
 
+/** Manage standalone paired `dshd` daemon instances (install, join, status, doctor, upgrade, logs). */
+interface DaemonInvocation {
+  mode: 'daemon'
+  /** Subcommand arguments following `dsh daemon`. */
+  args: string[]
+}
+
 /**
  * {@link parseDshArgs} has already printed help, the version, or usage
  * diagnostics. The caller sets `process.exitCode` and returns so Node drains
@@ -71,6 +78,7 @@ export type DshInvocation =
   | DumpConfigSchemaInvocation
   | PluginInvocation
   | AuthInvocation
+  | DaemonInvocation
   | ExitInvocation
 
 /** Launcher flags for profile boot and configuration dumps. */
@@ -112,6 +120,8 @@ Examples:
   dsh plugin --profile tui add <package>    install a plugin into the tui profile
   dsh auth set-user <username>              create or update a Web login account (fail-closed until configured)
   dsh auth list-sessions                    list active Web login sessions stored in SQLite
+  dsh daemon join --stdin-token             pair this machine with a Cloud Hub via stdin token (zero argv leak)
+  dsh daemon status                         inspect paired daemon status, Hub pin, transport RTT, and PTY pool
 `
 
 /**
@@ -162,6 +172,9 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
   const first = argv[0]
   if (first === 'auth') {
     return { mode: 'auth', args: argv.slice(1) }
+  }
+  if (first === 'daemon') {
+    return { mode: 'daemon', args: argv.slice(1) }
   }
   let resolved: DshInvocation | undefined
   // Annotated, not inferred: the actions below call back into `program`, and an

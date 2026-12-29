@@ -45,6 +45,9 @@
       "path": "../../packages/host/frontend-static"
     },
     {
+      "path": "../../packages/core/daemon-protocol"
+    },
+    {
       "path": "../../packages/core/session"
     },
     {
