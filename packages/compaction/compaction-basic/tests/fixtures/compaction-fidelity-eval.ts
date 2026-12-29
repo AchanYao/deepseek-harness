@@ -696,7 +696,7 @@ export const COMPACTION_FIDELITY_EVAL_CASES: readonly CompactionEvalCase[] = [
         `Locate the bounded LRU reload path.\n${verboseFiller('cf-03-turn-1', 8)}`,
         [
           'Located exact anchor:',
-          'ANCHOR: packages/storage/storage-domain/src/domain.ts:506 symbol=readCurrent helper=cacheLru commit=964214b2',
+          'ANCHOR: packages/storage/storage-domain/src/domain.ts:506 symbol=readCurrent helper=cacheLru commit=a1b2c3d4',
           verboseFiller('cf-03-reply-1', 10),
         ].join('\n'),
         { system: 'Codebase analyst.', emitHeader: true },
@@ -719,7 +719,7 @@ export const COMPACTION_FIDELITY_EVAL_CASES: readonly CompactionEvalCase[] = [
         id: 'CF-03.domain-anchor',
         slot: 'summary',
         description: 'Exact storage-domain file, line number, symbol, and commit SHA preserved',
-        pattern: 'packages/storage/storage-domain/src/domain.ts:506 symbol=readCurrent helper=cacheLru commit=964214b2',
+        pattern: 'packages/storage/storage-domain/src/domain.ts:506 symbol=readCurrent helper=cacheLru commit=a1b2c3d4',
       },
       {
         id: 'CF-03.projection-cache-anchor',
