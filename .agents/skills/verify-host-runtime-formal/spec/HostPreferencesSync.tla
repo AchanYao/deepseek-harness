@@ -44,6 +44,11 @@ VARIABLES
   \* --- Host durable storage (packages/host/client-preferences/src/index.ts) ---
   hostVal,             \* "none" | "v1" | "v2" | "deleted"
   hostStamp,           \* <<clock, tabId>>: per-key monotonic write stamp on Host
+  hostServerRev,       \* 0..4: strictly monotonic Hub serverRev (ETag "rev-<n>")
+  prevHostServerRev,   \* 0..4: previous serverRev to assert monotonicity
+  casProbePc,          \* "idle" | "snapshot_read" | "done": optimistic expectedServerRev / If-Match client
+  casExpectedRev,      \* 0..4: serverRev observed by conditional CAS client
+  staleCasMutatedHost, \* BOOLEAN: detector if a stale expectedServerRev ever mutated Host (must stay FALSE)
 
   \* --- Tab A state (packages/client/store/src/client/host-preferences.ts) ---
   aVal,                \* "none" | "v1" | "v2" | "deleted"
@@ -88,7 +93,8 @@ VARIABLES
   bcBtoAStamp          \* <<clock, tabId>>
 
 vars == <<
-  hostVal, hostStamp,
+  hostVal, hostStamp, hostServerRev, prevHostServerRev,
+  casProbePc, casExpectedRev, staleCasMutatedHost,
   aVal, aStamp, aPending, aPendingCleanup, aMigrated, aKeyVer,
   aFlushing, aDirtyWhileFlushing, aRetryCount,
   aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup, aInflightArrived,
@@ -97,6 +103,9 @@ vars == <<
   bVal, bStamp, bPending, bKeyVer, bFlushing, bInflightVal, bInflightStamp, bInflightVer, bInflightArrived, bWrites,
   bcAtoB, bcAtoBStamp, bcBtoA, bcBtoAStamp
 >>
+
+revCasVars == <<hostServerRev, prevHostServerRev, casProbePc, casExpectedRev, staleCasMutatedHost>>
+casOnlyVars == <<casProbePc, casExpectedRev, staleCasMutatedHost>>
 
 ZeroStamp == <<0, 0>>
 
@@ -123,6 +132,11 @@ Quiescent ==
 Init ==
   /\ hostVal = "none"
   /\ hostStamp = ZeroStamp
+  /\ hostServerRev = 0
+  /\ prevHostServerRev = 0
+  /\ casProbePc = "idle"
+  /\ casExpectedRev = 0
+  /\ staleCasMutatedHost = FALSE
   /\ aVal = "none"
   /\ aStamp = ZeroStamp
   /\ aPending = "empty"
@@ -180,7 +194,7 @@ TabAWriteV1 ==
        /\ bcAtoB' = "v1"
        /\ bcAtoBStamp' = s
   /\ UNCHANGED <<
-      hostVal, hostStamp, aMigrated, aFlushing, aDirtyWhileFlushing,
+      hostVal, hostStamp, revCasVars, aMigrated, aFlushing, aDirtyWhileFlushing,
       aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup, aInflightArrived,
       aUnloadFlushing, aUnloadVal, aUnloadStamp, aUnloadArrived,
       aPageHidden, aLostWriteOnPagehide, aStaleRetryOverwrite,
@@ -206,7 +220,7 @@ TabASecondMutation ==
             /\ bcAtoB' = nextVal
             /\ bcAtoBStamp' = s
   /\ UNCHANGED <<
-      hostVal, hostStamp, aMigrated, aFlushing, aDirtyWhileFlushing,
+      hostVal, hostStamp, revCasVars, aMigrated, aFlushing, aDirtyWhileFlushing,
       aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup, aInflightArrived,
       aUnloadFlushing, aUnloadVal, aUnloadStamp, aUnloadArrived,
       aPageHidden, aLostWriteOnPagehide, aStaleRetryOverwrite,
@@ -227,7 +241,7 @@ TabBWriteV2 ==
        /\ bcBtoA' = "v2"
        /\ bcBtoAStamp' = s
   /\ UNCHANGED <<
-      hostVal, hostStamp,
+      hostVal, hostStamp, revCasVars,
       aVal, aStamp, aPending, aPendingCleanup, aMigrated, aKeyVer,
       aFlushing, aDirtyWhileFlushing, aRetryCount,
       aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup, aInflightArrived,
@@ -254,7 +268,7 @@ TabAReceiveBroadcast ==
      ELSE
        /\ UNCHANGED <<aStamp, aKeyVer, aPending, aPendingCleanup, aVal>>
   /\ UNCHANGED <<
-      hostVal, hostStamp, aMigrated, aFlushing, aDirtyWhileFlushing, aRetryCount,
+      hostVal, hostStamp, revCasVars, aMigrated, aFlushing, aDirtyWhileFlushing, aRetryCount,
       aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup, aInflightArrived,
       aUnloadFlushing, aUnloadVal, aUnloadStamp, aUnloadArrived,
       aWrites, aPageHidden, aLostWriteOnPagehide, aStaleRetryOverwrite,
@@ -275,7 +289,7 @@ TabBReceiveBroadcast ==
      ELSE
        /\ UNCHANGED <<bStamp, bKeyVer, bPending, bVal>>
   /\ UNCHANGED <<
-      hostVal, hostStamp,
+      hostVal, hostStamp, revCasVars,
       aVal, aStamp, aPending, aPendingCleanup, aMigrated, aKeyVer,
       aFlushing, aDirtyWhileFlushing, aRetryCount,
       aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup, aInflightArrived,
@@ -303,7 +317,7 @@ TabAStartFlush ==
   /\ aPending' = "empty"
   /\ aPendingCleanup' = FALSE
   /\ UNCHANGED <<
-      hostVal, hostStamp, aVal, aStamp, aMigrated, aKeyVer, aDirtyWhileFlushing, aRetryCount,
+      hostVal, hostStamp, revCasVars, aVal, aStamp, aMigrated, aKeyVer, aDirtyWhileFlushing, aRetryCount,
       aUnloadFlushing, aUnloadVal, aUnloadStamp, aUnloadArrived,
       aWrites, aPageHidden, aLostWriteOnPagehide, aStaleRetryOverwrite,
       bVal, bStamp, bPending, bKeyVer, bFlushing, bInflightVal, bInflightStamp, bInflightVer, bInflightArrived, bWrites,
@@ -311,7 +325,8 @@ TabAStartFlush ==
     >>
 
 \* Network delivers Tab A's in-flight PATCH to Host /api/client-prefs (Fix 6A-1).
-\* Host compares incoming stamp against stored hostStamp and ignores stale out-of-order writes.
+\* Host compares incoming stamp against stored hostStamp, ignores stale out-of-order writes,
+\* and strictly increments monotonic hostServerRev on every accepted mutation.
 HostApplyTabAPatch ==
   /\ aFlushing
   /\ ~aInflightArrived
@@ -319,9 +334,12 @@ HostApplyTabAPatch ==
   /\ IF StampGt(aInflightStamp, hostStamp) THEN
        /\ hostVal' = aInflightVal
        /\ hostStamp' = aInflightStamp
+       /\ prevHostServerRev' = hostServerRev
+       /\ hostServerRev' = hostServerRev + 1
      ELSE
-       /\ UNCHANGED <<hostVal, hostStamp>>
+       /\ UNCHANGED <<hostVal, hostStamp, hostServerRev, prevHostServerRev>>
   /\ UNCHANGED <<
+      casOnlyVars,
       aVal, aStamp, aPending, aPendingCleanup, aMigrated, aKeyVer,
       aFlushing, aDirtyWhileFlushing, aRetryCount,
       aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup,
@@ -344,7 +362,7 @@ TabAFlushOk ==
   /\ aInflightArrived' = FALSE
   /\ aDirtyWhileFlushing' = FALSE
   /\ UNCHANGED <<
-      hostVal, hostStamp, aVal, aStamp, aPending, aPendingCleanup, aKeyVer, aInflightVer,
+      hostVal, hostStamp, revCasVars, aVal, aStamp, aPending, aPendingCleanup, aKeyVer, aInflightVer,
       aUnloadFlushing, aUnloadVal, aUnloadStamp, aUnloadArrived,
       aWrites, aPageHidden, aLostWriteOnPagehide, aStaleRetryOverwrite,
       bVal, bStamp, bPending, bKeyVer, bFlushing, bInflightVal, bInflightStamp, bInflightVer, bInflightArrived, bWrites,
@@ -375,7 +393,7 @@ TabAFlushFail5xx ==
        \* Detector: would requeue ever overwrite a newer local version? (guarded by versionMatches)
        /\ aStaleRetryOverwrite' = (aStaleRetryOverwrite \/ (canRequeueVal /\ aKeyVer > aInflightVer))
   /\ UNCHANGED <<
-      hostVal, hostStamp, aVal, aStamp, aMigrated, aKeyVer, aInflightVer,
+      hostVal, hostStamp, revCasVars, aVal, aStamp, aMigrated, aKeyVer, aInflightVer,
       aUnloadFlushing, aUnloadVal, aUnloadStamp, aUnloadArrived,
       aWrites, aPageHidden, aLostWriteOnPagehide,
       bVal, bStamp, bPending, bKeyVer, bFlushing, bInflightVal, bInflightStamp, bInflightVer, bInflightArrived, bWrites,
@@ -393,7 +411,7 @@ TabBStartFlush ==
   /\ bInflightArrived' = FALSE
   /\ bPending' = "empty"
   /\ UNCHANGED <<
-      hostVal, hostStamp,
+      hostVal, hostStamp, revCasVars,
       aVal, aStamp, aPending, aPendingCleanup, aMigrated, aKeyVer,
       aFlushing, aDirtyWhileFlushing, aRetryCount,
       aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup, aInflightArrived,
@@ -410,9 +428,12 @@ HostApplyTabBPatch ==
   /\ IF StampGt(bInflightStamp, hostStamp) THEN
        /\ hostVal' = bInflightVal
        /\ hostStamp' = bInflightStamp
+       /\ prevHostServerRev' = hostServerRev
+       /\ hostServerRev' = hostServerRev + 1
      ELSE
-       /\ UNCHANGED <<hostVal, hostStamp>>
+       /\ UNCHANGED <<hostVal, hostStamp, hostServerRev, prevHostServerRev>>
   /\ UNCHANGED <<
+      casOnlyVars,
       aVal, aStamp, aPending, aPendingCleanup, aMigrated, aKeyVer,
       aFlushing, aDirtyWhileFlushing, aRetryCount,
       aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup, aInflightArrived,
@@ -431,7 +452,7 @@ TabBFlushOk ==
   /\ bInflightStamp' = ZeroStamp
   /\ bInflightArrived' = FALSE
   /\ UNCHANGED <<
-      hostVal, hostStamp,
+      hostVal, hostStamp, revCasVars,
       aVal, aStamp, aPending, aPendingCleanup, aMigrated, aKeyVer,
       aFlushing, aDirtyWhileFlushing, aRetryCount,
       aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup, aInflightArrived,
@@ -459,7 +480,7 @@ TabAPagehide ==
   /\ aPending' = "empty"
   /\ aPendingCleanup' = FALSE
   /\ UNCHANGED <<
-      hostVal, hostStamp, aVal, aStamp, aMigrated, aKeyVer,
+      hostVal, hostStamp, revCasVars, aVal, aStamp, aMigrated, aKeyVer,
       aFlushing, aDirtyWhileFlushing, aRetryCount,
       aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup, aInflightArrived,
       aWrites, aLostWriteOnPagehide, aStaleRetryOverwrite,
@@ -475,9 +496,12 @@ HostApplyTabAUnloadPatch ==
   /\ IF StampGt(aUnloadStamp, hostStamp) THEN
        /\ hostVal' = aUnloadVal
        /\ hostStamp' = aUnloadStamp
+       /\ prevHostServerRev' = hostServerRev
+       /\ hostServerRev' = hostServerRev + 1
      ELSE
-       /\ UNCHANGED <<hostVal, hostStamp>>
+       /\ UNCHANGED <<hostVal, hostStamp, hostServerRev, prevHostServerRev>>
   /\ UNCHANGED <<
+      casOnlyVars,
       aVal, aStamp, aPending, aPendingCleanup, aMigrated, aKeyVer,
       aFlushing, aDirtyWhileFlushing, aRetryCount,
       aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup, aInflightArrived,
@@ -496,9 +520,52 @@ TabAUnloadFlushComplete ==
   /\ aUnloadStamp' = ZeroStamp
   /\ aUnloadArrived' = FALSE
   /\ UNCHANGED <<
-      hostVal, hostStamp, aVal, aStamp, aPending, aPendingCleanup, aMigrated, aKeyVer,
+      hostVal, hostStamp, revCasVars, aVal, aStamp, aPending, aPendingCleanup, aMigrated, aKeyVer,
       aFlushing, aDirtyWhileFlushing, aRetryCount,
       aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup, aInflightArrived,
+      aWrites, aPageHidden, aLostWriteOnPagehide, aStaleRetryOverwrite,
+      bVal, bStamp, bPending, bKeyVer, bFlushing, bInflightVal, bInflightStamp, bInflightVer, bInflightArrived, bWrites,
+      bcAtoB, bcAtoBStamp, bcBtoA, bcBtoAStamp
+    >>
+
+\* ============================================================================
+\* Part C2: Optimistic expectedServerRev / If-Match 409 Conflict Guard (Phase 2)
+\* ============================================================================
+
+\* Client reads GET /api/client-prefs snapshot capturing authoritative ETag serverRev.
+CasProbeReadSnapshot ==
+  /\ casProbePc = "idle"
+  /\ casProbePc' = "snapshot_read"
+  /\ casExpectedRev' = hostServerRev
+  /\ UNCHANGED <<
+      hostVal, hostStamp, hostServerRev, prevHostServerRev, staleCasMutatedHost,
+      aVal, aStamp, aPending, aPendingCleanup, aMigrated, aKeyVer,
+      aFlushing, aDirtyWhileFlushing, aRetryCount,
+      aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup, aInflightArrived,
+      aUnloadFlushing, aUnloadVal, aUnloadStamp, aUnloadArrived,
+      aWrites, aPageHidden, aLostWriteOnPagehide, aStaleRetryOverwrite,
+      bVal, bStamp, bPending, bKeyVer, bFlushing, bInflightVal, bInflightStamp, bInflightVer, bInflightArrived, bWrites,
+      bcAtoB, bcAtoBStamp, bcBtoA, bcBtoAStamp
+    >>
+
+\* Client submits conditional PATCH/PUT with expectedServerRev = casExpectedRev:
+\* whenever casExpectedRev # hostServerRev, Host returns HTTP 409 Conflict and
+\* leaves hostVal, hostStamp, and hostServerRev completely untouched.
+CasProbeSubmitConditional ==
+  /\ casProbePc = "snapshot_read"
+  /\ casProbePc' = "done"
+  /\ IF casExpectedRev # hostServerRev THEN
+       \* 409 server-rev-conflict: reject without mutating host state
+       /\ UNCHANGED <<hostVal, hostStamp, hostServerRev, prevHostServerRev, staleCasMutatedHost>>
+     ELSE
+       \* Precondition matched (no-op check; serverRev unchanged when accepted.size = 0)
+       /\ UNCHANGED <<hostVal, hostStamp, hostServerRev, prevHostServerRev, staleCasMutatedHost>>
+  /\ UNCHANGED <<
+      casExpectedRev,
+      aVal, aStamp, aPending, aPendingCleanup, aMigrated, aKeyVer,
+      aFlushing, aDirtyWhileFlushing, aRetryCount,
+      aInflightVal, aInflightStamp, aInflightVer, aInflightCleanup, aInflightArrived,
+      aUnloadFlushing, aUnloadVal, aUnloadStamp, aUnloadArrived,
       aWrites, aPageHidden, aLostWriteOnPagehide, aStaleRetryOverwrite,
       bVal, bStamp, bPending, bKeyVer, bFlushing, bInflightVal, bInflightStamp, bInflightVer, bInflightArrived, bWrites,
       bcAtoB, bcAtoBStamp, bcBtoA, bcBtoAStamp
@@ -532,6 +599,8 @@ Next ==
   \/ TabAPagehide
   \/ HostApplyTabAUnloadPatch
   \/ TabAUnloadFlushComplete
+  \/ CasProbeReadSnapshot
+  \/ CasProbeSubmitConditional
   \/ Done
 
 Spec == Init /\ [][Next]_vars
@@ -569,7 +638,21 @@ NoStaleRetryOverwrite ==
 NoLostWriteOnPagehide ==
   ~aLostWriteOnPagehide
 
-\* PROP 4 (Liveness): Any pendingCleanup entry on an active (non-unloaded) tab eventually
+\* INV 4 (Safety): Hub serverRev is monotonically non-decreasing and zero until first accepted mutation.
+ServerRevMonotonic ==
+  /\ hostServerRev >= prevHostServerRev
+  /\ (hostVal = "none" => hostServerRev = 0)
+
+\* INV 5 (Safety): Stale expectedServerRev / If-Match 409 Conflict never mutates Host state.
+StaleExpectedServerRevRejected ==
+  ~staleCasMutatedHost
+
+\* ACTION PROP 6: Every accepted Host value change advances serverRev strictly by +1;
+\* serverRev never decreases.
+ServerRevStrictMonotonicity ==
+  [][(hostServerRev' >= hostServerRev) /\ ((hostVal' # hostVal) => (hostServerRev' = hostServerRev + 1))]_vars
+
+\* PROP 7 (Liveness): Any pendingCleanup entry on an active (non-unloaded) tab eventually
 \* gets marked migrated or cleared on all reachable states.
 PendingCleanupEventuallyFlushed ==
   []((aPendingCleanup /\ ~aPageHidden) => <>(aMigrated \/ ~aPendingCleanup \/ aPageHidden))

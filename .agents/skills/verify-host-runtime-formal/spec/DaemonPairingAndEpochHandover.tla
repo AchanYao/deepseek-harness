@@ -5,13 +5,17 @@
 \* switch (Hub WSS / Public Relay <-> Tailscale Direct), revocation, and the
 \* 1000ms graceful shutdown fence.
 \*
-\* Design-stage specification (pre-implementation, Phase 0):
-\*   Planned covered targets once Phase 1 lands:
-\*     - packages/daemon-protocol/src/pairing.ts
-\*     - packages/daemon-protocol/src/transport.ts
-\*     - apps/dshd/src/pairing.ts
-\*     - apps/dshd/src/carrier.ts
-\*     - packages/host/daemon-registry/src/registry.ts
+\* Implemented Cloud Hub multi-machine specification:
+\*   Covered source files:
+\*     - packages/core/daemon-protocol/src/pairing.ts
+\*     - packages/core/daemon-protocol/src/transport.ts
+\*     - packages/core/daemon-protocol/src/crypto.ts
+\*     - packages/core/daemon-protocol/src/wire.ts
+\*     - apps/dshd/src/daemon.ts
+\*     - apps/dshd/src/storage.ts
+\*     - packages/host/daemon-registry/src/broker.ts
+\*     - packages/host/daemon-registry/src/store.ts
+\*     - packages/host/daemon-registry/src/index.ts
 \*
 \* Design & fidelity notes:
 \*   - No Git commit hashes or absolute user paths appear in this file.

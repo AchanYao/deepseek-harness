@@ -8,6 +8,8 @@
 \*   - packages/host/authentication-session/src/rate-limiter.ts
 \*   - packages/host/authentication-session/src/credentials-store.ts
 \*   - packages/host/authentication-session/src/session-store.ts
+\*   - packages/host/authentication-session/src/auth-epoch.ts
+\*   - packages/host/authentication-session/src/webauthn.ts
 \*
 \* Design & fidelity notes:
 \*   - Faithful to repaired source guards and exact `await` split points.
@@ -45,6 +47,14 @@ CONSTANTS
 VARIABLES
   \* --- Credentials & SQLite SessionStore ---
   pwVersion,            \* 0..1: current password version in credentials.json (upsertUser strictly increments)
+  authEpoch,            \* 0..1: monotonic per-user authEpoch in SQLite user_auth_epochs (AuthEpochController)
+  s0AuthEpoch,          \* 0..1: authEpoch stamped on active session "s0"
+  passkeyChallengeAlive,\* BOOLEAN: single-use WebAuthn login challenge in PasskeyChallengeStore
+  passkeySignCount,     \* 0..1: stored monotonic WebAuthn sign_count in SQLite passkeys table
+  passkeyIssuedCount,   \* 0..2: sessions minted via /auth/passkeys/login/verify using the single challenge
+  pk1Pc,                \* "idle" | "challenge_consumed" | "verified" | "done" | "rejected"
+  pk1ExpectedEpoch,     \* 0..1: authEpoch snapshotted during Passkey login verification
+  pk1ExpectedPwVer,     \* 0..1: pwVersion snapshotted during Passkey login verification
   totpStepConsumed,     \* BOOLEAN: sessions.consumeTotpStep("alice", step1) (session-store.ts:375-386)
   recoveryConsumed,     \* BOOLEAN: credentials.consumeRecoveryCode("alice", r1) (credentials-store.ts:441-467)
   recoveryConsumeCount, \* 0..2: total successful consumptions of the single recovery code r1
@@ -92,12 +102,17 @@ VARIABLES
   revokeWaitDone        \* BOOLEAN: await peers.revoke(["s0"]) has completed
 
 vars == <<
-  pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+  pwVersion, authEpoch, s0AuthEpoch,
+  passkeyChallengeAlive, passkeySignCount, passkeyIssuedCount,
+  pk1Pc, pk1ExpectedEpoch, pk1ExpectedPwVer,
+  totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
   challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
   l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
   s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
   p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
 >>
+
+pkVars == <<authEpoch, s0AuthEpoch, passkeyChallengeAlive, passkeySignCount, passkeyIssuedCount, pk1Pc, pk1ExpectedEpoch, pk1ExpectedPwVer>>
 
 \* Helper: total live sockets across entries belonging to publicId "s0"
 \* (includes any untracked upgraded socket leaked past webserver/upgrade)
@@ -110,6 +125,14 @@ S0HasLivePeer ==
 
 Init ==
   /\ pwVersion = 0
+  /\ authEpoch = 0
+  /\ s0AuthEpoch = 0
+  /\ passkeyChallengeAlive = TRUE
+  /\ passkeySignCount = 0
+  /\ passkeyIssuedCount = 0
+  /\ pk1Pc = "idle"
+  /\ pk1ExpectedEpoch = 0
+  /\ pk1ExpectedPwVer = 0
   /\ totpStepConsumed = FALSE
   /\ recoveryConsumed = FALSE
   /\ recoveryConsumeCount = 0
@@ -144,7 +167,7 @@ L1VerifyPassword ==
   /\ l1Pc' = "pw_verified"
   /\ l1PwVer' = pwVersion
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
@@ -161,7 +184,7 @@ L1VerifyTotpStep ==
        /\ UNCHANGED totpStepConsumed
        /\ l1Pc' = "rejected"
   /\ UNCHANGED <<
-      pwVersion, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
@@ -179,7 +202,7 @@ L1IssueSession ==
        /\ l1Pc' = "rejected"
        /\ UNCHANGED issuedFromOldPwAfterChange
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount,
       l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
@@ -200,7 +223,7 @@ T1GetChallenge ==
        /\ t1Pc' = "rejected"
        /\ UNCHANGED challengeVerifying
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
@@ -218,7 +241,7 @@ T1GetUser ==
        /\ challengeAlive' = FALSE
        /\ challengeVerifying' = IF challengeVerifying = "t1" THEN NONE ELSE challengeVerifying
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
@@ -238,7 +261,7 @@ T1VerifyTotpStep ==
        /\ t1Pc' = "rejected"
        /\ challengeVerifying' = IF challengeVerifying = "t1" THEN NONE ELSE challengeVerifying
   /\ UNCHANGED <<
-      pwVersion, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
@@ -260,7 +283,7 @@ T1ConsumeAndIssue ==
        /\ challengeVerifying' = IF challengeVerifying = "t1" THEN NONE ELSE challengeVerifying
        /\ UNCHANGED <<challengeAlive, challengeIssuedCount, issuedFromOldPwAfterChange>>
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengePwVer, l1Pc, l1PwVer, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
@@ -276,7 +299,7 @@ T2GetChallenge ==
        /\ t2Pc' = "rejected"
        /\ UNCHANGED challengeVerifying
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
@@ -294,7 +317,7 @@ T2GetUser ==
        /\ challengeAlive' = FALSE
        /\ challengeVerifying' = IF challengeVerifying = "t2" THEN NONE ELSE challengeVerifying
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
@@ -315,7 +338,7 @@ T2VerifyRecoveryCode ==
        /\ t2Pc' = "rejected"
        /\ challengeVerifying' = IF challengeVerifying = "t2" THEN NONE ELSE challengeVerifying
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed,
+      pwVersion, pkVars, totpStepConsumed,
       challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
@@ -337,7 +360,7 @@ T2ConsumeAndIssue ==
        /\ challengeVerifying' = IF challengeVerifying = "t2" THEN NONE ELSE challengeVerifying
        /\ UNCHANGED <<challengeAlive, challengeIssuedCount, issuedFromOldPwAfterChange>>
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengePwVer, l1Pc, l1PwVer, t1Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
@@ -352,6 +375,7 @@ T2ConsumeAndIssue ==
 PasswordChangeCommitAndStartRevoke ==
   /\ pwChangePc = "idle"
   /\ pwVersion' = 1
+  /\ authEpoch' = 1
   /\ pwChangePc' = "pw_updated"
   /\ challengeAlive' = FALSE
   /\ challengeVerifying' = NONE
@@ -373,6 +397,8 @@ PasswordChangeCommitAndStartRevoke ==
      ELSE
        /\ UNCHANGED <<byPublicId, byPeerId, p1State, p2State, p1Sockets, p2Sockets>>
   /\ UNCHANGED <<
+      s0AuthEpoch, passkeyChallengeAlive, passkeySignCount, passkeyIssuedCount,
+      pk1Pc, pk1ExpectedEpoch, pk1ExpectedPwVer,
       totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, wsUpgradePc, revokeWaitDone
@@ -386,11 +412,76 @@ PasswordChangeFinishRevoke ==
   /\ pwChangePc' = "done"
   /\ revokeWaitDone' = TRUE
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
       p1Sockets, p2Sockets, wsUpgradePc
+    >>
+
+\* ============================================================================
+\* Part C2: WebAuthn Passkey Login (/auth/passkeys/login/verify) & authEpoch Fence
+\* ============================================================================
+
+\* Step 1: PasskeyChallengeStore.consume() burns the single-use challenge before
+\* assertion verification and snapshots current (authEpoch, pwVersion).
+Pk1ConsumeChallenge ==
+  /\ pk1Pc = "idle"
+  /\ IF passkeyChallengeAlive THEN
+       /\ passkeyChallengeAlive' = FALSE
+       /\ pk1ExpectedEpoch' = authEpoch
+       /\ pk1ExpectedPwVer' = pwVersion
+       /\ pk1Pc' = "challenge_consumed"
+     ELSE
+       /\ pk1Pc' = "rejected"
+       /\ UNCHANGED <<passkeyChallengeAlive, pk1ExpectedEpoch, pk1ExpectedPwVer>>
+  /\ UNCHANGED <<
+      pwVersion, authEpoch, s0AuthEpoch, passkeySignCount, passkeyIssuedCount,
+      totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
+      s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
+      p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
+    >>
+
+\* Step 2: verifyPasskeyAssertion + atomic SQLite updatePasskeySignCount CAS (0 -> 1).
+Pk1VerifyAndCasCounter ==
+  /\ pk1Pc = "challenge_consumed"
+  /\ IF passkeySignCount = 0 THEN
+       /\ passkeySignCount' = 1
+       /\ pk1Pc' = "verified"
+     ELSE
+       /\ pk1Pc' = "rejected"
+       /\ UNCHANGED passkeySignCount
+  /\ UNCHANGED <<
+      pwVersion, authEpoch, s0AuthEpoch, passkeyChallengeAlive, passkeyIssuedCount,
+      pk1ExpectedEpoch, pk1ExpectedPwVer,
+      totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
+      s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
+      p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
+    >>
+
+\* Step 3: issueAuthenticatedResponse re-checks expectedAuthEpoch & expectedPasswordChangedAt
+\* synchronously before sessions.createSession(); stale-epoch passkey flow is rejected.
+Pk1IssueSession ==
+  /\ pk1Pc = "verified"
+  /\ IF authEpoch = pk1ExpectedEpoch /\ pwVersion = pk1ExpectedPwVer THEN
+       /\ pk1Pc' = "done"
+       /\ passkeyIssuedCount' = passkeyIssuedCount + 1
+       /\ issuedFromOldPwAfterChange' = (issuedFromOldPwAfterChange \/ (pwVersion > pk1ExpectedPwVer))
+     ELSE
+       /\ pk1Pc' = "rejected"
+       /\ UNCHANGED <<passkeyIssuedCount, issuedFromOldPwAfterChange>>
+  /\ UNCHANGED <<
+      pwVersion, authEpoch, s0AuthEpoch, passkeyChallengeAlive, passkeySignCount,
+      pk1ExpectedEpoch, pk1ExpectedPwVer,
+      totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount,
+      l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
+      s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
+      p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
 
 \* ============================================================================
@@ -406,7 +497,7 @@ AdmitCreateP1 ==
   /\ byPublicId' = "p1"
   /\ byPeerId' = byPeerId \cup {"p1"}
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, p2State, p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
@@ -417,7 +508,7 @@ P1ExternalAbort ==
   /\ p1State = "live"
   /\ p1State' = "aborted"
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p2State,
@@ -438,7 +529,7 @@ AdmitReplaceP1WithP2 ==
   /\ byPublicId' = "p2"
   /\ byPeerId' = (byPeerId \ {"p1"}) \cup {"p2"}
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, p2Sockets, wsUpgradePc, revokeWaitDone
@@ -454,7 +545,7 @@ WsUpgradeAuthorize ==
      ELSE IF byPublicId = "p2" /\ p2State = "live" THEN wsUpgradePc' = "admitted_p2"
      ELSE FALSE
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
@@ -476,7 +567,7 @@ WsUpgradeMiddlewareP1 ==
        /\ UNCHANGED p1Sockets
        /\ wsUpgradePc' = "rejected_destroyed"
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
@@ -492,7 +583,7 @@ WsUpgradeMiddlewareP2 ==
        /\ UNCHANGED p2Sockets
        /\ wsUpgradePc' = "rejected_destroyed"
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
@@ -504,7 +595,7 @@ TeardownFinishP1 ==
   /\ p1State = "closing"
   /\ p1State' = "disposed"
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p2State,
@@ -516,7 +607,7 @@ TeardownFinishP2 ==
   /\ p2State = "closing"
   /\ p2State' = "disposed"
   /\ UNCHANGED <<
-      pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
+      pwVersion, pkVars, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State,
@@ -527,6 +618,7 @@ Done ==
   /\ l1Pc \in {"done", "rejected"}
   /\ t1Pc \in {"done", "rejected"}
   /\ t2Pc \in {"done", "rejected"}
+  /\ pk1Pc \in {"done", "rejected"}
   /\ pwChangePc = "done"
   /\ p1State \notin {"closing"}
   /\ p2State \notin {"closing"}
@@ -547,6 +639,9 @@ Next ==
   \/ T2ConsumeAndIssue
   \/ PasswordChangeCommitAndStartRevoke
   \/ PasswordChangeFinishRevoke
+  \/ Pk1ConsumeChallenge
+  \/ Pk1VerifyAndCasCounter
+  \/ Pk1IssueSession
   \/ AdmitCreateP1
   \/ P1ExternalAbort
   \/ AdmitReplaceP1WithP2
@@ -595,6 +690,15 @@ PeerIdentityMatchesStore ==
 \* INV 5 (Safety): A single-use recovery code is consumed at most once across concurrent logins.
 RecoveryCodeAtMostOnce ==
   recoveryConsumeCount <= 1
+
+\* INV 6 (Safety): Monotonic authEpoch immediately fences stale sessions out of SQLite.
+AuthEpochFencesStaleSessions ==
+  /\ s0InStore => (s0AuthEpoch = authEpoch)
+  /\ authEpoch >= pwVersion
+
+\* INV 7 (Safety): Single-use WebAuthn Passkey login challenge & signCount CAS issues at most 1 session.
+SingleUsePasskeyChallenge ==
+  passkeyIssuedCount <= 1
 
 \* PROP 6 (Liveness): Any closing peer teardown eventually completes with zero tracked sockets.
 EventuallyRevokedPeersClosed ==

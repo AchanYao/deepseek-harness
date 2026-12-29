@@ -7,6 +7,7 @@
 
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
+import { verifyNoHubNodeFs } from './verify-no-hub-node-fs.ts'
 
 const ROOT = resolve(import.meta.dirname, '..')
 
@@ -133,7 +134,7 @@ const FORBIDDEN_TELEMETRY_PATTERNS: readonly PatternRule[] = [
 
 const AUTH_SESSION_ENTRY = 'packages/host/authentication-session/src/index.ts'
 const WEBHOOK_GITHUB_ENTRY = 'packages/experimental/webhook-github/src/index.ts'
-const EXPECTED_AUTH_SESSION_ANONYMOUS_PATHS = ['/', '/auth/login', '/auth/login/totp'] as const
+const EXPECTED_AUTH_SESSION_ANONYMOUS_PATHS = ['/', '/auth/login', '/auth/login/totp', '/manifest.webmanifest'] as const
 
 const SKIP_DIRS = new Set([
   '.git',
@@ -435,6 +436,20 @@ if (!existsSync(syncDocPath)) {
   }
 }
 
+// 7. Static node:fs guard across Hub workspace, orchestration, protocol, API, and tool packages.
+const hubNodeFsResult = verifyNoHubNodeFs(ROOT)
+for (const violation of hubNodeFsResult.violations) {
+  failures.push(
+    'Disallowed direct node:fs import in Hub workspace/tool layer: '
+    + `${violation.path}:${String(violation.line)} (${violation.snippet})`,
+  )
+}
+for (const stale of hubNodeFsResult.staleAllowlistEntries) {
+  failures.push(
+    `Stale Hub node:fs allowlist entry (shrink allowlist in scripts/verify-no-hub-node-fs.ts): ${stale}`,
+  )
+}
+
 if (failures.length > 0) {
   console.error('verify-fork-invariants failed:')
   for (const failure of failures) {
@@ -445,6 +460,8 @@ if (failures.length > 0) {
 
 const docsNote = options.includeDocs ? `, ${String(scannedDocFiles)} docs` : ''
 console.log(
-  `verify-fork-invariants passed (${String(scannedCodeFiles)} code/config files${docsNote}): `
-  + 'auth boundaries, zero-telemetry rules, and anonymous route allowlist verified.',
+  `verify-fork-invariants passed (${String(scannedCodeFiles)} code/config files${docsNote}; `
+  + `${String(hubNodeFsResult.scannedFiles)} Hub workspace/tool files across `
+  + `${String(hubNodeFsResult.guardedRootCount)} roots guarded against direct node:fs): `
+  + 'auth boundaries, zero-telemetry rules, anonymous route allowlist, and Hub node:fs guard verified.',
 )

@@ -7,11 +7,13 @@
       "cfg": ".agents/skills/verify-host-runtime-formal/spec/AuthSessionLifecycle.cfg",
       "view": ".agents/skills/verify-host-runtime-formal/spec/AuthSessionLifecycle.view.mjs",
       "coveredFiles": {
-        "packages/host/authentication-session/src/index.ts": "55f1e0746cfd3379196f366185086650f35e242417b187e4313b806490ce627b",
+        "packages/host/authentication-session/src/index.ts": "e029ae68738a7a327d44896279e4fd318529b8af6c98ae22526ae817bc18b201",
         "packages/host/authentication-session/src/session-peers.ts": "46f8bd33ed466d9628cb19d59500b78c5f9ecdb61dede7473af9b4b9c4e5286b",
         "packages/host/authentication-session/src/rate-limiter.ts": "d6b1fbe3e2feabb2f63dfec10fc198c6a5eaa7080f38356514de9147b607391d",
         "packages/host/authentication-session/src/credentials-store.ts": "a18f4022646421610db5b17c063548310e91e758a40e6bfbe553d6209d8dfeaf",
-        "packages/host/authentication-session/src/session-store.ts": "8f423eaf476f0363946858ca86541c00a91a7faa72882a0d5f68a38affb6f4b0"
+        "packages/host/authentication-session/src/session-store.ts": "c18d1e0ee1423a694417a6befab9561b30dd48c03fce84b11140400cc14388b2",
+        "packages/host/authentication-session/src/auth-epoch.ts": "c7676db97ca25305d5e43afa9c99ef5447cfe5853cf5960bf07df175ce25d54f",
+        "packages/host/authentication-session/src/webauthn.ts": "2976446bfb28240bfc149b52e350ab006d361867fad9c6b381ec67a081f4f227"
       }
     },
     "AgentLoopLifecycle": {
@@ -60,7 +62,8 @@
       "view": ".agents/skills/verify-host-runtime-formal/spec/HostPreferencesSync.view.mjs",
       "coveredFiles": {
         "packages/client/store/src/client/host-preferences.ts": "087348c58bcf29266578549dbd65c4f2f42277f0c661ab76bce2169f0621c978",
-        "packages/host/client-preferences/src/index.ts": "323befef32a896aa17964554d07b3992b9de09e03480d6a51a65ef65e10ce91a"
+        "packages/host/client-preferences/src/index.ts": "56222465fb573b5dd736b13c796a14bda06659c3f6ba2cff5e9b3bb0c1538975",
+        "packages/host/client-preferences/src/spec.ts": "850396b681d776e422f893e85f6589f82b15dc5f6c8024c720017075182449a1"
       }
     }
   },
@@ -68,24 +71,59 @@
     "DaemonPairingAndEpochHandover": {
       "spec": ".agents/skills/verify-host-runtime-formal/spec/DaemonPairingAndEpochHandover.tla",
       "cfg": ".agents/skills/verify-host-runtime-formal/spec/DaemonPairingAndEpochHandover.cfg",
-      "status": "design-stage",
-      "plannedCoveredFiles": [
-        "packages/daemon-protocol/src/pairing.ts",
-        "packages/daemon-protocol/src/transport.ts",
-        "apps/dshd/src/pairing.ts",
-        "apps/dshd/src/carrier.ts",
-        "packages/host/daemon-registry/src/registry.ts"
-      ]
+      "status": "implemented",
+      "coveredFiles": {
+        "packages/core/daemon-protocol/src/pairing.ts": "30fcda8bbd611b7497eb6ef44dc2818215aedb425ae04787a9be7634f3bb9b3c",
+        "packages/core/daemon-protocol/src/transport.ts": "82bbab82fcebb68ae262186e16b31990c2127970057d7c8a4ed66f7aa8278892",
+        "packages/core/daemon-protocol/src/crypto.ts": "c3e9acf98edd0236cd8ffd25d390dd9f9cd76719f8feed780c4e0c03adf2070d",
+        "packages/core/daemon-protocol/src/wire.ts": "6dcda194099051065d2034a19be4b05f196b31ec8e5f461e770e308de80876d5",
+        "apps/dshd/src/connector.ts": "7ea3ab186d0c1bc3488c5276ee90ba7f20bbd785cd271882e112b8a219eb018c",
+        "apps/dshd/src/daemon.ts": "a8ae09555fc7b028ad0fa3a6798c19810d13e65fb1ccf8241be10b12f55df171",
+        "apps/dshd/src/storage.ts": "8c9a72c9d0a1900196638bde08d08645a1f353463ec28d7388f9f155eca4d357",
+        "packages/host/daemon-registry/src/broker.ts": "bf260614f9acc4cd0323dc0bd4c9e078717640600586f94f0cd9e430d5e75aa5",
+        "packages/host/daemon-registry/src/store.ts": "cf5ec5657134e58b96cbd98e1375801215ecd6da44fa9413eddfa74934d8a4b2",
+        "packages/host/daemon-registry/src/index.ts": "b90a5e237d74c2408e1f52314242d18a3f45366200db94fa8742853c7684633d"
+      }
     },
     "EphemeralSandboxLifecycle": {
       "spec": ".agents/skills/verify-host-runtime-formal/spec/EphemeralSandboxLifecycle.tla",
       "cfg": ".agents/skills/verify-host-runtime-formal/spec/EphemeralSandboxLifecycle.cfg",
-      "status": "design-stage",
-      "plannedCoveredFiles": [
-        "packages/daemon-protocol/src/sandbox.ts",
-        "apps/dshd/src/sandbox-lifecycle.ts",
-        "packages/host/daemon-registry/src/sandbox-lifecycle.ts"
-      ]
+      "status": "implemented",
+      "coveredFiles": {
+        "packages/core/daemon-protocol/src/lifecycle.ts": "680b13d832a0b5ab8991db56176b7a939f87d9bcc15b8396a4a50362dfb097cc",
+        "packages/host/sandbox-provider/src/manager.ts": "1db63a807a9d53beb9402788a01f7197166372b64b2908f753ed520031fa8da4",
+        "packages/host/sandbox-provider/src/types.ts": "67fb9cadc5838f0dfa736425aa72b5382d0d7f0ea360b7357a1f7eb47ad3d509",
+        "packages/host/sandbox-provider/src/errors.ts": "ce4c508507d40bf8c0cfc5590af20c3968275c20f6e624d907e0e9933cd25dc0",
+        "apps/dshd/src/watchdog.ts": "7e3c6e22a371e727e9da51d8c1d9f0feff53b9128edd7cae8c0f428bbfcb84bf"
+      }
+    },
+    "DualModeSessionLease": {
+      "spec": ".agents/skills/verify-host-runtime-formal/spec/DualModeSessionLease.tla",
+      "cfg": ".agents/skills/verify-host-runtime-formal/spec/DualModeSessionLease.cfg",
+      "status": "implemented",
+      "coveredFiles": {
+        "packages/host/session-lease/src/lease-manager.ts": "350ca507ba3f8f93be97c9332fac2925110ac4eb2669dae66a72b85e804836f1",
+        "packages/host/session-lease/src/llm-proxy.ts": "1c1a26f46e9b11a2398d85245d1e67015bf903e03ae03c19123aa92b8e3a9900",
+        "packages/host/session-lease/src/step-credentials.ts": "f4628270449cd7829bfaf777085b387c763c6cc46414b5e2da25d14f90dcff3f",
+        "packages/host/session-lease/src/turn-wal.ts": "5b18ba970a4b06d095f3403aa2ffa0ebc35395bda914ecdebcd08f423f5149f0",
+        "apps/dshd/src/runner/acp.ts": "8c0c3fedb5410e7c8846b3153d7c1a4a1ea80e902342e693c9d702dfd60acbc9",
+        "apps/dshd/src/runner/reverse-mcp.ts": "6305599b79099eaa3fd447df35ae7b7f81e56edc722ac6e16e42f25b990f1d6e"
+      }
+    },
+    "DirectAttachAndBackpressure": {
+      "spec": ".agents/skills/verify-host-runtime-formal/spec/DirectAttachAndBackpressure.tla",
+      "cfg": ".agents/skills/verify-host-runtime-formal/spec/DirectAttachAndBackpressure.cfg",
+      "status": "implemented",
+      "coveredFiles": {
+        "apps/desktop/src/direct-attach.ts": "4fdd18920e86dece81a129c2ec6e1e3ed672a7abad1c89774ceeda9c5ac99186",
+        "apps/desktop/src/direct-attach-worker.ts": "072520a748018a1afdcd76b7a420f93407b61636a3fc26bd6c9a106872926c97",
+        "apps/dshd/src/pty-host.ts": "3fce9ea1afac68e2adcbd920d0a5f8ee1a1a197582aa20bc73c2467b790a160c",
+        "apps/dshd/src/pty-client.ts": "6c3f1cf8bbd8eb2dfda4936b92f6700631a815f3d1cc541db508281300cec85f",
+        "apps/dsh-relay/src/auth.ts": "6819aa39af90489a58dba84aa989e2068a65cb13220ce7d1db880f8e93e1b2af",
+        "apps/dsh-relay/src/memory-guard.ts": "0579b2b1721cf997372b741ac78d2a338bdfb7936f72fa2897098ebd58dd013b",
+        "apps/dsh-relay/src/server.ts": "c3adc494984ef5a146f3ccaf6b63a463a28ddcbbfed98d48df795dde0986b13d",
+        "packages/host/authentication-session/src/auth-epoch.ts": "c7676db97ca25305d5e43afa9c99ef5447cfe5853cf5960bf07df175ce25d54f"
+      }
     }
   }
 }

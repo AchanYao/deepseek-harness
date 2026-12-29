@@ -32,8 +32,8 @@ export type DriftFindingKind =
   | 'MISSING_SPEC'
   | 'INVALID_DIGEST'
 
-/** Lifecycle stage for a pre-implementation formal model declared in `pendingModels`. */
-export type PendingModelStage = 'design-stage' | 'protocol-pending'
+/** Lifecycle stage for a formal model declared in `pendingModels` (pre-implementation or implemented multi-machine extension). */
+export type PendingModelStage = 'design-stage' | 'protocol-pending' | 'implemented'
 
 /** One model entry declared inside `spec/manifest.json`. */
 export interface FormalModelManifestEntry {
@@ -43,12 +43,13 @@ export interface FormalModelManifestEntry {
   readonly coveredFiles: Readonly<Record<string, string>>
 }
 
-/** One pre-implementation formal model entry declared under `pendingModels`. */
+/** One extension formal model entry declared under `pendingModels`. */
 export interface FormalPendingModelManifestEntry {
   readonly spec: string
   readonly cfg: string
   readonly view?: string
   readonly status: PendingModelStage
+  readonly coveredFiles?: Readonly<Record<string, string>>
   readonly plannedCoveredFiles?: readonly string[]
 }
 
@@ -323,9 +324,35 @@ export function loadFormalManifest(
       if (entryObj.view !== undefined && typeof entryObj.view !== 'string') {
         throw new Error(`Pending model "${modelName}" in ${manifestPath} has non-string "view"`)
       }
-      if (entryObj.status !== 'design-stage' && entryObj.status !== 'protocol-pending') {
+      if (
+        entryObj.status !== 'design-stage'
+        && entryObj.status !== 'protocol-pending'
+        && entryObj.status !== 'implemented'
+      ) {
         throw new Error(
-          `Pending model "${modelName}" in ${manifestPath} must declare status "design-stage" or "protocol-pending"`,
+          `Pending model "${modelName}" in ${manifestPath} must declare status "design-stage", "protocol-pending", or "implemented"`,
+        )
+      }
+
+      let coveredFiles: Record<string, string> | undefined
+      if (entryObj.coveredFiles !== undefined) {
+        const rawCovered = asPlainRecord(entryObj.coveredFiles)
+        if (rawCovered === undefined || Object.keys(rawCovered).length === 0) {
+          throw new Error(
+            `Pending model "${modelName}" in ${manifestPath} "coveredFiles" must be a non-empty object`,
+          )
+        }
+        coveredFiles = {}
+        for (const [filePath, digest] of Object.entries(rawCovered)) {
+          if (typeof digest !== 'string') {
+            throw new Error(`Pending model "${modelName}" coveredFile "${filePath}" must map to a string digest`)
+          }
+          const normalizedFile = normalizeRelativePath(filePath, `Pending model "${modelName}" coveredFile`, repoRoot)
+          coveredFiles[normalizedFile] = digest
+        }
+      } else if (entryObj.status === 'implemented') {
+        throw new Error(
+          `Pending model "${modelName}" in ${manifestPath} with status "implemented" must declare non-empty "coveredFiles"`,
         )
       }
 
@@ -361,6 +388,7 @@ export function loadFormalManifest(
         cfg,
         ...(view !== undefined ? { view } : {}),
         status: entryObj.status,
+        ...(coveredFiles !== undefined ? { coveredFiles } : {}),
         ...(plannedCoveredFiles !== undefined ? { plannedCoveredFiles } : {}),
       }
     }
@@ -393,6 +421,52 @@ function selectModelNames(manifest: FormalManifest, requested?: readonly string[
     )
   }
   return uniqueRequested
+}
+
+function verifyCoveredFiles(
+  repoRoot: string,
+  modelName: string,
+  coveredFiles: Readonly<Record<string, string>>,
+  findings: DriftFinding[],
+): number {
+  const coveredEntries = Object.entries(coveredFiles)
+  for (const [coveredPath, expectedDigest] of coveredEntries) {
+    if (!isSha256Hex(expectedDigest)) {
+      findings.push({
+        model: modelName,
+        kind: 'INVALID_DIGEST',
+        path: coveredPath,
+        detail: 'Expected a 64-character lowercase SHA-256 hex digest (commit hashes are forbidden)',
+        expected: expectedDigest,
+      })
+      continue
+    }
+
+    const absPath = resolve(repoRoot, coveredPath)
+    if (!isRegularFile(absPath)) {
+      findings.push({
+        model: modelName,
+        kind: 'MISSING_SOURCE',
+        path: coveredPath,
+        detail: 'Covered source file does not exist on disk',
+        expected: expectedDigest,
+      })
+      continue
+    }
+
+    const actualDigest = computeFileSha256(absPath)
+    if (actualDigest !== expectedDigest) {
+      findings.push({
+        model: modelName,
+        kind: 'DRIFT',
+        path: coveredPath,
+        detail: 'Covered source file SHA-256 differs from manifest',
+        expected: expectedDigest,
+        actual: actualDigest,
+      })
+    }
+  }
+  return coveredEntries.length
 }
 
 /**
@@ -436,8 +510,17 @@ export function checkFormalDrift(options: CheckFormalDriftOptions = {}): FormalD
         }
       }
 
-      const status: ModelCheckResult['status'] = findings.length > 0 ? 'drifted' : 'ok'
-      if (status === 'drifted') {
+      const coveredFileCount = pendingEntry.coveredFiles !== undefined
+        ? verifyCoveredFiles(repoRoot, modelName, pendingEntry.coveredFiles, findings)
+        : 0
+
+      const hasInvalid = findings.some(finding => finding.kind === 'INVALID_DIGEST')
+      let status: ModelCheckResult['status'] = 'ok'
+      if (hasInvalid) {
+        status = 'invalid'
+        invalidModels += 1
+      } else if (findings.length > 0) {
+        status = 'drifted'
         driftedModels += 1
       }
       findingCount += findings.length
@@ -449,7 +532,7 @@ export function checkFormalDrift(options: CheckFormalDriftOptions = {}): FormalD
         spec: pendingEntry.spec,
         cfg: pendingEntry.cfg,
         ...(pendingEntry.view !== undefined ? { view: pendingEntry.view } : {}),
-        coveredFileCount: 0,
+        coveredFileCount,
         findings,
       })
       continue
@@ -478,43 +561,7 @@ export function checkFormalDrift(options: CheckFormalDriftOptions = {}): FormalD
       }
     }
 
-    const coveredEntries = Object.entries(entry.coveredFiles)
-    for (const [coveredPath, expectedDigest] of coveredEntries) {
-      if (!isSha256Hex(expectedDigest)) {
-        findings.push({
-          model: modelName,
-          kind: 'INVALID_DIGEST',
-          path: coveredPath,
-          detail: 'Expected a 64-character lowercase SHA-256 hex digest (commit hashes are forbidden)',
-          expected: expectedDigest,
-        })
-        continue
-      }
-
-      const absPath = resolve(repoRoot, coveredPath)
-      if (!isRegularFile(absPath)) {
-        findings.push({
-          model: modelName,
-          kind: 'MISSING_SOURCE',
-          path: coveredPath,
-          detail: 'Covered source file does not exist on disk',
-          expected: expectedDigest,
-        })
-        continue
-      }
-
-      const actualDigest = computeFileSha256(absPath)
-      if (actualDigest !== expectedDigest) {
-        findings.push({
-          model: modelName,
-          kind: 'DRIFT',
-          path: coveredPath,
-          detail: 'Covered source file SHA-256 differs from manifest',
-          expected: expectedDigest,
-          actual: actualDigest,
-        })
-      }
-    }
+    const coveredFileCount = verifyCoveredFiles(repoRoot, modelName, entry.coveredFiles, findings)
 
     const hasInvalid = findings.some(finding => finding.kind === 'INVALID_DIGEST')
     let status: ModelCheckResult['status'] = 'ok'
@@ -533,7 +580,7 @@ export function checkFormalDrift(options: CheckFormalDriftOptions = {}): FormalD
       spec: entry.spec,
       cfg: entry.cfg,
       ...(entry.view !== undefined ? { view: entry.view } : {}),
-      coveredFileCount: coveredEntries.length,
+      coveredFileCount,
       findings,
     })
   }
@@ -616,6 +663,47 @@ export function updateFormalManifest(options: UpdateFormalManifestOptions = {}):
     }
   }
 
+  let nextPendingModels: Record<string, FormalPendingModelManifestEntry> | undefined
+  if (manifest.pendingModels !== undefined) {
+    nextPendingModels = {}
+    for (const [modelName, pendingEntry] of Object.entries(manifest.pendingModels)) {
+      if (!selectedSet.has(modelName) || pendingEntry.coveredFiles === undefined) {
+        nextPendingModels[modelName] = pendingEntry
+        continue
+      }
+      const nextCovered: Record<string, string> = {}
+      for (const [coveredPath, previousDigest] of Object.entries(pendingEntry.coveredFiles)) {
+        const absPath = resolve(repoRoot, coveredPath)
+        if (!isRegularFile(absPath)) {
+          missingSources.push(`${modelName}:${coveredPath}`)
+          continue
+        }
+        const nextDigest = computeFileSha256(absPath)
+        nextCovered[coveredPath] = nextDigest
+        if (nextDigest !== previousDigest) {
+          updatedFiles.push({
+            model: modelName,
+            path: coveredPath,
+            previous: previousDigest,
+            updated: nextDigest,
+          })
+        } else {
+          unchangedFiles += 1
+        }
+      }
+      nextPendingModels[modelName] = {
+        spec: pendingEntry.spec,
+        cfg: pendingEntry.cfg,
+        ...(pendingEntry.view !== undefined ? { view: pendingEntry.view } : {}),
+        status: pendingEntry.status,
+        coveredFiles: nextCovered,
+        ...(pendingEntry.plannedCoveredFiles !== undefined
+          ? { plannedCoveredFiles: pendingEntry.plannedCoveredFiles }
+          : {}),
+      }
+    }
+  }
+
   if (missingSources.length > 0) {
     throw new Error(
       `Cannot update manifest while covered source file(s) are missing: ${missingSources.join(', ')}`,
@@ -626,7 +714,7 @@ export function updateFormalManifest(options: UpdateFormalManifestOptions = {}):
     schemaVersion: 1,
     skill: manifest.skill,
     models: nextModels,
-    ...(manifest.pendingModels !== undefined ? { pendingModels: manifest.pendingModels } : {}),
+    ...(nextPendingModels !== undefined ? { pendingModels: nextPendingModels } : {}),
   }
   writeFileSync(resolvedManifest, `${JSON.stringify(nextManifest, null, 2)}\n`, 'utf8')
 
@@ -761,8 +849,10 @@ function formatHumanReport(report: FormalDriftReport): string {
   const lines: string[] = []
   for (const model of report.models) {
     if (model.status === 'ok') {
-      if (model.lifecycle !== undefined) {
+      if (model.lifecycle !== undefined && model.coveredFileCount === 0) {
         lines.push(`✔ ${model.model}: ${model.lifecycle} spec verified (pre-implementation; 0 covered files yet)`)
+      } else if (model.lifecycle !== undefined) {
+        lines.push(`✔ ${model.model}: ${model.coveredFileCount} covered file(s) match SHA-256 manifest (${model.lifecycle})`)
       } else {
         lines.push(`✔ ${model.model}: ${model.coveredFileCount} covered file(s) match SHA-256 manifest`)
       }

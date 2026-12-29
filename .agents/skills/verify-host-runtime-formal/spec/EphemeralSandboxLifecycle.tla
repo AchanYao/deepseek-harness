@@ -3,11 +3,13 @@
 \* Daytona / Docker / Fly) paired via 5-minute single-use DSH_JOIN_TOKEN:
 \*   booting -> enrolled -> active -> idle_sleeping -> archiving -> destroying -> archived
 \*
-\* Design-stage specification (pre-implementation, Phase 0):
-\*   Planned covered targets once Phase 3 lands:
-\*     - packages/daemon-protocol/src/sandbox.ts
-\*     - apps/dshd/src/sandbox-lifecycle.ts
-\*     - packages/host/daemon-registry/src/sandbox-lifecycle.ts
+\* Implemented Cloud Hub ephemeral sandbox specification:
+\*   Covered source files:
+\*     - packages/core/daemon-protocol/src/lifecycle.ts
+\*     - packages/host/sandbox-provider/src/manager.ts
+\*     - packages/host/sandbox-provider/src/types.ts
+\*     - packages/host/sandbox-provider/src/errors.ts
+\*     - apps/dshd/src/watchdog.ts
 \*
 \* Design & fidelity notes:
 \*   - No Git commit hashes or absolute user paths appear in this file.
