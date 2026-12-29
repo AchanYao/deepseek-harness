@@ -375,6 +375,13 @@ export class JsonlSessionPersistence extends SessionPersistence {
    * arbitrary byte changes.
    */
   private listedHeaders = new Map<string, ListedHeader>()
+  /**
+   * Lightweight hint cache mapping known session ids to their session directory
+   * (`<root>/<project>/<encodedId>`). Avoids sequentially scanning every
+   * project directory on point lookups (`findLog`); every hit is validated on
+   * disk and stale misses fall back to a full project-directory scan.
+   */
+  private readonly sessionDirCache = new Map<SessionId, string>()
   /** One joinable decode/migration operation per selected historical Session file revision. */
   private readonly migrationPreparations = new Map<SessionId, MigrationPreparation>()
   /** Bookkeeping that deletion reservations update when they end. */
@@ -389,6 +396,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     },
     forgetDeleted: (id, dir) => {
       this.coldLogMemo.delete(id)
+      this.sessionDirCache.delete(id)
       for (const path of this.listedHeaders.keys()) {
         if (dirname(path) === dir) this.listedHeaders.delete(path)
       }
@@ -1426,6 +1434,10 @@ export class JsonlSessionPersistence extends SessionPersistence {
     }
     signal?.throwIfAborted()
     this.listedHeaders = listed
+    this.sessionDirCache.clear()
+    for (const artifact of artifacts) {
+      this.sessionDirCache.set(artifact.header.id, dirname(artifact.path))
+    }
     return { artifacts, revisions }
   }
 
@@ -1553,6 +1565,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     } else {
       await this.materializePosix(project, dir, finalPath, meta.id, content)
     }
+    this.sessionDirCache.set(meta.id, dir)
   }
 
   /* v8 ignore start -- Windows uses the Win32 durable-publish path; POSIX coverage exercises this peer. */
@@ -1837,6 +1850,18 @@ export class JsonlSessionPersistence extends SessionPersistence {
 
   /** Find the unique authoritative generation for an id across project directories. */
   private async findLog(id: SessionId, signal?: AbortSignal): Promise<ResolvedJsonlGeneration | undefined> {
+    const cachedDir = this.sessionDirCache.get(id)
+    if (cachedDir !== undefined) {
+      signal?.throwIfAborted()
+      await this.rejectLegacyFlatArtifact(dirname(cachedDir), id, signal)
+      signal?.throwIfAborted()
+      const selected = await this.resolveGenerationInDirectory(cachedDir, signal)
+      if (selected !== undefined) {
+        signal?.throwIfAborted()
+        return selected
+      }
+      this.sessionDirCache.delete(id)
+    }
     const matches: ResolvedJsonlGeneration[] = []
     for (const project of await this.listProjectDirs(signal)) {
       signal?.throwIfAborted()
@@ -1850,6 +1875,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
       throw new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`)
     }
     signal?.throwIfAborted()
+    if (matches[0] !== undefined) {
+      this.sessionDirCache.set(id, dirname(matches[0].sourcePath))
+    }
     return matches[0]
   }
 

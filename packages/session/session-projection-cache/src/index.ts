@@ -47,6 +47,20 @@ type CurrentCheckpointIdentity = CheckpointIdentity & {
  */
 export type CheckpointRows = SessionStoredStateRows
 
+const PREDECESSOR_TITLE_KEY = 'title'
+/** Maximum full per-session checkpoint records retained in RAM; older sessions reload on demand. */
+const FULL_RECORD_LRU_CAPACITY = 32
+/** Upper bound on estimated JSON bytes for a row retained in the always-resident summary index. */
+const SUMMARY_ROW_MAX_BYTES = 2048
+
+/** Lightweight in-memory summary entry kept per session so listing reads stay zero-I/O without pinning heavy rows. */
+interface SummaryIndexEntry {
+  readonly identity: CheckpointIdentity
+  readonly summaryRows: CheckpointRecord['rows']
+  /** Keys stripped from `summaryRows` due to size; `undefined` when every row is retained. */
+  readonly strippedKeys: ReadonlySet<string> | undefined
+}
+
 export { checkpointIdentity, checkpointRecord, projectionCacheDomainSpec } from './spec.ts'
 export type { CheckpointIdentity, CheckpointRecord } from './spec.ts'
 
@@ -113,6 +127,7 @@ export class SessionProjectionCache extends Service {
 
   private table?: KvTable<SessionId, CheckpointRecord>
   private readonly dirty = new Map<Session, DirtyState>()
+  private readonly summaryIndex = new Map<SessionId, SummaryIndexEntry>()
 
   constructor(ctx: Context, public config: Config) {
     super(ctx, 'sessionProjectionCache')
@@ -120,8 +135,27 @@ export class SessionProjectionCache extends Service {
 
   /** Open the domain and install the write-behind listeners. */
   protected async [Service.init](): Promise<void> {
-    const domain = await this.ctx.storageDomain.open(projectionCacheDomainSpec)
-    this.ctx.effect(() => () => domain.close(), 'sessionProjectionCache.domainClose')
+    const domain = await this.ctx.storageDomain.open(projectionCacheDomainSpec, {
+      maxCachedRecords: FULL_RECORD_LRU_CAPACITY,
+      onRecordLoaded: (table, key, value) => {
+        if (table === 'sessions') {
+          this.summaryIndex.set(key as SessionId, summarizeCheckpointRecord(value as CheckpointRecord))
+        }
+      },
+    })
+    this.ctx.effect(() => () => {
+      this.summaryIndex.clear()
+      return domain.close()
+    }, 'sessionProjectionCache.domainClose')
+    this.ctx.on('domain/changed', (change) => {
+      if (change.domain !== projectionCacheDomainSpec.name || change.table !== 'sessions') return
+      const id = change.key as SessionId
+      if (change.operation === 'put') {
+        this.summaryIndex.set(id, summarizeCheckpointRecord(change.value as CheckpointRecord))
+      } else {
+        this.summaryIndex.delete(id)
+      }
+    })
     this.table = domain.table('sessions')
     this.installWritePath()
   }
@@ -139,7 +173,14 @@ export class SessionProjectionCache extends Service {
    * @returns the identity-matching record, or `undefined` (absent or unrelated).
    */
   private recordFor(id: SessionId, expected: CurrentCheckpointIdentity): CheckpointRecord | undefined {
-    const record = this.requireTable().get(id)
+    const table = this.requireTable()
+    void table.size
+    const summary = this.summaryIndex.get(id)
+    if (summary === undefined || !identityMatches(summary.identity, expected)) return undefined
+    if (summary.strippedKeys === undefined) {
+      return { identity: summary.identity, rows: summary.summaryRows }
+    }
+    const record = table.get(id)
     if (record === undefined) return undefined
     return identityMatches(record.identity, expected) ? record : undefined
   }
@@ -173,13 +214,24 @@ export class SessionProjectionCache extends Service {
    * @returns the record's rows, or `undefined` when no record exists or its identity differs.
    */
   checkpointRowsForHeader(header: SessionHeader, options?: CachedSnapshotOptions): CheckpointRows | undefined {
-    const record = this.requireTable().get(header.id)
-    if (record === undefined) return undefined
+    const table = this.requireTable()
+    void table.size
+    const summary = this.summaryIndex.get(header.id)
+    if (summary === undefined) return undefined
     const expected = lifecycleIdentityOf(header)
     const accepted = options?.acceptLowerFormatVersion === true
+      ? lowerOrCurrentLifecycleMatches(summary.identity, expected)
+      : currentLifecycleMatches(summary.identity, expected)
+    if (!accepted) return undefined
+    if (summary.strippedKeys === undefined) {
+      return summary.summaryRows
+    }
+    const record = table.get(header.id)
+    if (record === undefined) return undefined
+    const fullAccepted = options?.acceptLowerFormatVersion === true
       ? lowerOrCurrentLifecycleMatches(record.identity, expected)
       : currentLifecycleMatches(record.identity, expected)
-    return accepted ? record.rows : undefined
+    return fullAccepted ? record.rows : undefined
   }
 
   /**
@@ -203,9 +255,13 @@ export class SessionProjectionCache extends Service {
     for (const [key, meta] of Object.entries(snapshot.meta)) {
       // A state registered without a persisted form has no row.
       if (meta.stateVersion === undefined) continue
-      rows[key] = { ver: meta.stateVersion, seq: meta.seq, val: structuredClone(snapshot.states[key]) }
+      rows[key] = { ver: meta.stateVersion, seq: meta.seq, val: snapshot.states[key] }
     }
+    const detached = snapshotJsonValue(rows)
     this.markClean(session)
+    if (detached === undefined) {
+      throw new TypeError('projection checkpoint is not losslessly JSON-serializable (a unit state violates the plain-JSON contract)')
+    }
     // Durability barrier: the checkpoint cut was taken above, so flushing
     // AFTER it guarantees every event inside the cut is durably logged
     // before the cache row lands — a crash can leave the cache behind the
@@ -214,11 +270,10 @@ export class SessionProjectionCache extends Service {
     // already gone; persistence's own retirement drain covers that path and
     // any residual overreach is caught by the cold read's anchored floor.
     if (this.ctx.sessions.get(session.id) === session) await this.ctx.sessions.flush(session)
-    await this.put(
-      session.id,
-      identityOf(session.header, session.inheritedEventCount),
-      rows,
-    )
+    await this.requireTable().put(session.id, {
+      identity: identityOf(session.header, session.inheritedEventCount),
+      rows: detached as CheckpointRecord['rows'],
+    })
   }
 
   // --- write-behind (throttle + mandatory points) ---
@@ -263,6 +318,34 @@ export class SessionProjectionCache extends Service {
       this.dirty.delete(session)
     })
 
+    // Prune stored checkpoint records and summary index entries when Workspace
+    // announces permanent session deletion. Subscribed dynamically so this
+    // package keeps no compile-time dependency on @deepseek-ai/dsh-workspace.
+    const onWorkspaceSessionDeleted = (
+      this.ctx as unknown as {
+        on(
+          event: 'workspace/session-deleted',
+          listener: (request: { readonly sessionIds: readonly SessionId[] }) => Promise<void> | void,
+        ): () => void
+      }
+    ).on.bind(this.ctx)
+    onWorkspaceSessionDeleted('workspace/session-deleted', async ({ sessionIds }) => {
+      if (sessionIds.length === 0) return
+      const deletedSet = new Set(sessionIds)
+      for (const [session, state] of this.dirty) {
+        if (!deletedSet.has(session.id)) continue
+        if (state.timer !== undefined) clearTimeout(state.timer)
+        this.dirty.delete(session)
+      }
+      const table = this.table
+      if (table === undefined) return
+      try {
+        await table.deleteMany(sessionIds)
+      } catch (error) {
+        this.ctx.logger.warn(`session projection cache: pruning deleted session(s) failed: ${String(error)}`)
+      }
+    })
+
     // With the plugin (their sessions outlive the cache): clear pending
     // timers and stop accepting new work. The domain-close effect registered
     // in init runs after this disposer and drains already-queued writes, so
@@ -298,15 +381,6 @@ export class SessionProjectionCache extends Service {
       clearTimeout(state.timer)
       state.timer = undefined
     }
-  }
-
-  /** Replace one session's stored record with its log identity and a detached snapshot of `rows`. */
-  private async put(id: SessionId, identity: CheckpointIdentity, rows: CheckpointRows): Promise<void> {
-    const detached = snapshotJsonValue(rows)
-    if (detached === undefined) {
-      throw new TypeError('projection checkpoint is not losslessly JSON-serializable (a unit state violates the plain-JSON contract)')
-    }
-    await this.requireTable().put(id, { identity, rows: detached as CheckpointRecord['rows'] })
   }
 
   private requireTable(): KvTable<SessionId, CheckpointRecord> {
@@ -388,6 +462,68 @@ function lifecycleIdentityMatches(
   return stored.createdAt === expected.createdAt
     && stored.cwd === expected.cwd
     && (stored.isSeeded ?? false) === expected.isSeeded
+}
+
+/** Extract lightweight rows for the always-resident summary index while shedding heavy payloads. */
+function summarizeCheckpointRecord(record: CheckpointRecord): SummaryIndexEntry {
+  const summaryRows: CheckpointRecord['rows'] = {}
+  let strippedKeys: Set<string> | undefined
+  for (const [key, row] of Object.entries(record.rows)) {
+    if (key === PREDECESSOR_TITLE_KEY || estimateJsonBytes(row.val, SUMMARY_ROW_MAX_BYTES) <= SUMMARY_ROW_MAX_BYTES) {
+      summaryRows[key] = row
+    } else {
+      strippedKeys ??= new Set()
+      strippedKeys.add(key)
+    }
+  }
+  return {
+    identity: record.identity,
+    summaryRows,
+    strippedKeys,
+  }
+}
+
+/** Bounded JSON size estimator that short-circuits as soon as `limit` is exceeded. */
+function estimateJsonBytes(value: unknown, limit: number): number {
+  let bytes = 0
+  const visit = (node: unknown): boolean => {
+    if (node === null || typeof node === 'boolean') {
+      bytes += 5
+      return bytes > limit
+    }
+    if (typeof node === 'number') {
+      bytes += 12
+      return bytes > limit
+    }
+    if (typeof node === 'string') {
+      bytes += node.length + 2
+      return bytes > limit
+    }
+    if (Array.isArray(node)) {
+      bytes += 2
+      if (bytes > limit) return true
+      for (let index = 0; index < node.length; index++) {
+        if (visit(node[index])) return true
+        bytes += 1
+        if (bytes > limit) return true
+      }
+      return false
+    }
+    if (typeof node === 'object') {
+      bytes += 2
+      if (bytes > limit) return true
+      for (const [key, entry] of Object.entries(node as Record<string, unknown>)) {
+        bytes += key.length + 4
+        if (bytes > limit) return true
+        if (visit(entry)) return true
+      }
+      return false
+    }
+    bytes += 8
+    return bytes > limit
+  }
+  visit(value)
+  return bytes
 }
 
 export default SessionProjectionCache
