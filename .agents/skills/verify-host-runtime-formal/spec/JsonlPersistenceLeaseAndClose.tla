@@ -11,23 +11,19 @@
  * or without pending torn-tail repair) — plus a competing writer ("ext": another
  * process or reopened handle) contending for the kernel write lock.
  *
- * Faithful modeling rule: every guard reflects unmodified host source code.
+ * Faithful modeling rule: every guard reflects current host source code.
  * No commit hashes or absolute host paths appear in this specification.
  *
- * KNOWN_VIOLATION (CONFIRMED_PROD_BUG, verified by real-source replay):
- *   1. NoWriteOrTimerAfterCloseRelease & NoDiskWriteWithoutHeldKernelLease:
- *      close() (storage.ts:246-261) exits its drain loop, awaits chain (L249) and
- *      lease.release() (L257) before releaseHandle() (L261) removes tracker.writers.
- *      enqueueLive() (storage.ts:279-286) does not check this.closing and arms batchTimer.
- *      Because close() never nulls this.lease and drainBuffered() uses enqueueChain()
- *      bypassing assertOpen (storage.ts:308, 368), the dangling batchTimer fires post-close,
- *      ensureLease() (storage.ts:358) skips re-acquiring on the stale released lease object,
- *      and persistBatch() writes to disk without holding the kernel flock (even while a
- *      competing writer holds session.lock).
- *   2. ClosedHandleHoldsNoKernelLease: same window on an unmaterialized create() handle
- *      (this.lease === undefined): the post-close batchTimer triggers ensureLease() on the
- *      already-closed, detached handle, acquiring an orphan kernel flock that is never
- *      released until process exit (reopen fails with SessionAlreadyOwnedError).
+ * Fixed production bugs verified by this model:
+ *   1. JL-1 (NoWriteOrTimerAfterCloseRelease & NoDiskWriteWithoutHeldKernelLease):
+ *      close() (storage.ts) sets `liveClosed = true` and clears `batchTimer` immediately
+ *      upon exiting its drain loop (both normal and drain-failure exits), nulls `this.lease`
+ *      before `await lease?.release()`, and guards `enqueueLive()`, `drainBuffered()`,
+ *      `batchTimer` callback, and `ensureLease()` against `liveClosed` / `closing`.
+ *   2. JL-2 (ClosedHandleHoldsNoKernelLease):
+ *      An unmaterialized create() handle stops arming `batchTimer` once `closing` begins,
+ *      stops accepting routed live events once `liveClosed` is set, and rejects/releases
+ *      any lease acquisition after `liveClosed`, eliminating orphan kernel flock leaks.
  *)
 
 EXTENDS Integers
@@ -112,17 +108,20 @@ Init ==
 
 (*
  * Live session/event routed via tracker.writers.get(id)?.enqueueLive():
- * storage.ts:619 -> storage.ts:279-286.
- * FAITHFUL TO UNMODIFIED SOURCE: enqueueLive does NOT check this.closing !== undefined!
- * As long as trackerWriter = "h1" (true until storage.ts:261 releaseHandle!), live events
- * are pushed into buffered and arm batchTimer when !batchTimer && !drainPaused.
+ * storage.ts:630+ -> JsonlSessionHandle.enqueueLive().
+ * Faithful to fixed source:
+ *   - Returns immediately once `liveClosed` is set (h1Closing \in {"post_loop_chain", "releasing_lease", "closed"}).
+ *   - While `closing` is draining (h1Closing = "draining"), buffers events for the close drain loop
+ *     without arming `batchTimer` (`if (this.closing !== undefined || ...) return`).
+ *   - Arms `batchTimer` only while open (`h1Closing = "open"`) and `~batchTimer /\ ~drainPaused`.
  *)
 EnqueueLive ==
   /\ trackerWriter = "h1"
+  /\ h1Closing \in {"open", "draining"}
   /\ emitted < MaxEvents
   /\ emitted' = emitted + 1
   /\ buffered' = buffered + 1
-  /\ batchTimer' = IF ~batchTimer /\ ~drainPaused THEN TRUE ELSE batchTimer
+  /\ batchTimer' = IF h1Closing = "open" /\ ~batchTimer /\ ~drainPaused THEN TRUE ELSE batchTimer
   /\ UNCHANGED <<h1Closing, closeFailed, trackerWriter, pending, materialized,
                  tornTruncate, recoveredTail, leaseField, kernelLock,
                  inflightBatch, drainPaused, chainOp, emittedBeforeClose,
@@ -218,22 +217,22 @@ ExplicitAppendRun ==
                  reacquiredLeaseAfterClose>>
 
 (*
- * batchTimer deadline fires: storage.ts:282-285 -> drainLive() -> drainBuffered().
- * FAITHFUL TO UNMODIFIED SOURCE:
- *   - close() never clears a batchTimer armed during post_loop_chain / releasing_lease!
- *   - drainBuffered() calls enqueueChain() which deliberately bypasses assertOpen() (storage.ts:308, 368)!
+ * batchTimer deadline fires: enqueueLive() timer callback -> drainLive() -> drainBuffered().
+ * Faithful to fixed source:
+ *   - Both the timer callback and drainBuffered() check `if (this.liveClosed) return`.
+ *   - close() also clears `batchTimer` synchronously upon leaving its drain loop.
  *)
 BatchTimerFire ==
   /\ batchTimer
   /\ chainOp = "idle"
   /\ batchTimer' = FALSE
-  /\ drainPaused' = FALSE
-  /\ IF buffered > 0 THEN
+  /\ IF h1Closing \in {"open", "draining"} /\ buffered > 0 THEN
+       /\ drainPaused' = FALSE
        /\ inflightBatch' = buffered
        /\ buffered' = 0
        /\ chainOp' = "drain_lease"
      ELSE
-       /\ UNCHANGED <<inflightBatch, buffered, chainOp>>
+       /\ UNCHANGED <<drainPaused, inflightBatch, buffered, chainOp>>
   /\ UNCHANGED <<h1Closing, closeFailed, trackerWriter, pending, materialized,
                  tornTruncate, recoveredTail, leaseField, kernelLock,
                  emitted, emittedBeforeClose, cursor, diskSeq, ioFailuresUsed,
@@ -260,18 +259,21 @@ DrainStart ==
                  reacquiredLeaseAfterClose>>
 
 (*
- * persistContiguous step 1: await this.ensureLease() (storage.ts:327, 357-359):
- *   this.lease ??= await this.storage.acquireWriteLease(this.header)
- *
- * FAITHFUL TO UNMODIFIED SOURCE:
- *   - If leaseField = "released", this.lease is STILL non-undefined -> ??= is a NO-OP
- *     and execution proceeds to disk write WITHOUT holding kernelLock!
- *   - If leaseField = "undefined", calls acquireWriteLease() even if h1Closing = "closed",
- *     permanently leaking an unreleased kernel flock!
+ * persistContiguous step 1: await this.ensureLease().
+ * Faithful to fixed source:
+ *   - Rejects with SessionHandleClosedError if `this.liveClosed` (h1Closing \in {"post_loop_chain", "releasing_lease", "closed"}).
+ *   - Otherwise acquires write lease if `this.lease === undefined`, releasing immediately if `liveClosed` flipped during await.
  *)
 DrainEnsureLease ==
   /\ chainOp = "drain_lease"
-  /\ IF leaseField = "undefined" /\ kernelLock = "ext" THEN
+  /\ IF h1Closing \in {"post_loop_chain", "releasing_lease", "closed"} THEN
+       \* ensureLease() rejects with SessionHandleClosedError; drainBuffered rolls batch back.
+       /\ buffered' = inflightBatch + buffered
+       /\ inflightBatch' = 0
+       /\ drainPaused' = TRUE
+       /\ chainOp' = "idle"
+       /\ UNCHANGED <<closeFailed, leaseField, kernelLock, reacquiredLeaseAfterClose>>
+     ELSE IF leaseField = "undefined" /\ kernelLock = "ext" THEN
        \* acquireWriteLease() throws SessionAlreadyOwnedError; drainBuffered rolls batch back.
        /\ buffered' = inflightBatch + buffered
        /\ inflightBatch' = 0
@@ -285,7 +287,6 @@ DrainEnsureLease ==
             /\ kernelLock' = "h1"
             /\ reacquiredLeaseAfterClose' = (reacquiredLeaseAfterClose \/ h1Closing \in {"releasing_lease", "closed"})
           ELSE
-            \* leaseField is "held" OR stale "released": ??= skips acquireWriteLease()!
             /\ UNCHANGED <<leaseField, kernelLock, reacquiredLeaseAfterClose>>
        /\ chainOp' = IF tornTruncate THEN "drain_truncate"
                      ELSE IF recoveredTail THEN "drain_recover"
@@ -347,9 +348,10 @@ DrainWriteSuccess ==
                  reacquiredLeaseAfterClose>>
 
 (*
- * Transient disk I/O failure during truncate / recover / write: storage.ts:314-317.
+ * Transient disk I/O failure during truncate / recover / write.
  * Rolls inflightBatch back to the front of buffered, sets drainPaused = TRUE.
- * If close() was draining, drainFailure is captured and close exits the drain loop (storage.ts:241-244).
+ * If close() was draining, drainFailure is captured, close exits the drain loop,
+ * synchronously sets `liveClosed = true` and clears `batchTimer` (`post_loop_chain`).
  *)
 DrainIoFailure ==
   /\ chainOp \in {"drain_truncate", "drain_recover", "drain_write"}
@@ -360,9 +362,10 @@ DrainIoFailure ==
   /\ drainPaused' = TRUE
   /\ chainOp' = "idle"
   /\ closeFailed' = (closeFailed \/ h1Closing = "draining")
+  /\ batchTimer' = IF h1Closing = "draining" THEN FALSE ELSE batchTimer
   /\ h1Closing' = IF h1Closing = "draining" THEN "post_loop_chain" ELSE h1Closing
   /\ UNCHANGED <<trackerWriter, pending, materialized, tornTruncate, recoveredTail,
-                 leaseField, kernelLock, batchTimer,
+                 leaseField, kernelLock,
                  emitted, emittedBeforeClose, cursor, diskSeq,
                  wroteWithoutLease, wroteAfterClose, wroteBeforeTornRepair,
                  reacquiredLeaseAfterClose>>
@@ -401,16 +404,15 @@ CloseExitDrainLoop ==
                  reacquiredLeaseAfterClose>>
 
 (*
- * close() step 3: after `await this.chain` (storage.ts:249), calls `await this.lease?.release()` (storage.ts:257).
- * Releases the OS kernel flock (kernelLock = "none"), marks lease.released = true,
- * BUT leaves this.lease non-undefined ("released") and trackerWriter = "h1"!
+ * close() step 3: after `await this.chain`, clears `this.lease = undefined` and
+ * calls `await lease?.release()`, releasing the OS kernel flock (kernelLock = "none").
  *)
 CloseReleaseLease ==
   /\ h1Closing = "post_loop_chain"
   /\ chainOp = "idle"
   /\ h1Closing' = "releasing_lease"
   /\ IF leaseField = "held" THEN
-       /\ leaseField' = "released"
+       /\ leaseField' = "undefined"
        /\ kernelLock' = IF kernelLock = "h1" THEN "none" ELSE kernelLock
      ELSE
        /\ UNCHANGED <<leaseField, kernelLock>>

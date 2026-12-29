@@ -13,20 +13,17 @@
  *   - inbox claim / clear / returnClaims (inbox.ts:176-225)
  *   - factory teardown() / handle.dispose() (index.ts:249-299)
  *
- * Faithful modeling rule: every guard reflects unmodified host source code.
+ * Faithful modeling rule: every guard reflects host source code.
  * No commit hashes or absolute host paths appear in this specification.
  *
- * KNOWN_VIOLATION (CONFIRMED_PROD_BUG, verified by real-source replay):
- *   1. NoAbortErasedByTurnContinue: turn() post-finally check (agent.ts:424-429) replaces
- *      phase.abort = new AbortController() and returns true whenever inbox.hasPending is
- *      true, without checking signal.aborted. A synchronous cancel({ keepInbox: true })
- *      inside a turn/end listener is silently erased and the next turn launches.
- *   2. NoTurnStartAfterDisposed: same lines (agent.ts:424-429) omit lifetimeSignal.aborted.
- *      When a turn/end listener calls handle.dispose() while inbox has queued input,
- *      inbox.clear() hits Session.append reentrancy refusal (session-store/src/index.ts:472,
- *      caught at agent-loop/src/index.ts:270-272), leaving inbox non-empty while lifetimeSignal
- *      and phase.abort are aborted; agent.ts:425 erases the disposed abort and starts a new
- *      uncancellable turn after disposal, hanging teardown's await machine.whenIdle().
+ * Fixed production bugs modeled here:
+ *   1. NoAbortErasedByTurnContinue (AL-1): turn() post-finally check (agent.ts) checks
+ *      signal.aborted before replacing phase.abort and returning true, so synchronous
+ *      turn/end cancel({ keepInbox: true }) exits via kick() instead of being erased
+ *      (and preserves any post-cancel wakeRequested latch for kick() replay).
+ *   2. NoTurnStartAfterDisposed (AL-2): turn() entry and post-finally check both guard
+ *      on lifetimeSignal.aborted, so turn/end handle.dispose() exits to idle without
+ *      opening a post-disposal turn even when inbox.clear() hits Session.append reentrancy.
  *)
 
 EXTENDS Integers
@@ -255,15 +252,14 @@ KickExitToIdle(newNextTurn, newNextStep, newPendingWake) ==
     /\ pendingUnparkedWake' = IF (newNextTurn + newNextStep = 0) THEN FALSE ELSE newPendingWake
 
 (*
- * turn() entry through preStep() inbox claim: agent.ts:324-340, 302.
- * If phaseAborted before turn/start (e.g. cancelled in agent/status('running') listener),
- * signal.throwIfAborted() at agent.ts:330 exits before turn/start.
+ * turn() entry through preStep() inbox claim: agent.ts:328-346, 302.
+ * If phaseAborted or lifetimeSignal.aborted before turn/start, exits before turn/start.
  * Otherwise appends turn/start and claims nextStep + at most 1 nextTurn (inbox.ts:214-219).
  *)
 TurnStartAndClaim ==
   /\ phase = "running"
   /\ runPc = "starting"
-  /\ IF phaseAborted THEN
+  /\ IF phaseAborted \/ LifetimeAborted THEN
        /\ KickExitToIdle(nextTurn, nextStep, pendingUnparkedWake)
        /\ UNCHANGED <<turnOpen, nextTurn, nextStep, claimedPending, claimDiscarded,
                       turnStartedAfterDispose>>
@@ -401,21 +397,21 @@ StepError ==
                  turnStartedAfterDispose, abortErasedByContinue>>
 
 (*
- * Post-finally continuation check at agent.ts:424-429:
- *   if (!this.inbox.hasPending) return false
+ * Post-finally continuation check at agent.ts:
+ *   if (signal.aborted || this.lifetimeSignal.aborted || !this.inbox.hasPending) return false
  *   phase.abort = new AbortController()
  *   phase.wakeRequested = false
  *   phase.step = 0
  *   return true
  *
- * FAITHFUL TO UNMODIFIED SOURCE: neither signal.aborted nor lifetimeSignal.aborted
- * is checked before replacing phase.abort and returning true!
+ * Exits through kick()'s finally whenever phaseAborted, LifetimeAborted, or inbox empty,
+ * preserving any post-cancel wakeRequested latch for clean replay once idle.
  *)
 TurnContinueCheck ==
   /\ phase = "running"
   /\ runPc = "turn_end_emitted"
-  /\ IF ~HasPending THEN
-       /\ KickExitToIdle(nextTurn, nextStep, FALSE)
+  /\ IF phaseAborted \/ LifetimeAborted \/ ~HasPending THEN
+       /\ KickExitToIdle(nextTurn, nextStep, pendingUnparkedWake)
        /\ UNCHANGED abortErasedByContinue
      ELSE
        /\ abortErasedByContinue' = (abortErasedByContinue \/ phaseAborted)

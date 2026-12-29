@@ -10,18 +10,17 @@
  * Models 2 ordinary persisted sessions ("s1", "s2") with MaxIdleAgents = 1
  * (mirrors MAX_IDLE_AGENTS = 6 overflow rule at agent.ts:127, 665-685).
  *
- * Faithful modeling rule: every guard reflects unmodified host source code.
+ * Faithful modeling rule: every guard reflects host source code.
  * No commit hashes or absolute host paths appear in this specification.
  *
- * KNOWN_VIOLATION (CONFIRMED_PROD_BUG, verified by real-source replay):
- *   1. NeverReapMaintainedAgent: canReap() (agent.ts:693) checks agent.status !== 'idle',
- *      but ReactLoopAgent.status (agent-loop/src/agent.ts:154) returns 'idle' during
- *      phase.kind === 'maintenance'; overflow/idle reap kills active maintenance work.
- *   2. NeverReapQueuedNextStep: canReap() (agent.ts:695-696) checks inbox.nextTurn only,
- *      omitting inbox.nextStep; overflow/idle reap disposes the agent and clears nextStep.
- *   3. ResolveNeverReturnsReapingAgent: resolveAgent() (agent.ts:251-275) returns an
- *      unpinned live agent; before commands.ts:420 calls pinAdmission(), overflow eviction
- *      (especially with followed vs unfollowed sessions) can start reaping that agent.
+ * Fixed production bugs modeled here:
+ *   1. NeverReapMaintainedAgent (SC-1): ReactLoopAgent.maintaining exposes active
+ *      maintenance (phase.kind === 'maintenance'), and canReap() rejects maintaining agents.
+ *   2. NeverReapQueuedNextStep (SC-2): canReap() and hasActiveSubagentDescendant()
+ *      check both inbox.nextTurn and inbox.nextStep via hasPendingInbox().
+ *   3. ResolveNeverReturnsReapingAgent (SC-3): resolve() and withResolvedAgent() hold
+ *      an admission pin across resolution and handoff, loop with while over activeReaps,
+ *      and liveAgent() excludes activeReaps entries.
  *)
 
 EXTENDS Integers, FiniteSets
@@ -61,22 +60,30 @@ vars == <<
   reapedWithNextTurn, reapedWithNextStep, resolvedReapingAgent
 >>
 
-\* Exact mirror of ReactLoopAgent.status (packages/core/agent-loop/src/agent.ts:154-156):
+\* Exact mirror of ReactLoopAgent.status (packages/core/agent-loop/src/agent.ts):
 \* returns "idle" for BOTH phase = "idle" AND phase = "maintenance".
 AgentStatus(s) == IF agentPhase[s] = "running" THEN "running" ELSE "idle"
 
-\* Exact mirror of ApiSessionAgentController.canReap() (agent.ts:687-703).
-\* Notice: checks AgentStatus(s) = "idle" (does NOT exclude maintenance) and
-\* checks nextTurn only (does NOT exclude nextStep).
+\* Exact mirror of ReactLoopAgent.maintaining (packages/core/agent-loop/src/agent.ts).
+AgentMaintaining(s) == agentPhase[s] = "maintenance"
+
+\* Active admission pin held by either a caller operation (pinned[s]) or an in-flight
+\* resolve() / withResolvedAgent() / microtask handoff (resolverPc /= "idle" for "s1").
+AdmissionPinned(s) == pinned[s] \/ (s = "s1" /\ resolverPc /= "idle")
+
+\* Exact mirror of ApiSessionAgentController.canReap() (packages/api/session-controller/src/agent.ts):
+\* rejects running, maintaining, pinned (including resolve/handoff), and nextTurn/nextStep queues.
 CanReap(s) ==
   /\ ~disposed
   /\ managed[s]
   /\ reapState[s] = "none"
   /\ ~resuming[s]
-  /\ ~pinned[s]
+  /\ ~AdmissionPinned(s)
   /\ live[s]
   /\ AgentStatus(s) = "idle"
+  /\ ~AgentMaintaining(s)
   /\ ~nextTurn[s]
+  /\ ~nextStep[s]
 
 HasAnyManaged == \E s \in Sessions : managed[s]
 HasAnyIdleManaged == \E s \in Sessions : managed[s] /\ reapState[s] = "none" /\ AgentStatus(s) = "idle"
@@ -116,7 +123,7 @@ DoReap(target, nextManagedBase) ==
   /\ reapGen' = [reapGen EXCEPT ![target] = @ + 1]
   /\ reapedWhileRunning' = (reapedWhileRunning \/ agentPhase[target] = "running")
   /\ reapedWhileMaintained' = (reapedWhileMaintained \/ agentPhase[target] = "maintenance")
-  /\ reapedWhilePinned' = (reapedWhilePinned \/ pinned[target])
+  /\ reapedWhilePinned' = (reapedWhilePinned \/ AdmissionPinned(target))
   /\ reapedWithNextTurn' = (reapedWithNextTurn \/ nextTurn[target])
   /\ reapedWithNextStep' = (reapedWithNextStep \/ nextStep[target])
 
@@ -294,8 +301,9 @@ EnqueueNextStep(s) ==
                  reapedWithNextTurn, reapedWithNextStep, resolvedReapingAgent>>
 
 (*
- * Caller invokes resolve("s1") (agent.ts:251-275) on behalf of commands.ts:416 prompt().
- * Step 1: check activeReaps.get("s1") ONCE (if, NOT while!).
+ * Caller invokes resolve("s1") / withResolvedAgent("s1", ...) (agent.ts + commands.ts).
+ * Acquires an admission pin synchronously before checking activeReaps / liveAgent / resumes;
+ * AdmissionPinned("s1") stays TRUE across await_reap, await_resume, and the handoff window.
  *)
 ResolveBegin ==
   /\ ~disposed
@@ -305,7 +313,7 @@ ResolveBegin ==
        /\ resolverWaitGen' = reapGen["s1"]
        /\ UNCHANGED <<resuming, resolvedReapingAgent>>
      ELSE IF live["s1"] THEN
-       \* Returns liveAgent("s1"); caller suspends one microtask before pinAdmission (commands.ts:416-420).
+       \* Returns liveAgent("s1") while holding resolution/handoff pin until CallerPinAdmission.
        /\ resolverPc' = "returned_unpinned"
        /\ UNCHANGED <<resuming, resolverWaitGen, resolvedReapingAgent>>
      ELSE
@@ -318,31 +326,32 @@ ResolveBegin ==
                  reapedWithNextTurn, reapedWithNextStep>>
 
 (*
- * resolve("s1") wakes after await reaping (agent.ts:256-269).
- * Enabled once the captured reap generation has completed (reapState = "none" OR a newer reap started!).
- * FAITHFUL TO UNMODIFIED SOURCE: does NOT re-check activeReaps.get("s1")!
+ * resolve("s1") wakes after await reaping inside while (true) loop (agent.ts).
+ * Re-checks activeReaps.get("s1") on every wakeup; if a newer reap is active, loops
+ * and waits on the newer generation instead of returning a reaping agent or racing resume.
  *)
 ResolveAfterReapWait ==
   /\ resolverPc = "await_reap"
   /\ (reapState["s1"] = "none" \/ reapGen["s1"] > resolverWaitGen)
-  /\ IF live["s1"] THEN
-       \* liveAgent("s1") returns the live agent even if a newer reap is tearing it down!
-       /\ resolvedReapingAgent' = (resolvedReapingAgent \/ reapState["s1"] /= "none")
+  /\ IF reapState["s1"] /= "none" THEN
+       /\ resolverWaitGen' = reapGen["s1"]
+       /\ UNCHANGED <<resuming, resolverPc, resolvedReapingAgent>>
+     ELSE IF live["s1"] THEN
        /\ resolverPc' = "returned_unpinned"
-       /\ UNCHANGED resuming
+       /\ UNCHANGED <<resuming, resolverWaitGen, resolvedReapingAgent>>
      ELSE
-       \* Skips activeReaps check and enters resumes.set("s1", resume) even if Reap #2 is in "detaching"!
        /\ resuming' = [resuming EXCEPT !["s1"] = TRUE]
        /\ resolverPc' = "await_resume"
-       /\ UNCHANGED resolvedReapingAgent
+       /\ UNCHANGED <<resolverWaitGen, resolvedReapingAgent>>
   /\ UNCHANGED <<disposed, reapTimerArmed, live, managed, agentPhase,
-                 nextTurn, nextStep, pinned, reapState, reapGen, resolverWaitGen,
+                 nextTurn, nextStep, pinned, reapState, reapGen,
                  reapedWhileRunning, reapedWhileMaintained, reapedWhilePinned,
                  reapedWithNextTurn, reapedWithNextStep>>
 
 (*
- * resolve("s1") resume finishes (agent.ts:267, 403-407):
- * tracks handle in managed, clears resumes["s1"], and returns agent to caller.
+ * resolve("s1") resume finishes (agent.ts):
+ * tracks handle in managed, clears resumes["s1"], re-checks activeReaps.has("s1"),
+ * and hands the live agent off while AdmissionPinned("s1") remains held.
  *)
 ResolveResumeComplete ==
   /\ resolverPc = "await_resume"
@@ -354,7 +363,12 @@ ResolveResumeComplete ==
        /\ live' = [live EXCEPT !["s1"] = TRUE]
        /\ agentPhase' = [agentPhase EXCEPT !["s1"] = "idle"]
        /\ resuming' = [resuming EXCEPT !["s1"] = FALSE]
-       /\ resolverPc' = "returned_unpinned"
+       /\ IF reapState["s1"] /= "none" THEN
+            /\ resolverPc' = "await_reap"
+            /\ resolverWaitGen' = reapGen["s1"]
+          ELSE
+            /\ resolverPc' = "returned_unpinned"
+            /\ UNCHANGED resolverWaitGen
        /\ IF willEvictS2 THEN
             /\ DoReap("s2", baseManaged)
             /\ reapTimerArmed' = TRUE
@@ -363,7 +377,7 @@ ResolveResumeComplete ==
             /\ reapTimerArmed' = IF ~disposed THEN TRUE ELSE reapTimerArmed
             /\ UNCHANGED <<reapState, reapGen, reapedWhileRunning, reapedWhileMaintained,
                            reapedWhilePinned, reapedWithNextTurn, reapedWithNextStep>>
-  /\ UNCHANGED <<disposed, nextTurn, nextStep, pinned, resolverWaitGen, resolvedReapingAgent>>
+  /\ UNCHANGED <<disposed, nextTurn, nextStep, pinned, resolvedReapingAgent>>
 
 (*
  * Caller enters pinAdmission(agent, ...) after await resolveAgent("s1") (commands.ts:416-420).

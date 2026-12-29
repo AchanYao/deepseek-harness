@@ -10,7 +10,7 @@
 \*   - packages/host/authentication-session/src/session-store.ts
 \*
 \* Design & fidelity notes:
-\*   - Faithful to unmodified source guards and exact `await` split points.
+\*   - Faithful to repaired source guards and exact `await` split points.
 \*   - No Git commit hashes or absolute user paths appear in this file.
 \*   - Bounds:
 \*     * 1 user ("alice"), TOTP enabled, passwordVersion \in 0..1 (1 password change).
@@ -19,24 +19,23 @@
 \*       1 concurrent direct inline /auth/login flow (l1) crossing password change.
 \*     * 1 active session publicId ("s0") exercising SessionPeers admit/replace/upgrade/revoke
 \*       across at most 2 LiveSessionEntry generations (p1, p2) and 1 WS upgrade socket.
-\*   - Known production violations (CONFIRMED_PROD_BUG, verified by real-module replay):
-\*     * Bug 1A: SingleUseTotpChallenge — /auth/login/totp reads non-consuming getChallenge()
-\*       (index.ts:586) before two awaits (getUser L605, verifySecondFactor L611) and calls
-\*       void consumeChallenge() (L623); two concurrent requests with distinct valid factors
-\*       (e.g. TOTP code + recovery code, or two steps in [-1,+1]) both mint sessions.
-\*     * Bug 1B: NoSessionAfterPasswordChangeFromOldAuth (challenge branch) — /api/auth/password
-\*       (index.ts:864-866) and /api/auth/sessions/revoke-all (L812-814) only call
-\*       totpFlows.clearPendingSetup(); pending TOTP login challenges are never cleared.
-\*     * Bug 1C: NoSessionAfterPasswordChangeFromOldAuth (in-flight login branch) — /auth/login
-\*       (index.ts:526-559) verifies password before an await and issues a session after
-\*       password change + revokeForUser without re-checking passwordChangedAt.
-\*     * Bug 1D: RevokedSessionHasNoLivePeerOrSocket (upgrade middleware bypass) —
-\*       index.ts:397-402 guards `peers.attachSocket(peer, socket)` with
-\*       `if (peer !== undefined && peers.sessionForPeer(peer.id) !== undefined)`. If a
-\*       session is revoked between webserver.authorize() and this upgrade listener (e.g.
-\*       across an earlier async webserver/upgrade middleware), sessionForPeer() returns
-\*       undefined, attachSocket() (and its socket.destroy() guard) is SKIPPED, and
-\*       `await next()` upgrades the socket untracked on an aborted/revoked Peer!
+\*   - Repaired guards verified by this model (all original .cfg invariants preserved):
+\*     * Fix 1A (SingleUseTotpChallenge): TotpFlowStore.beginChallengeVerification()
+\*       exclusively claims the challenge during async 2FA verification (released in
+\*       finally via endChallengeVerification() on failure), and consumeChallenge()
+\*       atomically checks and deletes the entry returning boolean before session creation.
+\*     * Fix 1B (NoSessionAfterPasswordChangeFromOldAuth - challenge branch):
+\*       /api/auth/password, /api/auth/sessions/revoke-all, and /api/auth/sessions/revoke-others
+\*       bump per-user authEpoch and call totpFlows.clearChallengesForUser(); /auth/login/totp
+\*       also re-checks passwordChangedAt, authEpoch, and atomic consumeChallenge() before minting.
+\*     * Fix 1C (NoSessionAfterPasswordChangeFromOldAuth - in-flight login branch):
+\*       CredentialsStore.upsertUser() strictly increments passwordChangedAt, and
+\*       issueAuthenticatedResponse() re-reads credentials.getUser() and checks
+\*       passwordChangedAt + authEpoch synchronously before sessions.createSession().
+\*     * Fix 1D (RevokedSessionHasNoLivePeerOrSocket): SessionPeers tracks every minted
+\*       PeerScope in ownedPeers (isSessionPeer()), sessionForPeer() rejects aborted peers,
+\*       and webserver/upgrade destroys the socket and returns without calling next()
+\*       whenever a session-owned peer is revoked, aborted, missing in SQLite, or fails attachSocket().
 
 EXTENDS Integers, FiniteSets
 
@@ -45,36 +44,37 @@ CONSTANTS
 
 VARIABLES
   \* --- Credentials & SQLite SessionStore ---
-  pwVersion,            \* 0..1: current password version in credentials.json (upsertUser increments)
+  pwVersion,            \* 0..1: current password version in credentials.json (upsertUser strictly increments)
   totpStepConsumed,     \* BOOLEAN: sessions.consumeTotpStep("alice", step1) (session-store.ts:375-386)
   recoveryConsumed,     \* BOOLEAN: credentials.consumeRecoveryCode("alice", r1) (credentials-store.ts:441-467)
   recoveryConsumeCount, \* 0..2: total successful consumptions of the single recovery code r1
-  challengeAlive,       \* BOOLEAN: totpFlows.challenges contains token "ch1" (rate-limiter.ts:238-272)
+  challengeAlive,       \* BOOLEAN: totpFlows.challenges contains token "ch1" (rate-limiter.ts)
+  challengeVerifying,   \* NONE | "t1" | "t2": totpFlows.verifyingChallenges exclusive claim
   challengePwVer,       \* 0..1: pwVersion at which challenge "ch1" was created
   challengeIssuedCount, \* 0..2: sessions minted by /auth/login/totp using "ch1"
   issuedFromOldPwAfterChange, \* BOOLEAN: a session was issued AFTER pwVersion=1 from a pwVersion=0 auth
 
-  \* --- Direct /auth/login (inline TOTP) flow l1 (index.ts:488-560) ---
-  \* "idle" -> "pw_verified" (after await verifyUserPassword L526)
-  \*        -> "sf_verified" (after await verifySecondFactor L549)
+  \* --- Direct /auth/login (inline TOTP) flow l1 (index.ts) ---
+  \* "idle" -> "pw_verified" (after await verifyUserPassword)
+  \*        -> "sf_verified" (after await verifySecondFactor)
   \*        -> "done" | "rejected"
   l1Pc,
   l1PwVer,              \* 0..1: password version verified by l1
 
-  \* --- Concurrent /auth/login/totp flows t1 (TOTP step) & t2 (recovery code) (index.ts:568-626) ---
-  \* "idle" -> "got_challenge" (after getChallenge L586, before await getUser L605)
-  \*        -> "got_user"      (after await getUser L605, before await verifySecondFactor L611)
-  \*        -> "sf_ok"         (after await verifySecondFactor L611, before consumeChallenge L623)
+  \* --- Concurrent /auth/login/totp flows t1 (TOTP step) & t2 (recovery code) (index.ts) ---
+  \* "idle" -> "got_challenge" (after beginChallengeVerification, before await getUser)
+  \*        -> "got_user"      (after await getUser + staleness check, before await verifySecondFactor)
+  \*        -> "sf_ok"         (after await verifySecondFactor, before atomic consumeChallenge + createSession)
   \*        -> "done" | "rejected"
   t1Pc,
   t2Pc,
 
-  \* --- Password change /api/auth/password (index.ts:825-872) ---
-  \* "idle" -> "pw_updated" (after upsertUser L854 + revokeForUser L864, awaiting peers.revoke L866)
+  \* --- Password change /api/auth/password (index.ts) ---
+  \* "idle" -> "pw_updated" (after upsertUser + bumpAuthEpoch + clearChallengesForUser + revokeForUser, awaiting peers.revoke)
   \*        -> "done"
   pwChangePc,
 
-  \* --- SQLite active session "s0" & SessionPeers (session-peers.ts:34-214) ---
+  \* --- SQLite active session "s0" & SessionPeers (session-peers.ts) ---
   s0InStore,            \* BOOLEAN: "s0" exists and is active in SQLite sessions table
   s0Revoked,            \* BOOLEAN: "s0" has been revoked/expired out of SQLite
   \* Peer map state for publicId "s0":
@@ -84,23 +84,23 @@ VARIABLES
   p2State,              \* "none" | "live" | "aborted" | "closing" | "disposed"
   p1Sockets,            \* 0..1: live attached WS sockets on p1
   p2Sockets,            \* 0..1: live attached WS sockets on p2
-  \* WS upgrade middleware (webserver/src/index.ts:713-729, authentication-session/src/index.ts:397-402)
+  \* WS upgrade middleware (webserver/src/index.ts, authentication-session/src/index.ts)
   \* "idle" -> "admitted_p1" | "admitted_p2" (after synchronous authenticate(), before upgrade listener)
-  \*        -> "attached_p1" | "attached_p2" | "leaked_untracked"
+  \*        -> "attached_p1" | "attached_p2" | "rejected_destroyed" | "leaked_untracked"
   wsUpgradePc,
-  \* Revoke caller awaiting peers.revoke(["s0"]) (index.ts:710,773,814,866)
+  \* Revoke caller awaiting peers.revoke(["s0"])
   revokeWaitDone        \* BOOLEAN: await peers.revoke(["s0"]) has completed
 
 vars == <<
   pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-  challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+  challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
   l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
   s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
   p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
 >>
 
 \* Helper: total live sockets across entries belonging to publicId "s0"
-\* (includes any untracked upgraded socket leaked past index.ts:398!)
+\* (includes any untracked upgraded socket leaked past webserver/upgrade)
 S0LiveSockets == p1Sockets + p2Sockets + (IF wsUpgradePc = "leaked_untracked" THEN 1 ELSE 0)
 
 \* Helper: whether SessionPeers still holds any live (non-closing, non-disposed) peer for s0
@@ -114,6 +114,7 @@ Init ==
   /\ recoveryConsumed = FALSE
   /\ recoveryConsumeCount = 0
   /\ challengeAlive = TRUE        \* Step-1 /auth/login already succeeded under pwVersion=0 and minted ch1
+  /\ challengeVerifying = NONE
   /\ challengePwVer = 0
   /\ challengeIssuedCount = 0
   /\ issuedFromOldPwAfterChange = FALSE
@@ -134,23 +135,23 @@ Init ==
   /\ revokeWaitDone = FALSE
 
 \* ============================================================================
-\* Part A: Direct /auth/login with inline 2FA crossing password change (index.ts:488-560)
+\* Part A: Direct /auth/login with inline 2FA crossing password change (index.ts)
 \* ============================================================================
 
-\* L526: await runBoundedPasswordWork(verifyUserPassword) succeeds under current pwVersion
+\* await runBoundedPasswordWork(verifyUserPassword) succeeds under current pwVersion
 L1VerifyPassword ==
   /\ l1Pc = "idle"
   /\ l1Pc' = "pw_verified"
   /\ l1PwVer' = pwVersion
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
 
-\* L549: await verifySecondFactor(user, inlineTotp) consumes TOTP step (session-store.ts:375-386)
+\* await verifySecondFactor(user, inlineTotp) consumes TOTP step (session-store.ts)
 L1VerifyTotpStep ==
   /\ l1Pc = "pw_verified"
   /\ IF ~totpStepConsumed THEN
@@ -161,34 +162,43 @@ L1VerifyTotpStep ==
        /\ l1Pc' = "rejected"
   /\ UNCHANGED <<
       pwVersion, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
 
-\* L559: await issueAuthenticatedResponse(req, res, user.username)
-\* Source does NOT re-check credentials.passwordChangedAt against l1PwVer.
+\* issueAuthenticatedResponse: re-reads credentials.getUser() and synchronously checks
+\* passwordChangedAt and authEpoch against l1PwVer before sessions.createSession() (Fix 1C).
 L1IssueSession ==
   /\ l1Pc = "sf_verified"
-  /\ l1Pc' = "done"
-  /\ issuedFromOldPwAfterChange' = (issuedFromOldPwAfterChange \/ (pwVersion > l1PwVer))
+  /\ IF pwVersion = l1PwVer THEN
+       /\ l1Pc' = "done"
+       /\ issuedFromOldPwAfterChange' = (issuedFromOldPwAfterChange \/ (pwVersion > l1PwVer))
+     ELSE
+       /\ l1Pc' = "rejected"
+       /\ UNCHANGED issuedFromOldPwAfterChange
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount,
       l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
 
 \* ============================================================================
-\* Part B: Concurrent /auth/login/totp flows sharing challenge "ch1" (index.ts:568-626)
+\* Part B: Concurrent /auth/login/totp flows sharing challenge "ch1" (index.ts)
 \* ============================================================================
 
-\* t1 (using TOTP step code): L586 non-consuming totpFlows.getChallenge(token, ip)
+\* t1 (using TOTP step code): totpFlows.beginChallengeVerification(token, ip) (Fix 1A)
 T1GetChallenge ==
   /\ t1Pc = "idle"
-  /\ IF challengeAlive THEN t1Pc' = "got_challenge" ELSE t1Pc' = "rejected"
+  /\ IF challengeAlive /\ challengeVerifying = NONE THEN
+       /\ t1Pc' = "got_challenge"
+       /\ challengeVerifying' = "t1"
+     ELSE
+       /\ t1Pc' = "rejected"
+       /\ UNCHANGED challengeVerifying
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
@@ -197,27 +207,36 @@ T1GetChallenge ==
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
 
-\* t1: L605 await credentials.getUser(challenge.username)
+\* t1: await credentials.getUser(challenge.username) + passwordChangedAt/authEpoch check (Fix 1B)
 T1GetUser ==
   /\ t1Pc = "got_challenge"
-  /\ t1Pc' = "got_user"
+  /\ IF pwVersion = challengePwVer THEN
+       /\ t1Pc' = "got_user"
+       /\ UNCHANGED <<challengeAlive, challengeVerifying>>
+     ELSE
+       /\ t1Pc' = "rejected"
+       /\ challengeAlive' = FALSE
+       /\ challengeVerifying' = IF challengeVerifying = "t1" THEN NONE ELSE challengeVerifying
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
 
-\* t1: L611 await verifySecondFactor(user, totpCode) -> sessions.consumeTotpStep (SQLite atomic)
+\* t1: await verifySecondFactor(user, totpCode) -> sessions.consumeTotpStep;
+\* finally block releases verifyingChallenges on failure so sequential retries succeed.
 T1VerifyTotpStep ==
   /\ t1Pc = "got_user"
   /\ IF ~totpStepConsumed THEN
        /\ totpStepConsumed' = TRUE
        /\ t1Pc' = "sf_ok"
+       /\ UNCHANGED challengeVerifying
      ELSE
        /\ UNCHANGED totpStepConsumed
        /\ t1Pc' = "rejected"
+       /\ challengeVerifying' = IF challengeVerifying = "t1" THEN NONE ELSE challengeVerifying
   /\ UNCHANGED <<
       pwVersion, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
@@ -226,14 +245,20 @@ T1VerifyTotpStep ==
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
 
-\* t1: L623 void totpFlows.consumeChallenge(token) + L625 issueAuthenticatedResponse
-\* Source ignores whether consumeChallenge actually deleted an entry.
+\* t1: issueAuthenticatedResponse synchronously re-checks passwordChangedAt/authEpoch
+\* and atomically calls totpFlows.consumeChallenge(token, ip) before createSession (Fix 1A & 1B).
 T1ConsumeAndIssue ==
   /\ t1Pc = "sf_ok"
-  /\ t1Pc' = "done"
-  /\ challengeAlive' = FALSE
-  /\ challengeIssuedCount' = challengeIssuedCount + 1
-  /\ issuedFromOldPwAfterChange' = (issuedFromOldPwAfterChange \/ (pwVersion > challengePwVer))
+  /\ IF challengeAlive /\ pwVersion = challengePwVer THEN
+       /\ t1Pc' = "done"
+       /\ challengeAlive' = FALSE
+       /\ challengeVerifying' = NONE
+       /\ challengeIssuedCount' = challengeIssuedCount + 1
+       /\ issuedFromOldPwAfterChange' = (issuedFromOldPwAfterChange \/ (pwVersion > challengePwVer))
+     ELSE
+       /\ t1Pc' = "rejected"
+       /\ challengeVerifying' = IF challengeVerifying = "t1" THEN NONE ELSE challengeVerifying
+       /\ UNCHANGED <<challengeAlive, challengeIssuedCount, issuedFromOldPwAfterChange>>
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengePwVer, l1Pc, l1PwVer, t2Pc, pwChangePc,
@@ -241,10 +266,15 @@ T1ConsumeAndIssue ==
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
 
-\* t2 (using recovery code r1): L586 non-consuming totpFlows.getChallenge(token, ip)
+\* t2 (using recovery code r1): totpFlows.beginChallengeVerification(token, ip) (Fix 1A)
 T2GetChallenge ==
   /\ t2Pc = "idle"
-  /\ IF challengeAlive THEN t2Pc' = "got_challenge" ELSE t2Pc' = "rejected"
+  /\ IF challengeAlive /\ challengeVerifying = NONE THEN
+       /\ t2Pc' = "got_challenge"
+       /\ challengeVerifying' = "t2"
+     ELSE
+       /\ t2Pc' = "rejected"
+       /\ UNCHANGED challengeVerifying
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
@@ -253,29 +283,37 @@ T2GetChallenge ==
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
 
-\* t2: L605 await credentials.getUser(challenge.username)
+\* t2: await credentials.getUser(challenge.username) + passwordChangedAt/authEpoch check (Fix 1B)
 T2GetUser ==
   /\ t2Pc = "got_challenge"
-  /\ t2Pc' = "got_user"
+  /\ IF pwVersion = challengePwVer THEN
+       /\ t2Pc' = "got_user"
+       /\ UNCHANGED <<challengeAlive, challengeVerifying>>
+     ELSE
+       /\ t2Pc' = "rejected"
+       /\ challengeAlive' = FALSE
+       /\ challengeVerifying' = IF challengeVerifying = "t2" THEN NONE ELSE challengeVerifying
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
 
-\* t2: L611 await verifySecondFactor(user, recoveryCode) -> withFileLock consumeRecoveryCode
-\* (credentials-store.ts:441-467): serialized by withFileLock, so atomic check-and-burn.
+\* t2: await verifySecondFactor(user, recoveryCode) -> withFileLock consumeRecoveryCode
+\* (credentials-store.ts): serialized by withFileLock, so atomic check-and-burn.
 T2VerifyRecoveryCode ==
   /\ t2Pc = "got_user"
   /\ IF ~recoveryConsumed THEN
        /\ recoveryConsumed' = TRUE
        /\ recoveryConsumeCount' = recoveryConsumeCount + 1
        /\ t2Pc' = "sf_ok"
+       /\ UNCHANGED challengeVerifying
      ELSE
        /\ UNCHANGED <<recoveryConsumed, recoveryConsumeCount>>
        /\ t2Pc' = "rejected"
+       /\ challengeVerifying' = IF challengeVerifying = "t2" THEN NONE ELSE challengeVerifying
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed,
       challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
@@ -284,13 +322,20 @@ T2VerifyRecoveryCode ==
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
 
-\* t2: L623 void totpFlows.consumeChallenge(token) + L625 issueAuthenticatedResponse
+\* t2: issueAuthenticatedResponse synchronously re-checks passwordChangedAt/authEpoch
+\* and atomically calls totpFlows.consumeChallenge(token, ip) before createSession (Fix 1A & 1B).
 T2ConsumeAndIssue ==
   /\ t2Pc = "sf_ok"
-  /\ t2Pc' = "done"
-  /\ challengeAlive' = FALSE
-  /\ challengeIssuedCount' = challengeIssuedCount + 1
-  /\ issuedFromOldPwAfterChange' = (issuedFromOldPwAfterChange \/ (pwVersion > challengePwVer))
+  /\ IF challengeAlive /\ pwVersion = challengePwVer THEN
+       /\ t2Pc' = "done"
+       /\ challengeAlive' = FALSE
+       /\ challengeVerifying' = NONE
+       /\ challengeIssuedCount' = challengeIssuedCount + 1
+       /\ issuedFromOldPwAfterChange' = (issuedFromOldPwAfterChange \/ (pwVersion > challengePwVer))
+     ELSE
+       /\ t2Pc' = "rejected"
+       /\ challengeVerifying' = IF challengeVerifying = "t2" THEN NONE ELSE challengeVerifying
+       /\ UNCHANGED <<challengeAlive, challengeIssuedCount, issuedFromOldPwAfterChange>>
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
       challengePwVer, l1Pc, l1PwVer, t1Pc, pwChangePc,
@@ -299,19 +344,20 @@ T2ConsumeAndIssue ==
     >>
 
 \* ============================================================================
-\* Part C: POST /api/auth/password (index.ts:825-872) & SessionPeers revocation
+\* Part C: POST /api/auth/password (index.ts) & SessionPeers revocation
 \* ============================================================================
 
-\* L854 upsertUser + L864 sessions.revokeForUser("alice") + L865 clearPendingSetup
-\* Notice: totpFlows has NO clearChallengesForUser; challengeAlive stays UNCHANGED!
-\* L866 peers.revoke(revokedIds) synchronously starts teardownEntry(byPublicId) if present.
+\* upsertUser + bumpUserAuthEpoch + totpFlows.clearChallengesForUser("alice") (Fix 1B)
+\* + sessions.revokeForUser("alice") + clearPendingSetup + peers.revoke(revokedIds).
 PasswordChangeCommitAndStartRevoke ==
   /\ pwChangePc = "idle"
   /\ pwVersion' = 1
   /\ pwChangePc' = "pw_updated"
+  /\ challengeAlive' = FALSE
+  /\ challengeVerifying' = NONE
   /\ s0InStore' = FALSE
   /\ s0Revoked' = TRUE
-  \* Synchronous prefix of peers.revoke(["s0"]) -> teardownEntry (session-peers.ts:132-144, 183-213)
+  \* Synchronous prefix of peers.revoke(["s0"]) -> teardownEntry (session-peers.ts)
   /\ IF byPublicId = "p1" THEN
        /\ byPublicId' = "none"
        /\ byPeerId' = byPeerId \ {"p1"}
@@ -328,7 +374,7 @@ PasswordChangeCommitAndStartRevoke ==
        /\ UNCHANGED <<byPublicId, byPeerId, p1State, p2State, p1Sockets, p2Sockets>>
   /\ UNCHANGED <<
       totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, wsUpgradePc, revokeWaitDone
     >>
 
@@ -341,17 +387,17 @@ PasswordChangeFinishRevoke ==
   /\ revokeWaitDone' = TRUE
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
       p1Sockets, p2Sockets, wsUpgradePc
     >>
 
 \* ============================================================================
-\* Part D: SessionPeers admit / replace / WS upgrade / teardownEntry (session-peers.ts:54-214)
+\* Part D: SessionPeers admit / replace / WS upgrade / teardownEntry (session-peers.ts)
 \* ============================================================================
 
-\* First admit(s0) creates LiveSessionEntry p1 (session-peers.ts:54-90)
+\* First admit(s0) creates LiveSessionEntry p1 and records p1 in ownedPeers
 AdmitCreateP1 ==
   /\ s0InStore
   /\ p1State = "none"
@@ -361,7 +407,7 @@ AdmitCreateP1 ==
   /\ byPeerId' = byPeerId \cup {"p1"}
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, p2State, p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
@@ -372,15 +418,15 @@ P1ExternalAbort ==
   /\ p1State' = "aborted"
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p2State,
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
 
-\* admit(s0) sees existing p1 with peer.signal.aborted (session-peers.ts:67-90):
+\* admit(s0) sees existing p1 with peer.signal.aborted:
 \* calls void teardownEntry(p1) (synchronously removes p1 from maps & destroys p1 sockets)
-\* and immediately inserts replacement entry p2.
+\* and immediately inserts replacement entry p2 (recorded in ownedPeers).
 AdmitReplaceP1WithP2 ==
   /\ s0InStore
   /\ byPublicId = "p1"
@@ -393,14 +439,13 @@ AdmitReplaceP1WithP2 ==
   /\ byPeerId' = (byPeerId \ {"p1"}) \cup {"p2"}
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
 
-\* WebSocket upgrade step 1: webserver.authorize() synchronously calls authenticate() -> peers.admit(s0)
-\* (webserver/src/index.ts:713-726, authentication-session/src/index.ts:386-394).
-\* Then dispatches async waterfall('webserver/upgrade', ..., admission.peer) (microtask boundary!).
+\* WebSocket upgrade step 1: webserver.authorize() synchronously calls authenticate() -> peers.admit(s0).
+\* Then dispatches async waterfall('webserver/upgrade', ..., admission.peer) (microtask boundary).
 WsUpgradeAuthorize ==
   /\ wsUpgradePc = "idle"
   /\ s0InStore
@@ -410,35 +455,29 @@ WsUpgradeAuthorize ==
      ELSE FALSE
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
       p1Sockets, p2Sockets, revokeWaitDone
     >>
 
-\* WebSocket upgrade step 2: webserver/upgrade listener runs (index.ts:397-402):
-\*   if (peer !== undefined && peers.sessionForPeer(peer.id) !== undefined) {
-\*     peers.attachSocket(peer, socket)
-\*   }
-\*   await next()
-\* CRITICAL SOURCE FIDELITY (Bug 1D): if p1 was revoked/removed from byPeerId before this
-\* middleware runs, sessionForPeer("p1") returns undefined -> attachSocket() (and its
-\* socket.destroy() at session-peers.ts:110) is SKIPPED, and `await next()` upgrades the
-\* socket untracked on the revoked peer!
+\* WebSocket upgrade step 2: webserver/upgrade listener runs (Fix 1D):
+\*   p1 is recorded in SessionPeers.ownedPeers (isSessionPeer(p1) === TRUE).
+\*   If p1 is aborted, revoked/removed from byPeerId, or s0 is no longer in SQLite,
+\*   the listener destroys the socket and returns WITHOUT calling await next().
 WsUpgradeMiddlewareP1 ==
   /\ wsUpgradePc = "admitted_p1"
-  /\ IF "p1" \in byPeerId /\ p1State # "closing" /\ p1State # "disposed" THEN
-       \* sessionForPeer("p1") returns identity -> attachSocket adds socket to p1.sockets
+  /\ IF "p1" \in byPeerId /\ p1State = "live" /\ s0InStore THEN
+       \* sessionForPeer("p1") live + SQLite active -> attachSocket tracks socket on p1
        /\ p1Sockets' = 1
        /\ wsUpgradePc' = "attached_p1"
      ELSE
-       \* sessionForPeer("p1") returned undefined (L398): attachSocket() is SKIPPED;
-       \* `await next()` invokes downstream route.handler -> socket upgraded untracked!
+       \* Fail closed (DP-3): socket.destroy() and abort upgrade before route.handler
        /\ UNCHANGED p1Sockets
-       /\ wsUpgradePc' = "leaked_untracked"
+       /\ wsUpgradePc' = "rejected_destroyed"
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
       p2Sockets, revokeWaitDone
@@ -446,40 +485,39 @@ WsUpgradeMiddlewareP1 ==
 
 WsUpgradeMiddlewareP2 ==
   /\ wsUpgradePc = "admitted_p2"
-  /\ IF "p2" \in byPeerId /\ p2State # "closing" /\ p2State # "disposed" THEN
+  /\ IF "p2" \in byPeerId /\ p2State = "live" /\ s0InStore THEN
        /\ p2Sockets' = 1
        /\ wsUpgradePc' = "attached_p2"
      ELSE
        /\ UNCHANGED p2Sockets
-       /\ wsUpgradePc' = "leaked_untracked"
+       /\ wsUpgradePc' = "rejected_destroyed"
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State, p2State,
       p1Sockets, revokeWaitDone
     >>
 
-\* Async peer.dispose() / timeout completion for p1 (session-peers.ts:201-212)
-\* Note: teardownEntry guarded map deletions with identity checks (L189, L192) before await.
+\* Async peer.dispose() / timeout completion for p1 (session-peers.ts)
 TeardownFinishP1 ==
   /\ p1State = "closing"
   /\ p1State' = "disposed"
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p2State,
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
     >>
 
-\* Async peer.dispose() / timeout completion for p2 (session-peers.ts:201-212)
+\* Async peer.dispose() / timeout completion for p2 (session-peers.ts)
 TeardownFinishP2 ==
   /\ p2State = "closing"
   /\ p2State' = "disposed"
   /\ UNCHANGED <<
       pwVersion, totpStepConsumed, recoveryConsumed, recoveryConsumeCount,
-      challengeAlive, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
+      challengeAlive, challengeVerifying, challengePwVer, challengeIssuedCount, issuedFromOldPwAfterChange,
       l1Pc, l1PwVer, t1Pc, t2Pc, pwChangePc,
       s0InStore, s0Revoked, byPublicId, byPeerId, p1State,
       p1Sockets, p2Sockets, wsUpgradePc, revokeWaitDone
@@ -532,19 +570,16 @@ FairSpec ==
 \* ============================================================================
 
 \* INV 1 (Safety): Every TOTP challenge token issues at most 1 authenticated session.
-\* [KNOWN_VIOLATION / CONFIRMED_PROD_BUG 1A in current source]
 SingleUseTotpChallenge ==
   challengeIssuedCount <= 1
 
 \* INV 2 (Safety): After password rotation (pwVersion=1), no login flow or pre-existing
 \* TOTP challenge authenticated under the old password (pwVersion=0) may mint a session.
-\* [KNOWN_VIOLATION / CONFIRMED_PROD_BUG 1B & 1C in current source]
 NoSessionAfterPasswordChangeFromOldAuth ==
   ~issuedFromOldPwAfterChange
 
 \* INV 3 (Safety): Once revocation of s0 has completed, no live PeerScope or open WS
 \* socket (tracked or untracked) may remain for s0.
-\* [KNOWN_VIOLATION / CONFIRMED_PROD_BUG 1D in index.ts:397-402]
 RevokedSessionHasNoLivePeerOrSocket ==
   revokeWaitDone => (~S0HasLivePeer /\ S0LiveSockets = 0)
 

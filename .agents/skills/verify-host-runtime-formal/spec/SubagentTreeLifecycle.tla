@@ -10,7 +10,7 @@
 \*   - packages/subagent/tool-subagent-control/src/wait-agent.ts
 \*
 \* Design & fidelity notes:
-\*   - Faithful to unmodified source guards and exact `await` split points.
+\*   - Faithful to current source guards and exact `await` split points.
 \*   - No Git commit hashes or absolute user paths appear in this file.
 \*   - Bounds:
 \*     * 1 root parent agent + 1 durable continuable child id ("c1") across up to 2 epochs
@@ -18,25 +18,22 @@
 \*     * ActivationPool capacity = 1 (sufficient to catch any slot leak or over-reservation).
 \*     * Child can finish a turn as "completed", "error", or "blocked" (with optional
 \*       lingering inbox item to verify fork's hasLocalTerminalFailure fix in activation.ts:154-158).
-\*     * handle.dispose() can succeed or throw (manager.ts:1312-1320).
+\*     * handle.dispose() can succeed or throw (manager.ts).
 \*     * Concurrently models:
-\*       - watchLocalSettlement (manager.ts:1206-1255)
-\*       - finishDisposal (manager.ts:1275-1354)
-\*       - deliverToMember (manager.ts:1404-1438, including restoreTarget & closing retry)
+\*       - watchLocalSettlement (manager.ts)
+\*       - finishDisposal (manager.ts)
+\*       - deliverToMember (manager.ts, including restoreTarget & closing retry)
 \*       - direct external/out-of-lock child write or maintenance probe during finishDisposal
-\*         after watchLocalSettlement's runMaintenance callback immediately resolves (L1231-1236)
-\*       - interrupt / disposeScoped (manager.ts:212-350)
-\*   - Known production violations (CONFIRMED_PROD_BUG, verified by real-module replay):
-\*     * Bug 5A: ConsistentTerminalOutcome — manager.ts:1334-1353: when captureLocalResult()
-\*       returns stopReason="completed" and child inbox is empty, but handle.dispose() throws
-\*       (L1313), L1340 sets terminal={output:[], stopReason:"error"} for subagent/end (L1345),
-\*       while L1341 passes un-overwritten result (stopReason="completed") to notifySettlement()
-\*       AND L1351 resolves activation.result with result ("completed")!
-\*     * Bug 5B: ChildIdleLockHeldThroughDisposal — manager.ts:1231-1236: watchLocalSettlement
-\*       calls runMaintenance(() => { done = this.close(...); return Promise.resolve() }),
-\*       releasing the child's maintenance phase immediately while finishDisposal is still
-\*       executing handle.dispose(), allowing an out-of-lock caller to wake or run maintenance
-\*       on the dying child before handle.dispose() starts.
+\*       - interrupt / disposeScoped (manager.ts)
+\*   - Fixed production bugs verified by this model:
+\*     * Bug 5A (ConsistentTerminalOutcome): finishDisposal() upgrades local `result.stopReason`
+\*       to `'error'` whenever `failure !== undefined` (regardless of inbox emptiness or prior
+\*       stopReason), so `subagent/end`, parent `notifySettlement()`, and `activation.result`
+\*       always agree on `stopReason`.
+\*     * Bug 5B (ChildIdleLockHeldThroughDisposal): watchLocalSettlement() holds the child
+\*       Agent's maintenance phase (`childPhase = "maintenance"`) via `holdMaintenanceUntilDisposed`
+\*       until `handle.dispose()` aborts the maintenance signal (or `close()` settles), blocking
+\*       out-of-lock callers from re-entering the dying child before disposal takes ownership.
 
 EXTENDS Integers, FiniteSets
 
@@ -312,16 +309,14 @@ WatchAcquireCheck2 ==
       deliverPc, deliverEpoch2Pending, outOfLockWriteDuringDisposal
     >>
 
-\* L1224-1240: 2nd ChildLock re-check + runMaintenance probe.
-\* CRITICAL SOURCE FIDELITY (manager.ts:1231-1235):
-\*   void activation.handle.agent.runMaintenance(() => {
+\* 2nd ChildLock re-check + runMaintenance ownership handoff (manager.ts watchLocalSettlement):
+\*   void activation.handle.agent.runMaintenance(signal => this.holdMaintenanceUntilDisposed(signal, () => {
 \*     done = this.close(activation, () => this.finishDisposal(activation, false))
-\*     return Promise.resolve()
-\*   })
-\* Because the callback returns Promise.resolve() synchronously, runMaintenance enters
-\* maintenance, triggers close() (which sets actClosing=TRUE and starts finishDisposal),
-\* and IMMEDIATELY drops childPhase back to "idle" in its finally block while finishDisposal
-\* is still executing asynchronously!
+\*     return done
+\*   }))
+\* Because holdMaintenanceUntilDisposed waits on the maintenance AbortSignal (aborted by
+\* handle.dispose()'s cancel({ kind: 'disposed' })) or close settlement, childPhase stays
+\* "maintenance" throughout the pre-dispose / capture window until handle.dispose() takes over.
 WatchCommitCheck2 ==
   /\ watchPc = "check2_lock"
   /\ lockOwner = "watch"
@@ -329,17 +324,18 @@ WatchCommitCheck2 ==
   /\ LET st == SettlementState(watchObsPoke)
      IN IF st = "closed" THEN
           /\ watchPc' = "exited"
-          /\ UNCHANGED <<actClosing, actStopMode, actPoke, disposePc, capturedStopReason>>
+          /\ UNCHANGED <<actClosing, actStopMode, actPoke, childPhase, disposePc, capturedStopReason>>
         ELSE IF st # "ready" \/ childSessionSeq # watchFinalSeq \/ childPhase # "idle" THEN
           \* Either state changed, seq moved, or runMaintenance threw because child is not idle
           /\ watchPc' = "idle_wait"
-          /\ UNCHANGED <<actClosing, actStopMode, actPoke, disposePc, capturedStopReason>>
+          /\ UNCHANGED <<actClosing, actStopMode, actPoke, childPhase, disposePc, capturedStopReason>>
         ELSE
-          \* runMaintenance probe succeeded; close() sets actClosing=TRUE and schedules finishDisposal(false);
-          \* runMaintenance immediately exits back to childPhase="idle" (unchanged).
+          \* runMaintenance holds childPhase="maintenance" while close() runs finishDisposal(false)
+          \* until handle.dispose() takes ownership and aborts maintenance.
           /\ actClosing' = TRUE
           /\ actStopMode' = FALSE
           /\ actPoke' = IF actPoke < 4 THEN actPoke + 1 ELSE actPoke
+          /\ childPhase' = "maintenance"
           /\ disposePc' = "captured"
           /\ capturedStopReason' = ComputeCapturedStopReason
           /\ watchPc' = "awaiting_done"
@@ -347,7 +343,7 @@ WatchCommitCheck2 ==
       poolSlots, residentEpoch, epochCounter, closingRoot,
       actAccepted, actClosingDone, actSlotHeld,
       actLastTurnEnd, actFailureAt,
-      childPhase, childInboxCount, childSessionSeq,
+      childInboxCount, childSessionSeq,
       watchObsPoke, watchFinalSeq,
       disposeFailed,
       endEventStopReason, parentNoticeStopReason, resultPromiseStopReason, parentNoticeCount,
@@ -372,15 +368,13 @@ WatchFinishDone ==
 
 \* ============================================================================
 \* Part C: Out-of-lock caller / SessionController probing dying child during finishDisposal
-\* (Exposes Bug 5B from manager.ts:1231-1236)
+\* (Verifies Bug 5B fix in manager.ts watchLocalSettlement)
 \* ============================================================================
 
-\* While finishDisposal(false) is paused before handle.dispose() (disposePc="captured"),
-\* childPhase is STILL "idle" (NOT "maintenance"!) because watchLocalSettlement's
-\* runMaintenance callback returned Promise.resolve() immediately.
-\* Any caller holding the child Agent outside ChildLock (e.g. a direct agent.runMaintenance()
-\* or agent.followup()) observes phase="idle" and can enter maintenance / start a turn
-\* concurrently with finishDisposal!
+\* An out-of-lock caller holding the child Agent outside ChildLock (e.g. a direct
+\* agent.runMaintenance() or agent.followup()) can only intrude during natural disposal
+\* if childPhase were released back to "idle" before handle.dispose() takes over.
+\* With holdMaintenanceUntilDisposed, childPhase remains "maintenance" until handle.dispose().
 ExternalCallerProbesIdleChildDuringDisposal ==
   /\ disposePc = "captured"
   /\ ~actStopMode
@@ -425,28 +419,26 @@ FinishDisposalStopCapture ==
       deliverPc, deliverEpoch2Pending, outOfLockWriteDuringDisposal
     >>
 
-\* L1312-1353: await handle.dispose() (succeeds or throws!), then cleanup & multi-channel publish.
-\* CRITICAL SOURCE FIDELITY (manager.ts:1334-1353):
-\*   if (failure !== undefined && result.stopReason === 'completed' && child !== undefined
-\*     && (child.inbox.nextStep.length > 0 || child.inbox.nextTurn.length > 0)) {
+\* finishDisposal cleanup & multi-channel publish (manager.ts):
+\*   if (failure !== undefined && child !== undefined && result.stopReason !== 'error') {
 \*     result = { ...result, stopReason: 'error' }
 \*   }
 \*   this.resident.delete(childId)
 \*   activation.releaseSlot()
 \*   const terminal = failure === undefined ? result : { output: [], stopReason: 'error' }
-\*   this.notifySettlement(activation, result)       <-- USES `result`, NOT `terminal`!
+\*   this.notifySettlement(activation, result)
 \*   this.host.emitLifecycle('subagent/end', { stopReason: terminal.stopReason })
-\*   if (resultFailure === undefined) activation.result.resolve(result)  <-- USES `result`!
+\*   if (resultFailure === undefined) activation.result.resolve(result)
 FinishDisposalComplete ==
   /\ disposePc = "captured"
   /\ \E handleThrew \in {FALSE, TRUE}:
        LET
-         \* Exact L1334-1337 adjustment: only rewrites result.stopReason when inbox > 0!
+         \* Fixed local failure normalization: any disposal failure upgrades local result.stopReason to "error".
          adjustedResult ==
-           IF handleThrew /\ capturedStopReason = "completed" /\ childInboxCount > 0
+           IF handleThrew /\ capturedStopReason # "error"
              THEN "error"
              ELSE capturedStopReason
-         \* Exact L1340: terminal becomes "error" whenever failure !== undefined
+         \* terminal becomes "error" whenever failure !== undefined
          terminalReason == IF handleThrew THEN "error" ELSE adjustedResult
        IN
          /\ disposeFailed' = handleThrew
@@ -680,8 +672,7 @@ SingleResidentPerChildId ==
   /\ (residentEpoch = 0) => (childPhase = "disposed")
 
 \* INV 3 (Safety): Multi-channel terminal outcome consistency across subagent/end,
-\* parent notifySettlement, and activation.result promise.
-\* [KNOWN_VIOLATION / CONFIRMED_PROD_BUG 5A in manager.ts:1334-1353]
+\* parent notifySettlement, and activation.result promise (verifies Bug 5A fix).
 ConsistentTerminalOutcome ==
   (disposePc = "done") =>
     /\ endEventStopReason = parentNoticeStopReason
@@ -694,8 +685,8 @@ NoDuplicateOrLostCompletionNotification ==
   /\ (disposePc = "done" /\ actAccepted) => (parentNoticeCount = 1)
 
 \* INV 5 (Safety): Natural settlement must hold the child's idle/maintenance exclusion until
-\* handle.dispose() runs so an out-of-lock caller cannot re-enter the dying child.
-\* [KNOWN_VIOLATION / CONFIRMED_PROD_BUG 5B in manager.ts:1231-1236]
+\* handle.dispose() runs so an out-of-lock caller cannot re-enter the dying child
+\* (verifies Bug 5B fix).
 ChildIdleLockHeldThroughDisposal ==
   ~outOfLockWriteDuringDisposal
 
