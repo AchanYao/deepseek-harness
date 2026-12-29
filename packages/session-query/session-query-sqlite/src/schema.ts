@@ -5,10 +5,19 @@ import { mkdir, open } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 
 /** Current derived-index schema version. Incompatible versions reset in place. */
-export const SESSION_QUERY_SQLITE_SCHEMA_VERSION = 8
+export const SESSION_QUERY_SQLITE_SCHEMA_VERSION = 9
 
 /** SQLite application id protecting unrelated databases from derived resets. */
 export const SESSION_QUERY_SQLITE_APPLICATION_ID = 0x44534851
+
+/** Free pages below which the index keeps free space for reuse (~1 MiB at 4 KiB pages). */
+const RECLAIM_MIN_FREE_PAGES = 256
+/** Share of total pages that freelist must reach before returning pages to the OS (5%). */
+const RECLAIM_MIN_FREE_SHARE = 20
+/** Upper bound on pages returned in one incremental vacuum pass so main-thread latency stays bounded. */
+const RECLAIM_PAGES_PER_PASS = 256
+/** Pages merged per bounded FTS5 merge step after persisted delete batches. */
+const FTS_MERGE_PAGES_PER_PASS = 16
 
 /** Supported SQLite journal modes. */
 export type JournalMode = 'wal' | 'delete' | 'truncate' | 'persist'
@@ -16,9 +25,11 @@ export type JournalMode = 'wal' | 'delete' | 'truncate' | 'persist'
 const DERIVED_USER_TABLES = new Set([
   'search_state',
   'persisted_sessions',
+  'persisted_doc_rows',
   'persisted_docs',
   'persisted_docs_data',
   'persisted_docs_idx',
+  // Retained so existing v8 content-storing FTS5 databases pass validation and reset cleanly to v9.
   'persisted_docs_content',
   'persisted_docs_docsize',
   'persisted_docs_config',
@@ -61,11 +72,24 @@ export async function openSearchDatabase(path: string, journalMode: JournalMode)
     if (applicationId === 0 && userTables.length > 0) {
       throw new Error(`session-search database at "${actual}" is not an empty or recognized derived index`)
     }
+    const isEmptyNewDb = applicationId === 0 && userTables.length === 0
+    let wasReset = false
     if (applicationId === SESSION_QUERY_SQLITE_APPLICATION_ID) {
       assertDerivedUserTables(actual, userTables)
-      if (version !== SESSION_QUERY_SQLITE_SCHEMA_VERSION) resetDerivedSchema(db, userTables)
+      if (version !== SESSION_QUERY_SQLITE_SCHEMA_VERSION) {
+        resetDerivedSchema(db, userTables)
+        wasReset = true
+      }
     }
     // Apply mutating pragmas only after refusing foreign or canonical files.
+    // Enable incremental auto-vacuum before creating tables on new databases,
+    // and activate it via VACUUM on the now-empty database after a schema reset.
+    if (isEmptyNewDb) {
+      db.exec('PRAGMA auto_vacuum = INCREMENTAL')
+    } else if (wasReset) {
+      db.exec('PRAGMA auto_vacuum = INCREMENTAL')
+      db.exec('VACUUM')
+    }
     // journalMode is a validated closed union, not caller-controlled SQL.
     db.exec(`PRAGMA journal_mode = ${journalMode.toUpperCase()}`)
     ensurePersistentSchema(db)
@@ -123,15 +147,26 @@ function ensurePersistentSchema(db: DatabaseSync): void {
       generation     INTEGER NOT NULL
     ) STRICT
   `)
+  db.exec('CREATE INDEX IF NOT EXISTS idx_persisted_sessions_cwd ON persisted_sessions(cwd)')
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS persisted_doc_rows (
+      id               INTEGER PRIMARY KEY,
+      session_id       TEXT NOT NULL,
+      seq              INTEGER NOT NULL,
+      type             TEXT NOT NULL,
+      time             INTEGER NOT NULL,
+      surface          TEXT NOT NULL,
+      codepoint_length INTEGER NOT NULL,
+      token_count      INTEGER NOT NULL,
+      text             TEXT NOT NULL
+    ) STRICT
+  `)
+  db.exec('CREATE INDEX IF NOT EXISTS idx_persisted_doc_rows_session ON persisted_doc_rows(session_id)')
   db.exec(`
     CREATE VIRTUAL TABLE IF NOT EXISTS persisted_docs USING fts5(
       text,
-      session_id UNINDEXED,
-      seq UNINDEXED,
-      type UNINDEXED,
-      time UNINDEXED,
-      surface UNINDEXED,
-      codepoint_length UNINDEXED,
+      content='persisted_doc_rows',
+      content_rowid='id',
       tokenize = 'unicode61'
     )
   `)
@@ -155,17 +190,53 @@ function ensureTemporarySchema(db: DatabaseSync): void {
     ) STRICT
   `)
   db.exec(`
+    CREATE TEMP TABLE IF NOT EXISTS live_doc_rows (
+      id               INTEGER PRIMARY KEY,
+      session_id       TEXT NOT NULL,
+      seq              INTEGER NOT NULL,
+      type             TEXT NOT NULL,
+      time             INTEGER NOT NULL,
+      surface          TEXT NOT NULL,
+      codepoint_length INTEGER NOT NULL,
+      token_count      INTEGER NOT NULL,
+      text             TEXT NOT NULL
+    ) STRICT
+  `)
+  db.exec('CREATE INDEX IF NOT EXISTS temp.idx_live_doc_rows_session ON live_doc_rows(session_id)')
+  db.exec(`
     CREATE VIRTUAL TABLE IF NOT EXISTS temp.live_docs USING fts5(
       text,
-      session_id UNINDEXED,
-      seq UNINDEXED,
-      type UNINDEXED,
-      time UNINDEXED,
-      surface UNINDEXED,
-      codepoint_length UNINDEXED,
+      content='live_doc_rows',
+      content_rowid='id',
       tokenize = 'unicode61'
     )
   `)
+}
+
+/**
+ * Reclaim a bounded slice of freelist pages when incremental auto-vacuum is enabled
+ * and dead pages exceed both the absolute and proportional thresholds.
+ * Call outside an active transaction.
+ */
+export function reclaimFreePages(db: DatabaseSync): boolean {
+  const mode = (db.prepare('PRAGMA auto_vacuum').get() as { auto_vacuum: number } | undefined)?.auto_vacuum
+  if (mode !== 2) return false
+  if (!hasReclaimablePages(db)) return false
+  db.exec(`PRAGMA incremental_vacuum(${RECLAIM_PAGES_PER_PASS})`)
+  return hasReclaimablePages(db)
+}
+
+function hasReclaimablePages(db: DatabaseSync): boolean {
+  const free = (db.prepare('PRAGMA freelist_count').get() as { freelist_count: number } | undefined)?.freelist_count ?? 0
+  const pages = (db.prepare('PRAGMA page_count').get() as { page_count: number } | undefined)?.page_count ?? 0
+  return free >= RECLAIM_MIN_FREE_PAGES && free * RECLAIM_MIN_FREE_SHARE >= pages
+}
+
+/** Run one bounded FTS5 merge step to coalesce tombstoned posting-list segments. */
+export function mergeFtsIndex(db: DatabaseSync): void {
+  const stmt = db.prepare("INSERT INTO persisted_docs(persisted_docs, rank) VALUES('merge', ?)")
+  stmt.setReadBigInts(true)
+  stmt.run(FTS_MERGE_PAGES_PER_PASS)
 }
 
 function quoteIdentifier(value: string): string {

@@ -201,7 +201,7 @@ export abstract class SessionQueryEngine extends Service {
    * @throws when persistence, header compatibility, or replay validation fails.
    */
   async readSession(sessionId: SessionId): Promise<SessionLogSnapshot> {
-    const loaded = await this._corpus.load(sessionId)
+    const loaded = await this._corpus.load(sessionId, undefined, true)
     validateSessionLog(
       loaded.header,
       loaded.events,
@@ -317,7 +317,7 @@ export abstract class SessionQueryEngine extends Service {
     sessionId: SessionId,
     filters: readonly SessionEventResultFilter[],
   ): Promise<SessionEventSearchDocument[]> {
-    const loaded = await this._corpus.load(sessionId)
+    const loaded = await this._corpus.load(sessionId, undefined, true)
     const documents = buildSessionEventSearchDocuments(sessionId, loaded.events)
     return filterSessionEventDocuments(documents, filters)
   }
@@ -329,7 +329,7 @@ export abstract class SessionQueryEngine extends Service {
    * @throws when source resolution fails or the session surface is invalid.
    */
   async readSurface(sessionId: SessionId): Promise<SessionSurfaceSnapshot> {
-    const loaded = await this._corpus.load(sessionId)
+    const loaded = await this._corpus.load(sessionId, undefined, true)
     return {
       session: structuredClone(loaded.header),
       inheritedEventCount: loaded.inheritedEventCount,
