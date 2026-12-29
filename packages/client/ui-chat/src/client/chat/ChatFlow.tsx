@@ -53,7 +53,6 @@ export const ChatFlow = memo(function ChatFlow({
   cwd, openFile, inspectCall, inspectRequest, forkAt, loadImage, toolHighlights,
 }: ChatFlowSlotProps) {
   const nodeStore = useChat(snapshot => snapshot.nodes)
-  const sessions = useSessions(state => state)
   const running = useSession(snapshot => snapshot.running)
   const disconnected = useConnectionState(state => state === 'disconnected' || state === 'connecting')
   const latestTurnAnchor = useChat(snapshot => snapshot.navigation.items().at(-1)?.anchorKey)
@@ -110,7 +109,7 @@ export const ChatFlow = memo(function ChatFlow({
                 <TurnTriggerBatchView
                   nodes={batchNodes}
                   currentSessionId={sessionId}
-                  sessions={sessions}
+                  useSessions={useSessions}
                   t={t}
                 >
                   {batchEntries.map(member => (

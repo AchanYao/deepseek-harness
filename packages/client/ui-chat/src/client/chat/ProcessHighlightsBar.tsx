@@ -324,11 +324,110 @@ export interface ProcessHighlightsBarProps {
   readonly onExpand: () => void
 }
 
-function responsiveLimit(width: number | null, maxVisible: number): number {
-  if (width === null || width <= 0) return maxVisible
-  if (width <= 440) return Math.min(maxVisible, 1)
-  if (width <= 580) return Math.min(maxVisible, 2)
+type WidthBucket = 0 | 1 | 2
+
+interface WidthSubscription {
+  bucket: WidthBucket
+  measured: boolean
+  rafId: number | undefined
+  readonly listeners: Set<(bucket: WidthBucket) => void>
+}
+
+let sharedResizeObserver: ResizeObserver | undefined
+let sharedResizeObserverCtor: typeof ResizeObserver | undefined
+const observedWidthTargets = new Map<Element, WidthSubscription>()
+
+function widthBucket(width: number): WidthBucket {
+  if (width <= 0 || width > 580) return 0
+  if (width <= 440) return 1
+  return 2
+}
+
+function bucketLimit(bucket: WidthBucket, maxVisible: number): number {
+  if (bucket === 1) return Math.min(maxVisible, 1)
+  if (bucket === 2) return Math.min(maxVisible, 2)
   return maxVisible
+}
+
+function applyObservedWidth(sub: WidthSubscription, width: number): void {
+  if (sub.rafId !== undefined && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(sub.rafId)
+    sub.rafId = undefined
+  }
+  const nextBucket = widthBucket(width)
+  const changed = !sub.measured || sub.bucket !== nextBucket
+  sub.measured = true
+  if (!changed) return
+  sub.bucket = nextBucket
+  for (const listener of sub.listeners) listener(nextBucket)
+}
+
+function ensureSharedResizeObserver(): ResizeObserver | undefined {
+  if (typeof ResizeObserver === 'undefined') return undefined
+  if (sharedResizeObserver !== undefined && sharedResizeObserverCtor === ResizeObserver) {
+    return sharedResizeObserver
+  }
+  if (sharedResizeObserver !== undefined) {
+    sharedResizeObserver.disconnect()
+  }
+  sharedResizeObserverCtor = ResizeObserver
+  sharedResizeObserver = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const sub = observedWidthTargets.get(entry.target)
+      if (sub !== undefined) applyObservedWidth(sub, entry.contentRect.width)
+    }
+  })
+  for (const target of observedWidthTargets.keys()) {
+    sharedResizeObserver.observe(target)
+  }
+  return sharedResizeObserver
+}
+
+function subscribeWidthBucket(
+  target: Element,
+  listener: (bucket: WidthBucket) => void,
+): () => void {
+  const observer = ensureSharedResizeObserver()
+  if (observer === undefined) return () => {}
+  let sub = observedWidthTargets.get(target)
+  if (sub === undefined) {
+    sub = {
+      bucket: 0,
+      measured: false,
+      rafId: undefined,
+      listeners: new Set(),
+    }
+    observedWidthTargets.set(target, sub)
+    observer.observe(target)
+    if (typeof requestAnimationFrame === 'function') {
+      const currentSub = sub
+      currentSub.rafId = requestAnimationFrame(() => {
+        currentSub.rafId = undefined
+        if (currentSub.measured || !target.isConnected) return
+        applyObservedWidth(currentSub, target.getBoundingClientRect().width)
+      })
+    }
+  }
+  sub.listeners.add(listener)
+  if (sub.measured) listener(sub.bucket)
+
+  return () => {
+    const current = observedWidthTargets.get(target)
+    if (current === undefined) return
+    current.listeners.delete(listener)
+    if (current.listeners.size > 0) return
+    if (current.rafId !== undefined && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(current.rafId)
+      current.rafId = undefined
+    }
+    observedWidthTargets.delete(target)
+    sharedResizeObserver?.unobserve(target)
+    if (observedWidthTargets.size === 0 && sharedResizeObserver !== undefined) {
+      sharedResizeObserver.disconnect()
+      sharedResizeObserver = undefined
+      sharedResizeObserverCtor = undefined
+    }
+  }
 }
 
 /** Compact high-signal chip strip rendered beside collapsed Turn or Process group headers. */
@@ -336,24 +435,21 @@ export const ProcessHighlightsBar = memo(function ProcessHighlightsBar({
   highlights, blocks, maxVisible, variant, sessionId, openFile, onExpand,
 }: ProcessHighlightsBarProps) {
   const stripRef = useRef<HTMLDivElement>(null)
-  const [effectiveMax, setEffectiveMax] = useState(maxVisible)
+  const [bucket, setBucket] = useState<WidthBucket>(0)
+  const hasHighlights = highlights.length > 0
 
   useEffect(() => {
-    setEffectiveMax(maxVisible)
-    const host = stripRef.current?.parentElement
-    if (host === null || host === undefined || typeof ResizeObserver === 'undefined') return
-    const update = (width: number): void => {
-      const next = responsiveLimit(width, maxVisible)
-      setEffectiveMax(prev => (prev === next ? prev : next))
-    }
-    update(host.getBoundingClientRect().width)
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0]
-      if (entry !== undefined) update(entry.contentRect.width)
+    if (!hasHighlights) return
+    const strip = stripRef.current
+    if (strip === null) return
+    const target = strip.closest<HTMLElement>('[data-chat-flow]') ?? strip.parentElement
+    if (target === null) return
+    return subscribeWidthBucket(target, (nextBucket) => {
+      setBucket(prev => (prev === nextBucket ? prev : nextBucket))
     })
-    observer.observe(host)
-    return () => { observer.disconnect() }
-  }, [maxVisible])
+  }, [hasHighlights])
+
+  const effectiveMax = bucketLimit(bucket, maxVisible)
 
   const revealCall = useCallback((callId: string) => {
     onExpand()
