@@ -122,6 +122,18 @@ const BLOCKED_REAP_RETRY_MS = 30_000
 /** Maximum number of idle managed Agents retained warm before LRU eviction. */
 const MAX_IDLE_AGENTS = 6
 
+/** Whether an Agent currently holds an exclusive maintenance slot while reporting idle status. */
+function isAgentMaintaining(agent: Agent): boolean {
+  return (agent as Agent & { readonly maintaining?: boolean }).maintaining === true
+}
+
+/** Whether an Agent's durable inbox holds queued turn or step work. */
+function hasPendingInbox(agent: Agent): boolean {
+  const inbox: Partial<Agent['inbox']> | undefined = (agent as { readonly inbox?: Partial<Agent['inbox']> }).inbox
+  if (inbox === undefined) return false
+  return (inbox.nextTurn?.length ?? 0) > 0 || (inbox.nextStep?.length ?? 0) > 0
+}
+
 /** Managed Agent handle plus last observed activity timestamp for idle reaping. */
 interface TrackedAgent {
   readonly handle: AgentHandle
@@ -235,7 +247,7 @@ export class ApiSessionAgentController {
    * @param sessionId - ordinary Session identity.
    * @returns the live Agent or a stable Session-domain failure.
    */
-  async resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult> {
+  resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult> {
     return this.resolve(sessionId)
   }
 
@@ -244,56 +256,108 @@ export class ApiSessionAgentController {
    * @param observation - Host-owned observation whose preparation stays pinned through setup.
    * @returns the live Agent or a stable Session-domain failure.
    */
-  async resolveObservedAgent(observation: SessionObservation): Promise<ApiSessionAgentResult> {
+  resolveObservedAgent(observation: SessionObservation): Promise<ApiSessionAgentResult> {
     return this.resolve(observation.header.id, observation)
+  }
+
+  /**
+   * Pin `sessionId` against idle reaping and overflow eviction across resolution
+   * and the entire caller operation, eliminating any unpinned handoff window.
+   * @param sessionId - ordinary Session identity.
+   * @param operation - work executed while `sessionId` stays pinned.
+   * @returns the operation result or a stable Session-domain failure.
+   */
+  async withResolvedAgent<Value>(
+    sessionId: SessionId,
+    operation: (agent: Agent) => Promise<Value> | Value,
+  ): Promise<{ readonly value: Value } | { readonly error: ApiSessionAgentError }> {
+    const releasePin = this.acquireAdmission(sessionId)
+    try {
+      const found = await this.resolveAgent(sessionId)
+      if ('error' in found) return found
+      return { value: await operation(found.agent) }
+    } finally {
+      releasePin()
+    }
   }
 
   private async resolve(
     sessionId: SessionId,
     observation?: SessionObservation,
   ): Promise<ApiSessionAgentResult> {
-    const reaping = this.activeReaps.get(sessionId)
-    if (reaping !== undefined) await reaping
-    const live = this.liveAgent(sessionId)
-    if (live !== undefined) return live
-    const attached = this.ctx.sessions.get(sessionId)
-    if (attached !== undefined && hasApiSessionSubagentOwner(attached)) {
-      return { error: apiSessionSubagentOwnershipError(sessionId) }
-    }
-
-    let resume = this.resumes.get(sessionId)
-    if (resume === undefined) {
-      resume = this.resume(sessionId, observation).finally(() => { this.resumes.delete(sessionId) })
-      this.resumes.set(sessionId, resume)
-    }
+    const releasePin = this.acquireAdmission(sessionId)
+    let handoffPin = false
     try {
-      const agent = await resume
-      // A shared resume can publish an identity that subagent routing adopts
-      // before every waiter observes it; apply the live ownership policy again.
-      const published = this.liveAgent(sessionId)
-      return published ?? { agent }
-    } catch (error: unknown) {
-      if (error instanceof ApiSessionNotFound) {
-        return { error: new RemoteError('session/not-found', error.message, { sessionId }) }
+      while (true) {
+        const reaping = this.activeReaps.get(sessionId)
+        if (reaping !== undefined) {
+          await reaping
+          continue
+        }
+        const live = this.liveAgent(sessionId)
+        if (live !== undefined) {
+          if ('agent' in live) handoffPin = true
+          return live
+        }
+        const attached = this.ctx.sessions.get(sessionId)
+        if (attached !== undefined && hasApiSessionSubagentOwner(attached)) {
+          return { error: apiSessionSubagentOwnershipError(sessionId) }
+        }
+
+        let resume = this.resumes.get(sessionId)
+        if (resume === undefined) {
+          resume = this.resume(sessionId, observation).finally(() => { this.resumes.delete(sessionId) })
+          this.resumes.set(sessionId, resume)
+        }
+        try {
+          const agent = await resume
+          if (this.activeReaps.has(sessionId)) continue
+          // A shared resume can publish an identity that subagent routing adopts
+          // before every waiter observes it; apply the live ownership policy again.
+          const published = this.liveAgent(sessionId)
+          if (published !== undefined) {
+            if ('agent' in published) handoffPin = true
+            return published
+          }
+          handoffPin = true
+          return { agent }
+        } catch (error: unknown) {
+          if (error instanceof ApiSessionNotFound) {
+            return { error: new RemoteError('session/not-found', error.message, { sessionId }) }
+          }
+          if (error instanceof ApiSessionSubagentOwnership) {
+            return { error: apiSessionSubagentOwnershipError(error.sessionId) }
+          }
+          if (this.activeReaps.has(sessionId)) continue
+          const raced = this.liveAgent(sessionId)
+          if (raced !== undefined) {
+            if ('agent' in raced) handoffPin = true
+            return raced
+          }
+          const racedSession = this.ctx.sessions.get(sessionId)
+          if (racedSession !== undefined && hasApiSessionSubagentOwner(racedSession)) {
+            return { error: apiSessionSubagentOwnershipError(sessionId) }
+          }
+          if (error instanceof Error && error.name === 'SessionAlreadyOwnedError') {
+            return { error: new RemoteError('session/writer-held', error.message, { sessionId }) }
+          }
+          return {
+            error: new RemoteError(
+              'gateway/internal',
+              `resume failed for session "${sessionId}": ${String(error)}`,
+              {},
+            ),
+          }
+        }
       }
-      if (error instanceof ApiSessionSubagentOwnership) {
-        return { error: apiSessionSubagentOwnershipError(error.sessionId) }
-      }
-      const raced = this.liveAgent(sessionId)
-      if (raced !== undefined) return raced
-      const racedSession = this.ctx.sessions.get(sessionId)
-      if (racedSession !== undefined && hasApiSessionSubagentOwner(racedSession)) {
-        return { error: apiSessionSubagentOwnershipError(sessionId) }
-      }
-      if (error instanceof Error && error.name === 'SessionAlreadyOwnedError') {
-        return { error: new RemoteError('session/writer-held', error.message, { sessionId }) }
-      }
-      return {
-        error: new RemoteError(
-          'gateway/internal',
-          `resume failed for session "${sessionId}": ${String(error)}`,
-          {},
-        ),
+    } finally {
+      if (handoffPin && !this.disposed) {
+        // Hold the pin across the promise-resolution microtask so direct callers
+        // of resolveAgent() can synchronously enter pinAdmission() or submit work
+        // without racing concurrent overflow eviction.
+        queueMicrotask(() => { queueMicrotask(releasePin) })
+      } else {
+        releasePin()
       }
     }
   }
@@ -331,6 +395,22 @@ export class ApiSessionAgentController {
     return this.ctx.get('agentPresets')?.presetForSession(session) ?? undefined
   }
 
+  /** Increment the active admission pin count for `sessionId` and return a one-shot releaser. */
+  private acquireAdmission(sessionId: SessionId): () => void {
+    this.touch(sessionId)
+    this.activeAdmissions.set(sessionId, (this.activeAdmissions.get(sessionId) ?? 0) + 1)
+    let released = false
+    return (): void => {
+      if (released) return
+      released = true
+      const remaining = (this.activeAdmissions.get(sessionId) ?? 1) - 1
+      if (remaining <= 0) this.activeAdmissions.delete(sessionId)
+      else this.activeAdmissions.set(sessionId, remaining)
+      this.touch(sessionId)
+      this.scheduleReap()
+    }
+  }
+
   /**
    * Pin an Agent against idle reaping and overflow eviction while asynchronous
    * admission work is in flight.
@@ -339,15 +419,7 @@ export class ApiSessionAgentController {
    * @returns the operation result or rejection.
    */
   pinAdmission<Value>(agent: Agent, operation: () => Promise<Value>): Promise<Value> {
-    this.touch(agent.id)
-    this.activeAdmissions.set(agent.id, (this.activeAdmissions.get(agent.id) ?? 0) + 1)
-    const release = (): void => {
-      const remaining = (this.activeAdmissions.get(agent.id) ?? 1) - 1
-      if (remaining <= 0) this.activeAdmissions.delete(agent.id)
-      else this.activeAdmissions.set(agent.id, remaining)
-      this.touch(agent.id)
-      this.scheduleReap()
-    }
+    const release = this.acquireAdmission(agent.id)
     let result: Promise<Value>
     try {
       result = operation()
@@ -393,6 +465,7 @@ export class ApiSessionAgentController {
   }
 
   private liveAgent(sessionId: SessionId): ApiSessionAgentResult | undefined {
+    if (this.activeReaps.has(sessionId)) return undefined
     const agent = this.ctx.agents.get(sessionId)
     if (agent === undefined) return undefined
     if (hasApiSessionSubagentOwner(agent.session)) {
@@ -451,8 +524,11 @@ export class ApiSessionAgentController {
 
   /** @returns the reused Session, a new Session under `sessionId` when none is stored, or a new Session under a minted identity. */
   private async claim(sessionId: SessionId, request: ApiSessionCreateRequest): Promise<Agent> {
-    const reaping = this.activeReaps.get(sessionId)
-    if (reaping !== undefined) await reaping
+    while (true) {
+      const reaping = this.activeReaps.get(sessionId)
+      if (reaping === undefined) break
+      await reaping
+    }
     const attached = this.ctx.sessions.get(sessionId)
     const live = this.ctx.agents.get(sessionId)
     if (attached !== undefined && hasApiSessionSubagentOwner(attached)) {
@@ -690,10 +766,9 @@ export class ApiSessionAgentController {
     if ((this.activeAdmissions.get(sessionId) ?? 0) > 0) return false
     const { agent } = entry.handle
     if (this.ctx.agents.get(sessionId) !== agent) return false
-    if (agent.status !== 'idle') return false
+    if (agent.status !== 'idle' || isAgentMaintaining(agent)) return false
     if (hasApiSessionSubagentOwner(agent.session)) return false
-    const inbox: Agent['inbox'] | undefined = (agent as { readonly inbox?: Agent['inbox'] }).inbox
-    if (inbox !== undefined && inbox.nextTurn.length > 0) return false
+    if (hasPendingInbox(agent)) return false
     const gateway = this.ctx.get('typertGateway')
     if (gateway !== undefined && gateway.getPendingRemoteEvents().some(event => String(event.agentId) === sessionId)) {
       return false
@@ -702,7 +777,7 @@ export class ApiSessionAgentController {
     return true
   }
 
-  /** Whether any live subagent descendant of `sessionId` is still running or holds queued turn work. */
+  /** Whether any live subagent descendant of `sessionId` is still running, maintaining, or holds queued work. */
   private hasActiveSubagentDescendant(sessionId: SessionId): boolean {
     const liveSessions = this.ctx.sessions.list()
     const parentById = new Map<SessionId, SessionId>()
@@ -716,9 +791,9 @@ export class ApiSessionAgentController {
       if (!parentById.has(session.id)) continue
       const childAgent = this.ctx.agents.get(session.id)
       if (childAgent === undefined) continue
-      const childInbox: Agent['inbox'] | undefined = (childAgent as { readonly inbox?: Agent['inbox'] }).inbox
       const childActive = childAgent.status !== 'idle'
-        || (childInbox !== undefined && childInbox.nextTurn.length > 0)
+        || isAgentMaintaining(childAgent)
+        || hasPendingInbox(childAgent)
       if (!childActive) continue
       let cursor: SessionId | undefined = parentById.get(session.id)
       const seen = new Set<SessionId>([session.id])

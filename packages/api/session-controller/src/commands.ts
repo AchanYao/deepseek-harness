@@ -34,6 +34,7 @@ import {
   ApiSessionSubagentOwnership,
   apiSessionSubagentOwnershipError,
   hasApiSessionSubagentOwner,
+  type ApiSessionAgentError,
   type ApiSessionCreated,
 } from './agent.ts'
 import { forkUnavailableMessage, resolveForkBoundary, type ForkCut } from './fork-cut.ts'
@@ -181,34 +182,35 @@ export class SessionCommandController {
    * @returns the normalized selection recorded for the Session, without waiting for default persistence.
    */
   async selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue> {
-    const agent = await this.resolveAgent(request.sessionId)
-    return this.agents.serializeImageAdmission(agent, async () => {
-      try {
-        await this.requireModel(request)
-        const selected: AgentModelSelection = {
-          provider: request.provider,
-          model: request.model,
-          ...(request.reasoningEffort === undefined
-            ? {}
-            : { reasoningEffort: brandString<ReasoningEffortId>(request.reasoningEffort) }),
-        }
-        await this.ctx.llm.resolveCallConfig(selected)
-        agent.model.select(selected)
-        void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
-          this.ctx.logger.warn(
-            `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
+    return this.withResolvedAgent(request.sessionId, agent =>
+      this.agents.serializeImageAdmission(agent, async () => {
+        try {
+          await this.requireModel(request)
+          const selected: AgentModelSelection = {
+            provider: request.provider,
+            model: request.model,
+            ...(request.reasoningEffort === undefined
+              ? {}
+              : { reasoningEffort: brandString<ReasoningEffortId>(request.reasoningEffort) }),
+          }
+          await this.ctx.llm.resolveCallConfig(selected)
+          agent.model.select(selected)
+          void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
+            this.ctx.logger.warn(
+              `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
+            )
+          })
+          return { selected: { ...selected } }
+        } catch (error) {
+          if (remoteErrorOf(error) !== undefined) throw error
+          throw new RemoteError(
+            'session/model-unavailable',
+            error instanceof Error ? error.message : String(error),
+            { provider: request.provider, model: request.model },
           )
-        })
-        return { selected: { ...selected } }
-      } catch (error) {
-        if (remoteErrorOf(error) !== undefined) throw error
-        throw new RemoteError(
-          'session/model-unavailable',
-          error instanceof Error ? error.message : String(error),
-          { provider: request.provider, model: request.model },
-        )
-      }
-    })
+        }
+      }),
+    )
   }
 
   /**
@@ -217,24 +219,25 @@ export class SessionCommandController {
    * @returns the accepted title and durable event sequence.
    */
   async rename(request: SessionRenameRequest): Promise<SessionRenameValue> {
-    const agent = await this.resolveAgent(request.sessionId)
-    const titles = this.ctx.get('sessionTitle')
-    if (titles === undefined) {
-      throw new RemoteError('gateway/internal', 'renaming is unavailable: this deployment mounts no session-title service', {})
-    }
-    try {
-      const accepted = titles.rename(agent.session, request.title)
-      return { title: accepted.title, seq: accepted.eventSeq }
-    } catch (error) {
-      if (error instanceof SessionTitleInvalidError) {
-        throw new RemoteError('session/title-invalid', error.message, { sessionId: request.sessionId })
+    return this.withResolvedAgent(request.sessionId, (agent) => {
+      const titles = this.ctx.get('sessionTitle')
+      if (titles === undefined) {
+        throw new RemoteError('gateway/internal', 'renaming is unavailable: this deployment mounts no session-title service', {})
       }
-      throw new RemoteError(
-        'gateway/internal',
-        `failed to rename session "${request.sessionId}": ${String(error)}`,
-        {},
-      )
-    }
+      try {
+        const accepted = titles.rename(agent.session, request.title)
+        return { title: accepted.title, seq: accepted.eventSeq }
+      } catch (error) {
+        if (error instanceof SessionTitleInvalidError) {
+          throw new RemoteError('session/title-invalid', error.message, { sessionId: request.sessionId })
+        }
+        throw new RemoteError(
+          'gateway/internal',
+          `failed to rename session "${request.sessionId}": ${String(error)}`,
+          {},
+        )
+      }
+    })
   }
 
   /**
@@ -376,10 +379,9 @@ export class SessionCommandController {
    * @returns acknowledgement that the Agent accepted the prompt.
    */
   async prompt(request: SessionPromptRequest, source: MessageSource): Promise<SessionPromptValue> {
-    const agent = await this.resolveAgent(request.sessionId)
-    if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
-    if (request.content.length === 0) {
-      return this.agents.pinAdmission(agent, async () => {
+    return this.withResolvedAgent(request.sessionId, async (agent) => {
+      if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+      if (request.content.length === 0) {
         try {
           return await agent.runMaintenance(() => {
             const inbox = agent.inbox
@@ -395,58 +397,58 @@ export class SessionCommandController {
           const reason = String(error)
           throw new RemoteError('session/agent-busy', `generation continuation was not accepted: ${reason}`, { reason })
         }
-      })
-    }
-    const admission = resolvePromptFileReceipts(
-      request.content,
-      receiptId => this.ctx.fileUploads.resolve(agent, receiptId),
-    )
-    // Encoded images and image upload receipts both make an image prompt.
-    const hasImage = admission.content.some(part => part.type === 'image')
-    const admit = async (): Promise<SessionPromptValue> => {
-      try {
-        if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
-        if (hasImage) {
-          const current = agent.model.current()
-          if (current !== undefined) {
-            const model = await this.ctx.llm.resolveModelInfo(current.provider, current.model)
-            if (model.inputModalities !== undefined && !model.inputModalities.includes('image')) {
-              throw new RemoteError(
-                'session/attachment-invalid',
-                `Model "${current.model}" does not support image input.`,
-                { reason: 'MODEL_DOES_NOT_SUPPORT_IMAGES' },
-              )
+      }
+      const admission = resolvePromptFileReceipts(
+        request.content,
+        receiptId => this.ctx.fileUploads.resolve(agent, receiptId),
+      )
+      // Encoded images and image upload receipts both make an image prompt.
+      const hasImage = admission.content.some(part => part.type === 'image')
+      const admit = async (): Promise<SessionPromptValue> => {
+        try {
+          if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+          if (hasImage) {
+            const current = agent.model.current()
+            if (current !== undefined) {
+              const model = await this.ctx.llm.resolveModelInfo(current.provider, current.model)
+              if (model.inputModalities !== undefined && !model.inputModalities.includes('image')) {
+                throw new RemoteError(
+                  'session/attachment-invalid',
+                  `Model "${current.model}" does not support image input.`,
+                  { reason: 'MODEL_DOES_NOT_SUPPORT_IMAGES' },
+                )
+              }
             }
           }
+          const content = await this.ctx.attachments.admitPromptContent(admission.content)
+          if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+          const message: UserMessage = createUserMessage({ content, source })
+          if (this.ctx.agents.get(agent.id) !== agent) {
+            throw new RemoteError(
+              'session/not-found',
+              `session "${agent.id}" was disposed during prompt admission`,
+              { sessionId: agent.id },
+            )
+          }
+          using binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId)
+          if (request.mode === 'steer') agent.steer(message)
+          else agent.followup(message)
+          binding.commit()
+        } catch (error) {
+          if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+          if (remoteErrorOf(error) !== undefined) throw error
+          if (error instanceof AttachmentError) {
+            throw new RemoteError('session/attachment-invalid', error.message, { reason: error.code })
+          }
+          const reason = String(error)
+          throw new RemoteError('session/agent-busy', `prompt rejected: ${reason}`, { reason })
         }
-        const content = await this.ctx.attachments.admitPromptContent(admission.content)
-        if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
-        const message: UserMessage = createUserMessage({ content, source })
-        if (this.ctx.agents.get(agent.id) !== agent) {
-          throw new RemoteError(
-            'session/not-found',
-            `session "${agent.id}" was disposed during prompt admission`,
-            { sessionId: agent.id },
-          )
-        }
-        using binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId)
-        if (request.mode === 'steer') agent.steer(message)
-        else agent.followup(message)
-        binding.commit()
-      } catch (error) {
-        if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
-        if (remoteErrorOf(error) !== undefined) throw error
-        if (error instanceof AttachmentError) {
-          throw new RemoteError('session/attachment-invalid', error.message, { reason: error.code })
-        }
-        const reason = String(error)
-        throw new RemoteError('session/agent-busy', `prompt rejected: ${reason}`, { reason })
+        return { accepted: true }
       }
-      return { accepted: true }
-    }
-    return hasImage
-      ? this.agents.serializeImageAdmission(agent, admit)
-      : this.agents.pinAdmission(agent, admit)
+      return hasImage
+        ? this.agents.serializeImageAdmission(agent, admit)
+        : admit()
+    })
   }
 
   /** Recover first input acceptance, including claimed or removed messages, from unseen log entries. */
@@ -550,70 +552,69 @@ export class SessionCommandController {
         )
       }
     }
-    let agent = this.ctx.agents.get(request.sessionId)
-    if (agent === undefined) {
-      if (request.action.kind === 'steer-in-turn') {
-        throw new RemoteError('session/steer-unavailable', 'no live turn to steer', { itemId: request.itemId })
+    const apply = (agent: Agent): SessionUpdateQueueValue => {
+      this.assertQueueMutable(agent, request.sessionId)
+      const turnBound = request.action.kind === 'steer-in-turn'
+      if (turnBound) {
+        // A missing row permits the next request only while this same turn is steerable.
+        const boundary = this.ctx.agents.turnBoundaryOf(agent.session)
+        if (agent.status !== 'running' || !agent.canSteer
+          || boundary.openTurnStartSeq === null || boundary.lastTurn !== request.action.turn) {
+          throw new RemoteError('session/steer-unavailable', 'turn no longer accepts steering', {
+            itemId: request.itemId, queuedIds: agent.inbox.nextTurn.map(message => message.id),
+          })
+        }
       }
-      const found = await this.agents.resolveAgent(request.sessionId)
-      if ('error' in found) {
-        if (found.error.code !== 'session/not-found') throw found.error
+      const nextTurn = agent.inbox.nextTurn.find(message => message.id === request.itemId)
+      const nextStep = turnBound ? undefined : agent.inbox.nextStep.find(message => message.id === request.itemId)
+      const located = nextTurn === undefined
+        ? nextStep === undefined ? undefined : { target: 'next-step' as const, message: nextStep }
+        : { target: 'next-turn' as const, message: nextTurn }
+      if (located === undefined) {
         throw new RemoteError('session/queue-item-not-found', 'queued item is no longer pending', { itemId: request.itemId })
       }
-      agent = found.agent
-    }
-    this.assertQueueMutable(agent, request.sessionId)
-    const turnBound = request.action.kind === 'steer-in-turn'
-    if (turnBound) {
-      // A missing row permits the next request only while this same turn is steerable.
-      const boundary = this.ctx.agents.turnBoundaryOf(agent.session)
-      if (agent.status !== 'running' || !agent.canSteer
-        || boundary.openTurnStartSeq === null || boundary.lastTurn !== request.action.turn) {
-        throw new RemoteError('session/steer-unavailable', 'turn no longer accepts steering', {
-          itemId: request.itemId, queuedIds: agent.inbox.nextTurn.map(message => message.id),
-        })
+      const { target, message } = located
+      if (request.action.kind === 'steer' && (target !== 'next-turn' || agent.status !== 'running')) {
+        throw new RemoteError('session/steer-unavailable', 'current turn no longer accepts steering', { itemId: request.itemId })
       }
-    }
-    const nextTurn = agent.inbox.nextTurn.find(message => message.id === request.itemId)
-    const nextStep = turnBound ? undefined : agent.inbox.nextStep.find(message => message.id === request.itemId)
-    const located = nextTurn === undefined
-      ? nextStep === undefined ? undefined : { target: 'next-step' as const, message: nextStep }
-      : { target: 'next-turn' as const, message: nextTurn }
-    if (located === undefined) {
-      throw new RemoteError('session/queue-item-not-found', 'queued item is no longer pending', { itemId: request.itemId })
-    }
-    const { target, message } = located
-    if (request.action.kind === 'steer' && (target !== 'next-turn' || agent.status !== 'running')) {
-      throw new RemoteError('session/steer-unavailable', 'current turn no longer accepts steering', { itemId: request.itemId })
-    }
-    switch (request.action.kind) {
-      case 'edit':
-        agent.inbox.replace(request.itemId, freezeMessage<UserMessage>({
-          ...message,
-          content: [...request.action.content],
-        }))
-        break
-      case 'remove': {
-        agent.inbox.remove(request.itemId)
-        const source = message.source
-        if (source.kind === 'user' && 'rpcId' in source) {
-          this.ctx.fileUploads.retirePrompt(agent, source.rpcId)
+      switch (request.action.kind) {
+        case 'edit':
+          agent.inbox.replace(request.itemId, freezeMessage<UserMessage>({
+            ...message,
+            content: [...request.action.content],
+          }))
+          break
+        case 'remove': {
+          agent.inbox.remove(request.itemId)
+          const source = message.source
+          if (source.kind === 'user' && 'rpcId' in source) {
+            this.ctx.fileUploads.retirePrompt(agent, source.rpcId)
+          }
+          break
         }
-        break
+        case 'steer':
+        case 'steer-in-turn':
+          agent.inbox.remove(request.itemId)
+          agent.steer(message)
+          break
+        case 'combine':
+          this.combineQueueItems(agent, target, request.action.itemIds)
+          break
+        /* v8 ignore next 2 -- closed-union exhaustiveness guard */
+        default:
+          assertNever(request.action, 'queue action')
       }
-      case 'steer':
-      case 'steer-in-turn':
-        agent.inbox.remove(request.itemId)
-        agent.steer(message)
-        break
-      case 'combine':
-        this.combineQueueItems(agent, target, request.action.itemIds)
-        break
-      /* v8 ignore next 2 -- closed-union exhaustiveness guard */
-      default:
-        assertNever(request.action, 'queue action')
+      return { accepted: true }
     }
-    return { accepted: true }
+    const live = this.isReaping(request.sessionId) ? undefined : this.ctx.agents.get(request.sessionId)
+    if (live !== undefined) return apply(live)
+    if (request.action.kind === 'steer-in-turn') {
+      throw new RemoteError('session/steer-unavailable', 'no live turn to steer', { itemId: request.itemId })
+    }
+    return this.withResolvedAgent(request.sessionId, apply, (error) => {
+      if (error.code !== 'session/not-found') throw error
+      throw new RemoteError('session/queue-item-not-found', 'queued item is no longer pending', { itemId: request.itemId })
+    })
   }
 
   /**
@@ -742,15 +743,17 @@ export class SessionCommandController {
    * @returns acknowledgement that queue resumption was admitted.
    */
   async resumeQueue(request: SessionResumeQueueRequest): Promise<SessionResumeQueueValue> {
-    let agent = this.ctx.agents.get(request.sessionId)
-    if (agent === undefined) {
-      const found = await this.agents.resolveAgent(request.sessionId)
-      if ('error' in found) throw found.error
-      agent = found.agent
+    const live = this.isReaping(request.sessionId) ? undefined : this.ctx.agents.get(request.sessionId)
+    if (live !== undefined) {
+      this.assertQueueMutable(live, request.sessionId)
+      live.wake()
+      return { accepted: true }
     }
-    this.assertQueueMutable(agent, request.sessionId)
-    agent.wake()
-    return { accepted: true }
+    return this.withResolvedAgent(request.sessionId, (agent) => {
+      this.assertQueueMutable(agent, request.sessionId)
+      agent.wake()
+      return { accepted: true }
+    })
   }
 
   /** Enforce the queue-mutation ownership fence (ordinary sessions and live own-suffix continuable children). */
@@ -786,10 +789,31 @@ export class SessionCommandController {
     return { accepted: true }
   }
 
-  private async resolveAgent(sessionId: SessionId): Promise<Agent> {
+  private isReaping(sessionId: SessionId): boolean {
+    const controller = this.agents as Partial<Pick<ApiSessionAgentController, 'isReapingToCold'>>
+    return controller.isReapingToCold?.(sessionId) === true
+  }
+
+  private async withResolvedAgent<Value>(
+    sessionId: SessionId,
+    operation: (agent: Agent) => Promise<Value> | Value,
+    onError?: (error: ApiSessionAgentError) => never,
+  ): Promise<Value> {
+    const controller = this.agents as Partial<Pick<ApiSessionAgentController, 'withResolvedAgent'>>
+    if (controller.withResolvedAgent !== undefined) {
+      const result = await controller.withResolvedAgent(sessionId, operation)
+      if ('error' in result) {
+        if (onError !== undefined) onError(result.error)
+        throw result.error
+      }
+      return result.value
+    }
     const found = await this.agents.resolveAgent(sessionId)
-    if ('error' in found) throw found.error
-    return found.agent
+    if ('error' in found) {
+      if (onError !== undefined) onError(found.error)
+      throw found.error
+    }
+    return operation(found.agent)
   }
 
   private rejectCreation(error: unknown): never {
