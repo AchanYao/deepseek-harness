@@ -17,6 +17,9 @@ import { fileOperation, fileOperations, type FileOperationRequest, type FileOper
 import type { SandboxExecutionPolicy } from '@deepseek-ai/dsh-sandbox'
 import { z } from 'zod'
 
+export { createDaemonFsDispatch, getDaemonFsDispatcher } from './daemon-dispatch.ts'
+export type { DaemonFsRpcInvoker, DaemonFsRpcOptions, RemoteDaemonFsClient } from './daemon-dispatch.ts'
+
 /**
  * The `FileSystem` operations one registered exec host provides. A mutation's `sandboxPolicy` names paths on that
  * machine; the exec host enforces it there, and an omitted policy runs the mutation unconfined.

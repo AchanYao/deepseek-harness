@@ -8,6 +8,7 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import type { LspProviderId } from './brand.ts'
+import { tryDispatchDaemonLspQuery } from './daemon-dispatch.ts'
 import type {
   LspProvider,
   LspQueryRequest,
@@ -16,6 +17,8 @@ import type {
 } from './types.ts'
 
 export { LspProviderId } from './brand.ts'
+export { tryDispatchDaemonLspQuery } from './daemon-dispatch.ts'
+export type { DaemonLspRegistryLookup } from './daemon-dispatch.ts'
 export type {
   LspHover,
   LspLocation,
@@ -146,6 +149,10 @@ export class Lsp extends Service implements LspService {
   }
 
   async query(request: LspQueryRequest, signal?: AbortSignal): Promise<LspQueryResult> {
+    if (request.machineId !== undefined) {
+      const remote = await tryDispatchDaemonLspQuery(this.ctx, request.machineId, request, signal)
+      if (remote !== undefined) return remote
+    }
     const route = this.routes.get(finalExtension(request.filePath))
     if (route === undefined) {
       throw new LspError(`no LSP provider handles "${request.filePath}"`, 'LSP_UNAVAILABLE')

@@ -30,6 +30,8 @@ import { expandHomePrefix, localFileOperation, readByteWindow, streamWholeText }
 import { fileOperations, type FileOperationHooks, type SharedFileOperations } from '@deepseek-ai/dsh-util-file-operations'
 
 export type { FileOperationHooks } from '@deepseek-ai/dsh-util-file-operations'
+export { tryResolveDaemonFsRouter } from './daemon-dispatch.ts'
+export type { DaemonFsRegistryLookup, RemoteDaemonFileRouter } from './daemon-dispatch.ts'
 
 /** Configuration for the local filesystem backend. */
 export interface Config {

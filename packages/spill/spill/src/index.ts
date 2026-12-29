@@ -10,6 +10,8 @@ import type { SaveTextSpill, SpillRef } from './types.ts'
 
 export { SpillLocator } from './types.ts'
 export type { SaveTextSpill, SpillOwner, SpillRef, SpillSource } from './types.ts'
+export { tryGetDaemonSpillDispatcher } from './daemon-dispatch.ts'
+export type { DaemonSpillRegistryLookup, RemoteDaemonSpillDispatcher } from './daemon-dispatch.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {

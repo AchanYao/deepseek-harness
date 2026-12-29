@@ -533,3 +533,32 @@ export interface ToolGuardDenial {
   /** Structured error identity persisted beside the reason. */
   readonly info?: ToolErrorInfo
 }
+
+/** Invocation context passed through formal tool execution middleware (`ctx.tools.useMiddleware`). */
+export interface ToolMiddlewareContext {
+  /** Session identifier executing the tool (`''` for standalone executions without an agent). */
+  readonly sessionId: string
+  /** Tool name being invoked. */
+  readonly toolName: string
+  /** Target machine identifier when dispatched to a non-local execution host or paired daemon. */
+  readonly machineId?: string
+  /** Optional underlying Execution World RPC call metadata. */
+  readonly rpcCall?: unknown
+  /** Live execution context for middleware inspecting arguments, cancellation signal, or agent metadata. */
+  readonly execution: ToolRunContext
+}
+
+/**
+ * Formal around-execution middleware registered via `ctx.tools.useMiddleware`.
+ * Middlewares run in FIFO onion order around the tool body without mutating tool definitions.
+ * @param context - Invocation metadata for the active tool call.
+ * @param next - Invoke the next middleware or the underlying tool body.
+ * @returns Canonical tool return value.
+ */
+export type ToolMiddleware = (
+  context: ToolMiddlewareContext,
+  next: () => Promise<unknown>,
+) => Promise<unknown>
+
+/** Alias matching `@deepseek-ai/dsh-daemon-protocol` {@link ToolMiddleware} contract. */
+export type ToolExecutionMiddleware = ToolMiddleware

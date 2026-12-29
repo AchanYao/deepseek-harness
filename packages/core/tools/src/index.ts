@@ -10,7 +10,15 @@ import type { ToolRegistry, ToolBatchInput, ToolBatchResult } from './registry.t
 import './events.ts'
 import { projectToolSchema } from './schema.ts'
 import { RUN_CODE_NAME, ToolCompositionError, ToolNotFoundError } from './contracts.ts'
-import type { ToolDefinition, ToolGuidance, ToolRestriction, ToolExecution, ToolGuard, ToolGuardDenial } from './contracts.ts'
+import type {
+  ToolDefinition,
+  ToolGuidance,
+  ToolRestriction,
+  ToolExecution,
+  ToolGuard,
+  ToolGuardDenial,
+  ToolMiddleware,
+} from './contracts.ts'
 import { assertToolDefinition, collectToolCandidates, findToolCandidate, listToolCandidates, mergeToolCandidate, resolveToolCandidate, resolveToolList } from './entries.ts'
 import type { ToolCandidate, ToolSource } from './entries.ts'
 import type { ToolStep } from './step.ts'
@@ -97,6 +105,11 @@ class GuardLayer {
   isEmpty(): boolean { return this.guards.isEmpty() }
 }
 
+class MiddlewareLayer {
+  readonly middlewares = new AnonymousEntries<ToolMiddleware>()
+  isEmpty(): boolean { return this.middlewares.isEmpty() }
+}
+
 /**
  * `ctx.tools`: routes scoped tool contributions to the root registry each
  * scope selects, answers lookups and dispatch from that root, and applies
@@ -121,6 +134,7 @@ export class ToolsService extends Service implements ToolRegistry {
   /** Host registries by scope key, keyed like `roots`. */
   private readonly hosts = new WeakMap<object, ToolRegistry>()
   private readonly guards = new ScopedLayers(() => new GuardLayer(), () => {})
+  private readonly middlewares = new ScopedLayers(() => new MiddlewareLayer(), () => {})
   private viewing = false
   /** Whether `ctx.tools` is calling into a root, which must not read `ctx.tools`. */
   private callingRoot = false
@@ -594,6 +608,32 @@ export class ToolsService extends Service implements ToolRegistry {
       }
     }
     return undefined
+  }
+
+  /**
+   * Register a formal around-execution tool middleware in the calling scope.
+   * Middlewares execute in FIFO onion order (global registrations first, then outer-to-inner scopes).
+   * Registration is disposed automatically with the calling plugin fiber or when the returned disposer runs.
+   * @param middleware - Middleware wrapping tool execution around `next()`.
+   * @returns Synchronous disposer removing this middleware.
+   */
+  useMiddleware(middleware: ToolMiddleware): () => void {
+    return this.middlewares.effect(this.ctx, layer => layer.middlewares.append(middleware), { label: 'tools.useMiddleware()' })
+  }
+
+  /**
+   * Collect all active middlewares visible to one tool invocation in FIFO onion order.
+   * @param exec - Invocation whose global and inherited middlewares are collected.
+   * @returns Ordered array of middlewares to wrap around the tool body.
+   */
+  getMiddlewares(exec: ToolExecution): readonly ToolMiddleware[] {
+    const collected: ToolMiddleware[] = []
+    for (const layer of [this.middlewares.global, ...this.middlewares.chainLayers(exec.agent)]) {
+      for (const middleware of layer.middlewares.values()) {
+        collected.push(middleware)
+      }
+    }
+    return collected
   }
 }
 
