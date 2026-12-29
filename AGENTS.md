@@ -4,11 +4,11 @@ DeepSeek Harness is an all-plugin Cordis agent harness. Read [docs/architecture.
 
 ## Fork policy: upstream sync and no telemetry
 
-Follow [FORK_UPSTREAM_SYNC.md](FORK_UPSTREAM_SYNC.md) end-to-end on every upstream pull, merge, or rebase; it holds the authoritative deleted-package lists, header/endpoint grep rules, companion plugin audit, and verification gates. Keep all telemetry, analytics, feedback, session/plugin-upload, and notification packages deleted, strip all wire identifiers and egress endpoints, and preserve auto-update, plugin market, core DeepSeek account/LLM inference, and historical session-format readers.
+Follow [FORK_UPSTREAM_SYNC.md](FORK_UPSTREAM_SYNC.md) end-to-end on every upstream pull or `git merge` (never `rebase`); it owns the deleted-package lists, telemetry rules, companion plugin audit, and verification gates. Keep telemetry, analytics, feedback, session/plugin-upload, and notification packages deleted, strip all wire identifiers and egress endpoints, and preserve auto-update, plugin market, core DeepSeek account/LLM inference, and historical session-format readers. Manual `FORK_CHANGELOG.md` is retired; inspect divergence with `pnpm run report-fork-diff`.
 
 ## Fork policy: session-based authentication
 
-Keep `packages/host/authentication-session` as the sole Web `AuthenticationProvider`, keep legacy token/QR/pairing auth deleted, keep `/api/*`, `/api/remote.mux`, `/plugins/*`, and static fallback assets `auth: 'required'`, keep uninitialized credentials fail-closed (HTTP 503), and keep `authentication-desktop` Electron-only. Full security boundaries live in [FORK_UPSTREAM_SYNC.md](FORK_UPSTREAM_SYNC.md). After every sync, run `pnpm run verify-fork-auth`, `typecheck`, `verify-cordis-config`, `verify-tsconfig-paths`, `verify-client-ui-i18n`, catalog `--check` scripts, and forbidden telemetry grep.
+Keep `packages/host/authentication-session` as the sole Web `AuthenticationProvider`, keep legacy token/QR/pairing auth deleted, keep `/api/*`, `/api/remote.mux`, `/plugins/*`, and static fallback assets `auth: 'required'`, keep uninitialized credentials fail-closed (HTTP 503), and keep `authentication-desktop` Electron-only. Full security boundaries live in [FORK_UPSTREAM_SYNC.md](FORK_UPSTREAM_SYNC.md). Because fork GitHub Actions stay disabled, `lefthook.yml` `pre-push` runs `pnpm run verify-fork` (auth, zero-telemetry, and `auth: 'anonymous'` allowlist) before `typecheck`. After every sync, run `pnpm run verify-fork --include-docs`, `typecheck`, `verify-cordis-config`, `verify-tsconfig-paths`, `verify-client-ui-i18n`, and catalog `--check` scripts.
 
 ## Coding standards
 
