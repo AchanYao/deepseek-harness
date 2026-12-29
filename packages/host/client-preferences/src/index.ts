@@ -35,7 +35,18 @@ const MAX_KEY_LENGTH = 160
 const MAX_VALUE_CHARS = 256 * 1024
 const MAX_OPS_PER_REQUEST = 100
 const MAX_STORED_ENTRIES = 1000
+const MAX_TAB_ID_LENGTH = 64
 const KEY_PATTERN = /^[!-~]{1,160}$/u
+
+/** Monotonic totally-ordered write stamp preventing out-of-order cross-tab PATCH rollbacks. */
+export interface PreferenceWriteStamp {
+  /** Logical millisecond timestamp (non-negative safe integer). */
+  readonly ts: number
+  /** Sub-millisecond sequence counter ordering causal writes within the same millisecond. */
+  readonly seq: number
+  /** Unique per-tab tie-breaker string ordering concurrent cross-tab writes deterministically. */
+  readonly tabId: string
+}
 
 /** Bootstrap payload injected into `globalThis.__DSH_CLIENT_PREFS__`. */
 export interface ClientPreferencesBootstrap {
@@ -45,11 +56,14 @@ export interface ClientPreferencesBootstrap {
   readonly values: Readonly<Record<string, string>>
   /** Keys explicitly removed on the Host so stale browser caches do not resurrect them. */
   readonly deleted: readonly string[]
+  /** Optional per-key write stamps for cross-tab causal and out-of-order conflict resolution. */
+  readonly stamps?: Readonly<Record<string, PreferenceWriteStamp>>
 }
 
 interface ParsedPatchBody {
   readonly set: readonly (readonly [string, string])[]
   readonly remove: readonly string[]
+  readonly stamps: ReadonlyMap<string, PreferenceWriteStamp>
 }
 
 type BodyReadOutcome =
@@ -83,6 +97,30 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function isValidKey(key: string): boolean {
   return key.length > 0 && key.length <= MAX_KEY_LENGTH && KEY_PATTERN.test(key)
+}
+
+function isValidWriteStamp(value: unknown): value is PreferenceWriteStamp {
+  if (!isPlainObject(value)) return false
+  const ts = value['ts']
+  const seq = value['seq']
+  const tabId = value['tabId']
+  return typeof ts === 'number' && Number.isSafeInteger(ts) && ts >= 0
+    && typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0
+    && typeof tabId === 'string' && tabId.length <= MAX_TAB_ID_LENGTH
+}
+
+function compareWriteStamps(a: PreferenceWriteStamp, b: PreferenceWriteStamp): number {
+  if (a.ts !== b.ts) return a.ts - b.ts
+  if (a.seq !== b.seq) return a.seq - b.seq
+  if (a.tabId === b.tabId) return 0
+  return a.tabId < b.tabId ? -1 : 1
+}
+
+function nextServerStamp(prev: PreferenceWriteStamp | undefined, now: number): PreferenceWriteStamp {
+  if (prev === undefined || now > prev.ts) {
+    return { ts: now, seq: 0, tabId: '' }
+  }
+  return { ts: prev.ts, seq: prev.seq + 1, tabId: '' }
 }
 
 async function readBoundedBody(req: IncomingMessage): Promise<BodyReadOutcome> {
@@ -152,35 +190,81 @@ function parsePatchBody(rawText: string): PatchParseOutcome {
       removeKeys.push(item)
     }
   }
+  const stamps = new Map<string, PreferenceWriteStamp>()
+  const rawStamps = parsed['stamps']
+  if (rawStamps !== undefined) {
+    if (!isPlainObject(rawStamps)) {
+      return { ok: false, status: 400, code: 'invalid-stamps', message: 'stamps must be a plain object of write stamps' }
+    }
+    const stampEntries = Object.entries(rawStamps)
+    if (stampEntries.length > MAX_OPS_PER_REQUEST) {
+      return { ok: false, status: 400, code: 'too-many-ops', message: `at most ${String(MAX_OPS_PER_REQUEST)} stamps per request` }
+    }
+    for (const [key, rawStamp] of stampEntries) {
+      if (!isValidKey(key)) {
+        return { ok: false, status: 400, code: 'invalid-key', message: `invalid preference key: ${key.slice(0, 40)}` }
+      }
+      if (!isValidWriteStamp(rawStamp)) {
+        return { ok: false, status: 400, code: 'invalid-stamps', message: `invalid write stamp for ${key}` }
+      }
+      stamps.set(key, { ts: rawStamp.ts, seq: rawStamp.seq, tabId: rawStamp.tabId })
+    }
+  }
   if (setEntries.length + removeKeys.length > MAX_OPS_PER_REQUEST) {
     return { ok: false, status: 400, code: 'too-many-ops', message: `at most ${String(MAX_OPS_PER_REQUEST)} mutations per request` }
   }
-  return { ok: true, value: { set: setEntries, remove: removeKeys } }
+  return { ok: true, value: { set: setEntries, remove: removeKeys, stamps } }
 }
 
-function buildSnapshot(table: KvTable<string, ClientPreferenceRecord>): {
+function resolveStoredStamp(
+  key: string,
+  table: KvTable<string, ClientPreferenceRecord>,
+  keyStamps: ReadonlyMap<string, PreferenceWriteStamp>,
+): PreferenceWriteStamp | undefined {
+  const cached = keyStamps.get(key)
+  if (cached !== undefined) return cached
+  const existing = table.get(key)
+  if (existing === undefined) return undefined
+  return { ts: existing.updatedAt, seq: 0, tabId: '' }
+}
+
+function buildSnapshot(
+  table: KvTable<string, ClientPreferenceRecord>,
+  keyStamps: ReadonlyMap<string, PreferenceWriteStamp>,
+): {
   readonly values: Record<string, string>
   readonly deleted: string[]
+  readonly stamps: Record<string, PreferenceWriteStamp>
 } {
   const values: Record<string, string> = {}
   const deleted: string[] = []
+  const stamps: Record<string, PreferenceWriteStamp> = {}
   for (const [key, record] of table.entries()) {
     if (record.value === null) deleted.push(key)
     else values[key] = record.value
+    stamps[key] = keyStamps.get(key) ?? { ts: record.updatedAt, seq: 0, tabId: '' }
   }
-  return { values, deleted }
+  return { values, deleted, stamps }
 }
 
-function buildBootstrap(table: KvTable<string, ClientPreferenceRecord>): ClientPreferencesBootstrap {
-  const { values, deleted } = buildSnapshot(table)
+function buildBootstrap(
+  table: KvTable<string, ClientPreferenceRecord>,
+  keyStamps: ReadonlyMap<string, PreferenceWriteStamp>,
+): ClientPreferencesBootstrap {
+  const { values, deleted, stamps } = buildSnapshot(table, keyStamps)
   return {
     endpoint: CLIENT_PREFS_ROUTE,
     values,
     deleted,
+    stamps,
   }
 }
 
-async function pruneOldestTombstones(table: KvTable<string, ClientPreferenceRecord>, targetSize: number): Promise<void> {
+async function pruneOldestTombstones(
+  table: KvTable<string, ClientPreferenceRecord>,
+  keyStamps: Map<string, PreferenceWriteStamp>,
+  targetSize: number,
+): Promise<void> {
   if (table.size <= targetSize) return
   const tombstones: [string, number][] = []
   for (const [key, record] of table.entries()) {
@@ -189,7 +273,10 @@ async function pruneOldestTombstones(table: KvTable<string, ClientPreferenceReco
   tombstones.sort((a, b) => a[1] - b[1])
   const excess = table.size - targetSize
   const toDrop = tombstones.slice(0, excess).map(([key]) => key)
-  if (toDrop.length > 0) await table.deleteMany(toDrop)
+  if (toDrop.length > 0) {
+    await table.deleteMany(toDrop)
+    for (const key of toDrop) keyStamps.delete(key)
+  }
 }
 
 /**
@@ -200,11 +287,13 @@ async function pruneOldestTombstones(table: KvTable<string, ClientPreferenceReco
 export async function apply(ctx: Context): Promise<void> {
   const domain = await ctx.storageDomain.open(clientPreferencesDomainSpec)
   const entries = domain.table('entries')
+  const keyStamps = new Map<string, PreferenceWriteStamp>()
   let closed = false
   let writeChain: Promise<void> = Promise.resolve()
 
   ctx.effect(() => () => {
     closed = true
+    keyStamps.clear()
     void domain.close()
   }, 'client-preferences: close domain')
 
@@ -215,7 +304,7 @@ export async function apply(ctx: Context): Promise<void> {
     table.push({
       kind: 'global',
       name: CLIENT_PREFS_GLOBAL,
-      value: buildBootstrap(entries),
+      value: buildBootstrap(entries, keyStamps),
     })
   })
 
@@ -227,36 +316,58 @@ export async function apply(ctx: Context): Promise<void> {
         return
       }
       const now = Date.now()
-      // Count existing live keys to enforce the ceiling before writing.
-      const incomingNewLiveKeys = patch.set.filter(([key]) => {
+      const accepted = new Map<string, { readonly value: string | null; readonly stamp: PreferenceWriteStamp }>()
+
+      const considerMutation = (key: string, value: string | null): void => {
+        const currentStamp = accepted.get(key)?.stamp ?? resolveStoredStamp(key, entries, keyStamps)
+        const incomingStamp = patch.stamps.get(key)
+        if (incomingStamp !== undefined && currentStamp !== undefined && compareWriteStamps(incomingStamp, currentStamp) <= 0) {
+          return
+        }
+        const effectiveStamp = incomingStamp ?? nextServerStamp(currentStamp, now)
+        accepted.set(key, { value, stamp: effectiveStamp })
+      }
+
+      for (const [key, value] of patch.set) {
+        considerMutation(key, value)
+      }
+      for (const key of patch.remove) {
+        considerMutation(key, null)
+      }
+
+      if (accepted.size === 0) return
+
+      // Count existing live keys to enforce the ceiling strictly over non-stale mutations.
+      let incomingNewLiveKeys = 0
+      let removedLiveCount = 0
+      for (const [key, op] of accepted) {
         const existing = entries.get(key)
-        return existing === undefined || existing.value === null
-      })
-      if (incomingNewLiveKeys.length > 0) {
+        const wasLive = existing !== undefined && existing.value !== null
+        if (op.value !== null && !wasLive) incomingNewLiveKeys += 1
+        if (op.value === null && wasLive) removedLiveCount += 1
+      }
+      if (incomingNewLiveKeys > 0) {
         let liveCount = 0
         for (const [, record] of entries.entries()) {
           if (record.value !== null) liveCount += 1
         }
-        const removedLiveCount = patch.remove.filter((key) => {
-          const existing = entries.get(key)
-          return existing !== undefined && existing.value !== null
-        }).length
-        if (liveCount - removedLiveCount + incomingNewLiveKeys.length > MAX_STORED_ENTRIES) {
+        if (liveCount - removedLiveCount + incomingNewLiveKeys > MAX_STORED_ENTRIES) {
           outcome = { ok: false, status: 413, code: 'quota-exceeded', message: `preference key limit (${String(MAX_STORED_ENTRIES)}) exceeded` }
           return
         }
       }
+
       const batch: Array<readonly [string, ClientPreferenceRecord]> = []
-      for (const [key, value] of patch.set) {
-        batch.push([key, { value, updatedAt: now }])
-      }
-      for (const key of patch.remove) {
-        batch.push([key, { value: null, updatedAt: now }])
+      for (const [key, op] of accepted) {
+        batch.push([key, { value: op.value, updatedAt: now }])
       }
       if (batch.length > 0) {
         await entries.putMany(batch)
+        for (const [key, op] of accepted) {
+          keyStamps.set(key, op.stamp)
+        }
       }
-      await pruneOldestTombstones(entries, MAX_STORED_ENTRIES)
+      await pruneOldestTombstones(entries, keyStamps, MAX_STORED_ENTRIES)
     }
     const next = writeChain.then(run, run)
     writeChain = next
@@ -278,7 +389,7 @@ export async function apply(ctx: Context): Promise<void> {
           sendJson(res, 503, { code: 'unavailable', message: 'client preferences store is closed' })
           return
         }
-        sendJson(res, 200, buildSnapshot(entries))
+        sendJson(res, 200, buildSnapshot(entries, keyStamps))
         return
       }
       if (req.method !== 'PATCH' && req.method !== 'POST') {

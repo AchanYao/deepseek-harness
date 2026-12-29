@@ -41,34 +41,45 @@ export interface HostPreferencesRuntime {
   readonly subscribe: (key: string, listener: () => void) => () => void
 }
 
+interface PreferenceWriteStamp {
+  readonly ts: number
+  readonly seq: number
+  readonly tabId: string
+}
+
 interface HostPrefsBootstrap {
   readonly endpoint: string
   readonly values: Readonly<Record<string, string>>
   readonly deleted?: readonly string[]
+  readonly stamps?: Readonly<Record<string, PreferenceWriteStamp>>
 }
 
 interface BroadcastPayload {
   readonly kind: 'dsh-client-prefs-update'
   readonly set?: Readonly<Record<string, string>>
   readonly remove?: readonly string[]
+  readonly stamps?: Readonly<Record<string, PreferenceWriteStamp>>
 }
 
 interface ActiveHostState {
   readonly source: object
   readonly endpoint: string
+  readonly tabId: string
   readonly values: Map<string, string>
   readonly deleted: Set<string>
   readonly pendingSet: Map<string, string>
   readonly pendingRemove: Set<string>
   readonly pendingCleanup: Set<string>
   readonly keyVersion: Map<string, number>
+  readonly keyStamps: Map<string, PreferenceWriteStamp>
   readonly listeners: Map<string, Set<() => void>>
   readonly migratedKeys: Set<string>
   migratedLoaded: boolean
   flushTimer: ReturnType<typeof setTimeout> | undefined
   retryTimer: ReturnType<typeof setTimeout> | undefined
   retryCount: number
-  flushing: boolean
+  retryExhausted: boolean
+  inFlightFlushes: number
   dirtyWhileFlushing: boolean
   unloadHooked: boolean
   pagehideListener: (() => void) | undefined
@@ -81,6 +92,7 @@ interface MutationBatch {
   readonly sentRemove: readonly string[]
   readonly sentCleanup: readonly string[]
   readonly sentVersions: ReadonlyMap<string, number>
+  readonly sentStamps: ReadonlyMap<string, PreferenceWriteStamp>
 }
 
 type FlushMode = 'normal' | 'hidden' | 'unload'
@@ -94,12 +106,72 @@ const RETRY_DELAY_MS = 2000
 const MAX_RETRY_ATTEMPTS = 3
 const MAX_OPS_PER_REQUEST = 100
 const MAX_KEEPALIVE_BYTES = 60 * 1024
+const MAX_TAB_ID_LENGTH = 64
 const textEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : undefined
 
 let activeState: ActiveHostState | undefined
+let fallbackTabCounter = 0
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function createTabId(): string {
+  fallbackTabCounter += 1
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(12)
+    crypto.getRandomValues(bytes)
+    let hex = ''
+    for (const byte of bytes) {
+      hex += byte.toString(16).padStart(2, '0')
+    }
+    return `${Date.now().toString(36)}-${String(fallbackTabCounter)}-${hex}`.slice(0, MAX_TAB_ID_LENGTH)
+  }
+  return `${Date.now().toString(36)}-${String(fallbackTabCounter)}-${Math.random().toString(36).slice(2, 10)}`.slice(
+    0,
+    MAX_TAB_ID_LENGTH,
+  )
+}
+
+function isValidWriteStamp(value: unknown): value is PreferenceWriteStamp {
+  if (!isRecord(value)) return false
+  const ts = value['ts']
+  const seq = value['seq']
+  const tabId = value['tabId']
+  return typeof ts === 'number' && Number.isSafeInteger(ts) && ts >= 0
+    && typeof seq === 'number' && Number.isSafeInteger(seq) && seq >= 0
+    && typeof tabId === 'string' && tabId.length <= MAX_TAB_ID_LENGTH
+}
+
+function compareWriteStamps(a: PreferenceWriteStamp, b: PreferenceWriteStamp): number {
+  if (a.ts !== b.ts) return a.ts - b.ts
+  if (a.seq !== b.seq) return a.seq - b.seq
+  if (a.tabId === b.tabId) return 0
+  return a.tabId < b.tabId ? -1 : 1
+}
+
+function parseStampsMap(raw: unknown): Map<string, PreferenceWriteStamp> {
+  const result = new Map<string, PreferenceWriteStamp>()
+  if (!isRecord(raw)) return result
+  for (const [key, value] of Object.entries(raw)) {
+    if (isValidWriteStamp(value)) {
+      result.set(key, { ts: value.ts, seq: value.seq, tabId: value.tabId })
+    }
+  }
+  return result
+}
+
+function nextKeyStamp(state: ActiveHostState, key: string): PreferenceWriteStamp {
+  const prev = state.keyStamps.get(key)
+  const now = Date.now()
+  let next: PreferenceWriteStamp
+  if (prev === undefined || now > prev.ts) {
+    next = { ts: now, seq: 0, tabId: state.tabId }
+  } else {
+    next = { ts: prev.ts, seq: prev.seq + 1, tabId: state.tabId }
+  }
+  state.keyStamps.set(key, next)
+  return next
 }
 
 function readBootstrapGlobal(): HostPrefsBootstrap | undefined {
@@ -120,7 +192,9 @@ function readBootstrapGlobal(): HostPrefsBootstrap | undefined {
   for (const [k, v] of Object.entries(values)) {
     if (typeof v === 'string') validValues[k] = v
   }
-  return { endpoint, values: validValues, deleted: validDeleted }
+  const parsedStamps = parseStampsMap(raw['stamps'])
+  const validStamps: Record<string, PreferenceWriteStamp> = Object.fromEntries(parsedStamps)
+  return { endpoint, values: validValues, deleted: validDeleted, stamps: validStamps }
 }
 
 function safeLocalGet(key: string): string | null {
@@ -216,13 +290,33 @@ function utf8ByteLength(text: string): number {
   return text.length * 3
 }
 
+function acceptBroadcastKey(
+  state: ActiveHostState,
+  key: string,
+  incomingStamps: ReadonlyMap<string, PreferenceWriteStamp>,
+): boolean {
+  const incomingStamp = incomingStamps.get(key)
+  if (incomingStamp !== undefined) {
+    const currentStamp = state.keyStamps.get(key)
+    if (currentStamp !== undefined && compareWriteStamps(incomingStamp, currentStamp) <= 0) {
+      return false
+    }
+    state.keyStamps.set(key, incomingStamp)
+    return true
+  }
+  // Never let an unstamped peer broadcast cancel a locally queued mutation.
+  return !state.pendingSet.has(key) && !state.pendingRemove.has(key)
+}
+
 function applyIncomingBroadcast(state: ActiveHostState, raw: unknown): void {
   if (!isRecord(raw) || raw['kind'] !== 'dsh-client-prefs-update') return
+  const incomingStamps = parseStampsMap(raw['stamps'])
   const touched: string[] = []
   const incomingSet = raw['set']
   if (isRecord(incomingSet)) {
     for (const [key, value] of Object.entries(incomingSet)) {
       if (typeof value !== 'string') continue
+      if (!acceptBroadcastKey(state, key, incomingStamps)) continue
       bumpKeyVersion(state, key)
       state.pendingSet.delete(key)
       state.pendingRemove.delete(key)
@@ -238,6 +332,7 @@ function applyIncomingBroadcast(state: ActiveHostState, raw: unknown): void {
   if (Array.isArray(incomingRemove)) {
     for (const item of incomingRemove) {
       if (typeof item !== 'string') continue
+      if (!acceptBroadcastKey(state, item, incomingStamps)) continue
       bumpKeyVersion(state, item)
       state.pendingSet.delete(item)
       state.pendingRemove.delete(item)
@@ -284,19 +379,22 @@ function createActiveState(source: object, bootstrap: HostPrefsBootstrap): Activ
   const state: ActiveHostState = {
     source,
     endpoint: bootstrap.endpoint,
+    tabId: createTabId(),
     values: new Map(Object.entries(bootstrap.values)),
     deleted: new Set(bootstrap.deleted ?? []),
     pendingSet: new Map(),
     pendingRemove: new Set(),
     pendingCleanup: new Set(),
     keyVersion: new Map(),
+    keyStamps: new Map(Object.entries(bootstrap.stamps ?? {})),
     listeners: new Map(),
     migratedKeys: new Set(),
     migratedLoaded: false,
     flushTimer: undefined,
     retryTimer: undefined,
     retryCount: 0,
-    flushing: false,
+    retryExhausted: false,
+    inFlightFlushes: 0,
     dirtyWhileFlushing: false,
     unloadHooked: false,
     pagehideListener: undefined,
@@ -377,6 +475,7 @@ function takeBatch(state: ActiveHostState): MutationBatch {
   const sentRemove: string[] = []
   const sentCleanup: string[] = []
   const sentVersions = new Map<string, number>()
+  const sentStamps = new Map<string, PreferenceWriteStamp>()
 
   let remaining = MAX_OPS_PER_REQUEST
   for (const [key, value] of state.pendingSet.entries()) {
@@ -384,6 +483,8 @@ function takeBatch(state: ActiveHostState): MutationBatch {
     sentSet.push([key, value])
     state.pendingSet.delete(key)
     sentVersions.set(key, state.keyVersion.get(key) ?? 0)
+    const stamp = state.keyStamps.get(key)
+    if (stamp !== undefined) sentStamps.set(key, stamp)
     if (state.pendingCleanup.delete(key)) sentCleanup.push(key)
     remaining -= 1
   }
@@ -392,17 +493,12 @@ function takeBatch(state: ActiveHostState): MutationBatch {
     sentRemove.push(key)
     state.pendingRemove.delete(key)
     sentVersions.set(key, state.keyVersion.get(key) ?? 0)
+    const stamp = state.keyStamps.get(key)
+    if (stamp !== undefined) sentStamps.set(key, stamp)
     if (state.pendingCleanup.delete(key)) sentCleanup.push(key)
     remaining -= 1
   }
-  if (state.pendingSet.size === 0 && state.pendingRemove.size === 0 && state.pendingCleanup.size > 0) {
-    for (const key of state.pendingCleanup.values()) {
-      sentCleanup.push(key)
-      if (!sentVersions.has(key)) sentVersions.set(key, state.keyVersion.get(key) ?? 0)
-    }
-    state.pendingCleanup.clear()
-  }
-  return { sentSet, sentRemove, sentCleanup, sentVersions }
+  return { sentSet, sentRemove, sentCleanup, sentVersions, sentStamps }
 }
 
 function requeueBatch(state: ActiveHostState, batch: MutationBatch): void {
@@ -425,19 +521,84 @@ function requeueBatch(state: ActiveHostState, batch: MutationBatch): void {
     }
   }
   for (const key of batch.sentCleanup) {
-    if ((state.keyVersion.get(key) ?? 0) === batch.sentVersions.get(key)) {
+    if (
+      (state.keyVersion.get(key) ?? 0) === batch.sentVersions.get(key)
+      && (state.pendingSet.has(key) || state.pendingRemove.has(key))
+    ) {
       state.pendingCleanup.add(key)
     }
   }
 }
 
-function scheduleRetry(state: ActiveHostState, batch: MutationBatch): void {
-  requeueBatch(state, batch)
+function scheduleRetry(state: ActiveHostState): void {
   state.retryCount += 1
+  if (state.retryTimer !== undefined) {
+    clearTimeout(state.retryTimer)
+  }
   state.retryTimer = setTimeout(() => {
     state.retryTimer = undefined
     if (activeState === state) void flushPending(state, 'normal')
   }, RETRY_DELAY_MS * state.retryCount)
+}
+
+async function dispatchBatch(state: ActiveHostState, batch: MutationBatch, mode: FlushMode): Promise<void> {
+  const payload: {
+    set?: Record<string, string>
+    remove?: string[]
+    stamps?: Record<string, PreferenceWriteStamp>
+  } = {}
+  if (batch.sentSet.length > 0) payload.set = Object.fromEntries(batch.sentSet)
+  if (batch.sentRemove.length > 0) payload.remove = [...batch.sentRemove]
+  if (batch.sentStamps.size > 0) payload.stamps = Object.fromEntries(batch.sentStamps)
+  const body = JSON.stringify(payload)
+  const useKeepalive = mode !== 'normal' && utf8ByteLength(body) <= MAX_KEEPALIVE_BYTES
+
+  let retryScheduled = false
+  state.inFlightFlushes += 1
+  try {
+    const response = await fetch(state.endpoint, {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body,
+      ...(useKeepalive ? { keepalive: true } : {}),
+    })
+    if (activeState !== state) return
+    if (response.ok) {
+      state.retryCount = 0
+      state.retryExhausted = false
+      markKeysMigrated(state, batch.sentCleanup)
+    } else if (response.status >= 500) {
+      requeueBatch(state, batch)
+      if (state.retryCount < MAX_RETRY_ATTEMPTS) {
+        scheduleRetry(state)
+        retryScheduled = true
+      } else {
+        state.retryExhausted = true
+      }
+    }
+  } catch (_networkError) {
+    if (activeState !== state) return
+    requeueBatch(state, batch)
+    if (state.retryCount < MAX_RETRY_ATTEMPTS) {
+      scheduleRetry(state)
+      retryScheduled = true
+    } else {
+      state.retryExhausted = true
+    }
+  } finally {
+    state.inFlightFlushes = Math.max(0, state.inFlightFlushes - 1)
+    if (activeState === state && state.inFlightFlushes === 0) {
+      const hasPending = state.pendingSet.size > 0 || state.pendingRemove.size > 0
+      if (state.dirtyWhileFlushing) {
+        state.dirtyWhileFlushing = false
+        state.retryExhausted = false
+        if (!retryScheduled && hasPending) scheduleFlush(state)
+      } else if (!retryScheduled && !state.retryExhausted && hasPending) {
+        scheduleFlush(state)
+      }
+    }
+  }
 }
 
 async function flushPending(state: ActiveHostState, mode: FlushMode): Promise<void> {
@@ -451,53 +612,24 @@ async function flushPending(state: ActiveHostState, mode: FlushMode): Promise<vo
     state.retryTimer = undefined
   }
   if (state.pendingSet.size === 0 && state.pendingRemove.size === 0) return
-  if (state.flushing) {
+  if (mode !== 'unload' && state.inFlightFlushes > 0) {
     state.dirtyWhileFlushing = true
     return
   }
   if (typeof fetch !== 'function') return
 
-  const batch = takeBatch(state)
-  const payload: { set?: Record<string, string>; remove?: string[] } = {}
-  if (batch.sentSet.length > 0) payload.set = Object.fromEntries(batch.sentSet)
-  if (batch.sentRemove.length > 0) payload.remove = [...batch.sentRemove]
-  const body = JSON.stringify(payload)
-  const useKeepalive = mode !== 'normal' && utf8ByteLength(body) <= MAX_KEEPALIVE_BYTES
-
-  let retryScheduled = false
-  state.flushing = true
-  try {
-    const response = await fetch(state.endpoint, {
-      method: 'PATCH',
-      credentials: 'same-origin',
-      headers: { 'content-type': 'application/json' },
-      body,
-      ...(useKeepalive ? { keepalive: true } : {}),
-    })
-    if (activeState !== state) return
-    if (response.ok) {
-      state.retryCount = 0
-      markKeysMigrated(state, batch.sentCleanup)
-    } else if (response.status >= 500 && state.retryCount < MAX_RETRY_ATTEMPTS) {
-      scheduleRetry(state, batch)
-      retryScheduled = true
+  if (mode === 'unload') {
+    state.retryExhausted = false
+    const batches: MutationBatch[] = []
+    while (state.pendingSet.size > 0 || state.pendingRemove.size > 0) {
+      batches.push(takeBatch(state))
     }
-  } catch (_networkError) {
-    if (activeState !== state) return
-    if (state.retryCount < MAX_RETRY_ATTEMPTS) {
-      scheduleRetry(state, batch)
-      retryScheduled = true
-    }
-  } finally {
-    state.flushing = false
-    if (
-      activeState === state
-      && (state.dirtyWhileFlushing || state.pendingSet.size > 0 || state.pendingRemove.size > 0)
-    ) {
-      state.dirtyWhileFlushing = false
-      if (!retryScheduled) scheduleFlush(state)
-    }
+    await Promise.all(batches.map(batch => dispatchBatch(state, batch, 'unload')))
+    return
   }
+
+  const batch = takeBatch(state)
+  await dispatchBatch(state, batch, mode)
 }
 
 /**
@@ -533,13 +665,16 @@ export function readHostPreference(key: string): string | null {
   const legacy = safeLocalGet(key)
   if (legacy === null) return null
 
+  const stamp = nextKeyStamp(state, key)
   bumpKeyVersion(state, key)
   state.values.set(key, legacy)
   state.pendingSet.set(key, legacy)
   state.pendingRemove.delete(key)
   state.pendingCleanup.add(key)
   state.retryCount = 0
+  state.retryExhausted = false
   scheduleFlush(state)
+  postBroadcast(state, { kind: 'dsh-client-prefs-update', set: { [key]: legacy }, stamps: { [key]: stamp } })
   return legacy
 }
 
@@ -557,6 +692,7 @@ export function writeHostPreference(key: string, value: string): void {
   const unchanged = state.values.get(key) === value && !state.deleted.has(key)
   if (unchanged) return
 
+  const stamp = nextKeyStamp(state, key)
   bumpKeyVersion(state, key)
   state.values.set(key, value)
   state.deleted.delete(key)
@@ -564,9 +700,10 @@ export function writeHostPreference(key: string, value: string): void {
   state.pendingRemove.delete(key)
   state.pendingCleanup.add(key)
   state.retryCount = 0
+  state.retryExhausted = false
   scheduleFlush(state)
   emitKeyListeners(state, [key])
-  postBroadcast(state, { kind: 'dsh-client-prefs-update', set: { [key]: value } })
+  postBroadcast(state, { kind: 'dsh-client-prefs-update', set: { [key]: value }, stamps: { [key]: stamp } })
 }
 
 /**
@@ -579,6 +716,7 @@ export function removeHostPreference(key: string): void {
     safeLocalRemove(key)
     return
   }
+  const stamp = nextKeyStamp(state, key)
   bumpKeyVersion(state, key)
   state.values.delete(key)
   state.deleted.add(key)
@@ -586,10 +724,11 @@ export function removeHostPreference(key: string): void {
   state.pendingRemove.add(key)
   state.pendingCleanup.add(key)
   state.retryCount = 0
+  state.retryExhausted = false
   markKeysMigrated(state, [key])
   scheduleFlush(state)
   emitKeyListeners(state, [key])
-  postBroadcast(state, { kind: 'dsh-client-prefs-update', remove: [key] })
+  postBroadcast(state, { kind: 'dsh-client-prefs-update', remove: [key], stamps: { [key]: stamp } })
 }
 
 /**
