@@ -9,7 +9,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { ConnectionTrustRequest, PeerScope } from '@deepseek-ai/dsh-client-connection'
-import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { WebAuthPolicy, WebAuthRequest } from '@deepseek-ai/dsh-host-webserver'
+import { AuthEpochController } from './auth-epoch.ts'
 import {
   buildClearSessionCookies,
   buildSessionSetCookie,
@@ -35,16 +36,47 @@ import { SessionPeers } from './session-peers.ts'
 import { SessionStore } from './session-store.ts'
 import { buildOtpAuthUri, generateTotpSecret, verifyTotpCode } from './totp.ts'
 import type {
+  AuthEpochBumpReason,
+  AuthEpochChangeEvent,
   AuthErrorBody,
   AuthMeResponse,
   LoginResponse,
+  PasskeyDeleteResponse,
+  PasskeyListResponse,
+  PasskeyRegistrationVerifyResponse,
   PasswordChangeResponse,
   SessionListResponse,
   TotpConfirmResponse,
   TotpSetupResponse,
 } from './types.ts'
+import {
+  PasskeyChallengeStore,
+  buildPasskeyLoginOptions,
+  buildPasskeyRegistrationOptions,
+  parseClientDataJson,
+  sanitizePasskeyLabel,
+  verifyPasskeyAssertion,
+  verifyPasskeyRegistration,
+} from './webauthn.ts'
 
+export { AuthEpochController } from './auth-epoch.ts'
+export type { AuthEpochBackingStore, AuthEpochTicketValidationResult } from './auth-epoch.ts'
 export type * from './types.ts'
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** Account `authEpoch` controller exposed by `host-authentication-session` for ticket/session fencing. */
+    authEpoch?: AuthEpochController
+    /** Dist reader published by frontend-static. Present only while that plugin is mounted. */
+    frontendStatic: {
+      readManifest(request: Request): Promise<Response>
+    }
+  }
+  interface Events {
+    /** Fired synchronously whenever an account's monotonic `authEpoch` advances. */
+    'auth-session/epoch-changed'(event: AuthEpochChangeEvent): void
+  }
+}
 
 /** Stable Cordis plugin name. */
 export const name = 'host-authentication-session'
@@ -56,7 +88,9 @@ const DAY_MS = 24 * HOUR_MS
 const MINUTE_MS = 60 * 1000
 const PRUNE_INTERVAL_MS = 10 * MINUTE_MS
 const MAX_AUTH_JSON_BYTES = 4096
+const MAX_PASSKEY_JSON_BYTES = 16_384
 const SESSIONS_PREFIX_PATH = '/api/auth/sessions'
+const PASSKEYS_PREFIX_PATH = '/auth/passkeys'
 
 /** Secure cookie transport policy. */
 export type SecureCookiePolicy = 'auto' | 'always' | 'never'
@@ -85,6 +119,12 @@ export interface Config {
   maxQueuedPasswordChecks?: number
   /** Issuer label displayed in authenticator apps during TOTP enrollment. */
   totpIssuer?: string
+  /** Optional explicit WebAuthn Relying Party ID (defaults to request host hostname). */
+  passkeyRpId?: string
+  /** Optional explicit WebAuthn Relying Party display name (defaults to totpIssuer). */
+  passkeyRpName?: string
+  /** Optional explicit list of allowed WebAuthn origins. */
+  passkeyOrigins?: string[]
   /** Control whether cookies carry Secure and __Host- prefix; default auto (follows TLS). */
   secureCookie?: SecureCookiePolicy
   /** Maximum wait for graceful Peer teardown after revocation; default 3000 ms. */
@@ -103,6 +143,9 @@ interface ResolvedConfig {
   readonly maxConcurrentPasswordChecks: number
   readonly maxQueuedPasswordChecks: number
   readonly totpIssuer: string
+  readonly passkeyRpId?: string
+  readonly passkeyRpName?: string
+  readonly passkeyOrigins?: string[]
   readonly secureCookie: SecureCookiePolicy
   readonly logoutCloseTimeoutMs: number
 }
@@ -120,6 +163,9 @@ export const Config: z<Partial<Config>, ResolvedConfig> = z.object({
   maxConcurrentPasswordChecks: z.natural().min(1).max(32).default(DEFAULT_MAX_CONCURRENT_PASSWORD_CHECKS),
   maxQueuedPasswordChecks: z.natural().min(0).max(256).default(DEFAULT_MAX_QUEUED_PASSWORD_CHECKS),
   totpIssuer: z.string().min(1).max(64).default('DeepSeek Harness'),
+  passkeyRpId: z.string().min(1).max(253),
+  passkeyRpName: z.string().min(1).max(64),
+  passkeyOrigins: z.array(z.string().min(1)),
   secureCookie: z.union(['auto', 'always', 'never']).default('auto'),
   logoutCloseTimeoutMs: z.natural().min(1).max(2_147_483_647).default(3000),
 })
@@ -212,10 +258,40 @@ async function readJsonBody(req: IncomingMessage, maxBytes = MAX_AUTH_JSON_BYTES
   return { ok: true, value: parsed }
 }
 
+async function readOptionalJsonBody(req: IncomingMessage, maxBytes = MAX_AUTH_JSON_BYTES): Promise<JsonReadOutcome> {
+  const contentType = readHeader(req.headers, 'content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+  const declaredLength = readHeader(req.headers, 'content-length')
+  if (contentType === undefined && (declaredLength === undefined || declaredLength === '0')) {
+    const chunks: Buffer[] = []
+    let total = 0
+    for await (const chunk of req) {
+      const buf = typeof chunk === 'string'
+        ? Buffer.from(chunk, 'utf8')
+        : Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
+      total += buf.byteLength
+      if (total > maxBytes) {
+        return { ok: false, status: 413, code: 'PAYLOAD_TOO_LARGE', message: 'Request body exceeds maximum size.' }
+      }
+      chunks.push(buf)
+    }
+    if (total === 0) return { ok: true, value: {} }
+    return { ok: false, status: 415, code: 'UNSUPPORTED_MEDIA_TYPE', message: 'Content-Type must be application/json.' }
+  }
+  return readJsonBody(req, maxBytes)
+}
+
 function resolveSecureCookie(policy: SecureCookiePolicy, protocol: string): boolean {
   if (policy === 'always') return true
   if (policy === 'never') return false
   return protocol === 'https:'
+}
+
+/**
+ * Policy selector for WebAuthn passkey login ceremony routes: permits unauthenticated
+ * HTTP requests while still passing through WebServer request-origin trust validation.
+ */
+function resolvePasskeyLoginAuthPolicy(_request: WebAuthRequest): WebAuthPolicy {
+  return 'anonymous'
 }
 
 /**
@@ -241,15 +317,28 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     resolved.maxQueuedPasswordChecks,
   )
   const totpFlows = new TotpFlowStore()
-  const userAuthEpoch = new Map<string, number>()
-  const getUserAuthEpoch = (username: string): number => userAuthEpoch.get(username) ?? 0
-  const bumpUserAuthEpoch = (username: string): number => {
-    const next = getUserAuthEpoch(username) + 1
-    userAuthEpoch.set(username, next)
-    return next
-  }
+  const passkeyChallenges = new PasskeyChallengeStore()
+  const authEpoch = new AuthEpochController(sessions, (event) => {
+    totpFlows.clearChallengesForUser(event.username)
+    passkeyChallenges.clearForUser(event.username)
+    for (const id of event.revokedSessionIds) {
+      totpFlows.clearPendingSetup(id)
+      passkeyChallenges.clearForSession(id)
+    }
+    if (event.revokedSessionIds.length > 0) {
+      void peers.revoke([...event.revokedSessionIds])
+    }
+    ctx.emit('auth-session/epoch-changed', event)
+  })
+  ctx.provide('authEpoch', authEpoch)
+  const getUserAuthEpoch = (username: string): number => authEpoch.getEpoch(username)
+  const bumpUserAuthEpoch = (
+    username: string,
+    options: { readonly keepPublicId?: string; readonly reason?: AuthEpochBumpReason } = {},
+  ): AuthEpochChangeEvent => authEpoch.bumpEpoch(username, options)
   const peers = new SessionPeers(ctx, resolved.logoutCloseTimeoutMs, (expiredPublicId) => {
     totpFlows.clearPendingSetup(expiredPublicId)
+    passkeyChallenges.clearForSession(expiredPublicId)
     try {
       sessions.revokeByPublicId(expiredPublicId)
     } catch (error) {
@@ -258,6 +347,40 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })
 
   const useSecureCookie = (): boolean => resolveSecureCookie(resolved.secureCookie, ctx.webServer.protocol)
+
+  const resolvePasskeyContext = (req: IncomingMessage): { readonly rpId: string; readonly expectedOrigins: readonly string[] } => {
+    const rawHost = readHeader(req.headers, 'host')?.trim()
+    const protocol = ctx.webServer.protocol
+    let fallbackOrigin: string | undefined
+    let fallbackHostname = 'localhost'
+    try {
+      fallbackOrigin = ctx.webServer.getOrigin()
+      fallbackHostname = new URL(fallbackOrigin).hostname
+    } catch (_err) {
+      fallbackOrigin = undefined
+    }
+    let requestHostname = fallbackHostname
+    const origins = new Set<string>()
+    if (rawHost !== undefined && rawHost.length > 0) {
+      try {
+        const parsedHostUrl = new URL(`${protocol}//${rawHost}`)
+        requestHostname = parsedHostUrl.hostname
+        origins.add(parsedHostUrl.origin)
+        const forwardedProto = readHeader(req.headers, 'x-forwarded-proto')?.split(',', 1)[0]?.trim().toLowerCase()
+        if (forwardedProto === 'https' && protocol !== 'https:') {
+          origins.add(`https://${parsedHostUrl.host}`)
+        }
+      } catch (_err) {
+        // Ignore malformed Host header; fallbackOrigin remains authoritative.
+      }
+    }
+    if (fallbackOrigin !== undefined) origins.add(fallbackOrigin)
+    const rpId = resolved.passkeyRpId ?? requestHostname
+    const expectedOrigins = resolved.passkeyOrigins !== undefined && resolved.passkeyOrigins.length > 0
+      ? resolved.passkeyOrigins
+      : [...origins]
+    return { rpId, expectedOrigins }
+  }
 
   if (!(await credentials.hasUsers())) {
     ctx.logger.warn(
@@ -270,6 +393,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       sessions.pruneExpired()
       rateLimiter.prune()
       totpFlows.prune()
+      passkeyChallenges.prune()
     } catch (error) {
       ctx.logger.warn('authentication-session: periodic auth cleanup failed', error)
     }
@@ -281,7 +405,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     passwordGate.dispose()
     rateLimiter.clear()
     totpFlows.clearAll()
-    userAuthEpoch.clear()
+    passkeyChallenges.clearAll()
+    authEpoch.dispose()
     await peers.disposeAll()
     sessions.close()
   }, 'authentication-session: lifecycle')
@@ -335,6 +460,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     readonly expectedAuthEpoch: number
     readonly secondFactorVerified: boolean
     readonly ipAddress: string
+    readonly passkeyId?: string
     readonly challenge?: {
       readonly token: string
       readonly entry: PendingTotpChallenge
@@ -381,6 +507,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       username,
       ipAddress: guard.ipAddress,
       userAgent: readHeader(req.headers, 'user-agent') ?? '',
+      authEpoch: guard.expectedAuthEpoch,
+      ...(guard.passkeyId === undefined ? {} : { passkeyId: guard.passkeyId }),
     })
 
     const secure = useSecureCookie()
@@ -757,6 +885,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         username: user.username,
         sessionId: session.publicId,
         totpEnabled: user.totp?.enabled === true,
+        authEpoch: session.authEpoch,
         createdAt: session.createdAt,
         lastSeenAt: session.lastSeenAt,
         idleExpiresAt: session.idleExpiresAt,
@@ -902,12 +1031,18 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       }
       const identity = requireSessionIdentity(res, peer)
       if (identity === undefined) return
-      bumpUserAuthEpoch(identity.username)
-      totpFlows.clearChallengesForUser(identity.username)
-      const revokedIds = sessions.revokeForUser(identity.username, identity.publicId)
-      for (const id of revokedIds) totpFlows.clearPendingSetup(id)
-      await peers.revoke(revokedIds)
-      writeJson(res, 200, { ok: true, revokedCount: revokedIds.length })
+      const event = bumpUserAuthEpoch(identity.username, {
+        keepPublicId: identity.publicId,
+        reason: 'revoke_others',
+      })
+      const extraRevoked = sessions.revokeForUser(identity.username, identity.publicId)
+      const allRevoked = [...new Set([...event.revokedSessionIds, ...extraRevoked])]
+      for (const id of allRevoked) {
+        totpFlows.clearPendingSetup(id)
+        passkeyChallenges.clearForSession(id)
+      }
+      await peers.revoke(allRevoked)
+      writeJson(res, 200, { ok: true, revokedCount: allRevoked.length, authEpoch: event.authEpoch })
     },
   }), 'authentication-session: /api/auth/sessions/revoke-others')
 
@@ -924,14 +1059,17 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       }
       const identity = requireSessionIdentity(res, peer)
       if (identity === undefined) return
-      bumpUserAuthEpoch(identity.username)
-      totpFlows.clearChallengesForUser(identity.username)
+      const event = bumpUserAuthEpoch(identity.username, { reason: 'revoke_all' })
       totpFlows.clearPendingSetupsForUser(identity.username)
-      const revokedIds = sessions.revokeForUser(identity.username)
-      for (const id of revokedIds) totpFlows.clearPendingSetup(id)
-      await peers.revoke(revokedIds)
+      const extraRevoked = sessions.revokeForUser(identity.username)
+      const allRevoked = [...new Set([...event.revokedSessionIds, ...extraRevoked])]
+      for (const id of allRevoked) {
+        totpFlows.clearPendingSetup(id)
+        passkeyChallenges.clearForSession(id)
+      }
+      await peers.revoke(allRevoked)
       const clearCookies = buildClearSessionCookies(readHeader(req.headers, 'cookie'), useSecureCookie())
-      writeJson(res, 200, { ok: true, revokedCount: revokedIds.length }, { 'set-cookie': clearCookies })
+      writeJson(res, 200, { ok: true, revokedCount: allRevoked.length, authEpoch: event.authEpoch }, { 'set-cookie': clearCookies })
     },
   }), 'authentication-session: /api/auth/sessions/revoke-all')
 
@@ -983,15 +1121,21 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         })
         return
       }
-      bumpUserAuthEpoch(identity.username)
-      totpFlows.clearChallengesForUser(identity.username)
+      const event = bumpUserAuthEpoch(identity.username, {
+        ...(keepCurrent ? { keepPublicId: identity.publicId } : {}),
+        reason: 'password_changed',
+      })
       if (!keepCurrent) {
         totpFlows.clearPendingSetupsForUser(identity.username)
       }
-      const revokedIds = sessions.revokeForUser(identity.username, keepCurrent ? identity.publicId : undefined)
-      for (const id of revokedIds) totpFlows.clearPendingSetup(id)
-      await peers.revoke(revokedIds)
-      const body: PasswordChangeResponse = { ok: true, revokedSessions: revokedIds.length }
+      const extraRevoked = sessions.revokeForUser(identity.username, keepCurrent ? identity.publicId : undefined)
+      const allRevoked = [...new Set([...event.revokedSessionIds, ...extraRevoked])]
+      for (const id of allRevoked) {
+        totpFlows.clearPendingSetup(id)
+        passkeyChallenges.clearForSession(id)
+      }
+      await peers.revoke(allRevoked)
+      const body: PasswordChangeResponse = { ok: true, revokedSessions: allRevoked.length }
       const extra: Record<string, string | string[]> = keepCurrent
         ? {}
         : { 'set-cookie': buildClearSessionCookies(readHeader(req.headers, 'cookie'), useSecureCookie()) }
@@ -1137,4 +1281,451 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       writeJson(res, 200, { enabled: false })
     },
   }), 'authentication-session: /api/auth/totp/disable')
+
+  // Protected: POST /auth/passkeys/register/options
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/auth/passkeys/register/options',
+    auth: 'required',
+    handler: async (req, res, peer) => {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { ...SECURITY_HEADERS, allow: 'POST' })
+        res.end()
+        return
+      }
+      const identity = requireSessionIdentity(res, peer)
+      if (identity === undefined) return
+      const parsed = await readOptionalJsonBody(req, MAX_PASSKEY_JSON_BYTES)
+      if (!parsed.ok) {
+        writeError(res, parsed.status, { code: parsed.code, message: parsed.message })
+        return
+      }
+      const attachment = parsed.value.authenticatorAttachment
+      const authenticatorAttachment = attachment === 'platform' || attachment === 'cross-platform'
+        ? attachment
+        : undefined
+      const { rpId, expectedOrigins } = resolvePasskeyContext(req)
+      const existing = sessions.listPasskeys(identity.username)
+      const pending = passkeyChallenges.create({
+        purpose: 'register',
+        rpId,
+        expectedOrigins,
+        username: identity.username,
+        sessionId: identity.publicId,
+        authEpoch: getUserAuthEpoch(identity.username),
+      })
+      const options = buildPasskeyRegistrationOptions({
+        challenge: pending,
+        rpName: resolved.passkeyRpName ?? resolved.totpIssuer,
+        username: identity.username,
+        excludeCredentials: existing.map(item => ({
+          type: 'public-key',
+          id: item.credentialId,
+          ...(item.transports.length > 0 ? { transports: item.transports } : {}),
+        })),
+        ...(authenticatorAttachment === undefined ? {} : { authenticatorAttachment }),
+      })
+      writeJson(res, 200, options)
+    },
+  }), 'authentication-session: /auth/passkeys/register/options')
+
+  // Protected: POST /auth/passkeys/register/verify
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/auth/passkeys/register/verify',
+    auth: 'required',
+    handler: async (req, res, peer) => {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { ...SECURITY_HEADERS, allow: 'POST' })
+        res.end()
+        return
+      }
+      const identity = requireSessionIdentity(res, peer)
+      if (identity === undefined) return
+      const parsed = await readJsonBody(req, MAX_PASSKEY_JSON_BYTES)
+      if (!parsed.ok) {
+        writeError(res, parsed.status, { code: parsed.code, message: parsed.message })
+        return
+      }
+      const nested = isPlainObject(parsed.value.response) ? parsed.value.response : parsed.value
+      const clientDataJSON = typeof nested.clientDataJSON === 'string' ? nested.clientDataJSON : ''
+      const parsedClientData = parseClientDataJson(clientDataJSON)
+      if (parsedClientData === undefined) {
+        writeError(res, 400, { code: 'INVALID_CLIENT_DATA', message: 'Malformed clientDataJSON.' })
+        return
+      }
+      const consumed = passkeyChallenges.consume(parsedClientData.parsed.challenge, 'register')
+      if (
+        consumed === undefined
+        || consumed.username !== identity.username
+        || consumed.sessionId !== identity.publicId
+        || consumed.authEpoch !== getUserAuthEpoch(identity.username)
+      ) {
+        writeError(res, 400, {
+          code: 'CHALLENGE_INVALID',
+          message: 'Passkey registration challenge is missing, expired, or already used.',
+        })
+        return
+      }
+      const credentialId = typeof parsed.value.id === 'string'
+        ? parsed.value.id
+        : typeof parsed.value.rawId === 'string'
+          ? parsed.value.rawId
+          : typeof parsed.value.credentialId === 'string'
+            ? parsed.value.credentialId
+            : undefined
+      const attestationObject = typeof nested.attestationObject === 'string' ? nested.attestationObject : undefined
+      const authenticatorData = typeof nested.authenticatorData === 'string' ? nested.authenticatorData : undefined
+      const publicKeySpki = typeof nested.publicKeySpki === 'string'
+        ? nested.publicKeySpki
+        : typeof nested.publicKey === 'string'
+          ? nested.publicKey
+          : undefined
+      const publicKeyCose = typeof nested.publicKeyCose === 'string' ? nested.publicKeyCose : undefined
+      const publicKeyAlgorithm = typeof nested.publicKeyAlgorithm === 'number' ? nested.publicKeyAlgorithm : undefined
+      const transports = Array.isArray(nested.transports)
+        ? (nested.transports as readonly string[])
+        : Array.isArray(parsed.value.transports)
+          ? (parsed.value.transports as readonly string[])
+          : undefined
+
+      const verified = verifyPasskeyRegistration({
+        expectedChallenge: consumed,
+        ...(credentialId === undefined ? {} : { credentialId }),
+        clientDataJSON,
+        ...(attestationObject === undefined ? {} : { attestationObject }),
+        ...(authenticatorData === undefined ? {} : { authenticatorData }),
+        ...(publicKeySpki === undefined ? {} : { publicKeySpki }),
+        ...(publicKeyCose === undefined ? {} : { publicKeyCose }),
+        ...(publicKeyAlgorithm === undefined ? {} : { publicKeyAlgorithm }),
+        ...(transports === undefined ? {} : { transports }),
+      })
+      if (!verified.ok) {
+        writeError(res, 400, { code: verified.code, message: verified.message })
+        return
+      }
+
+      const currentEpoch = getUserAuthEpoch(identity.username)
+      if (sessions.getByPublicId(identity.publicId) === undefined) {
+        writeError(res, 401, { code: 'SESSION_REVOKED', message: 'Session is no longer active.' })
+        return
+      }
+      const stored = sessions.registerPasskey({
+        credentialId: verified.credentialId,
+        username: identity.username,
+        publicKeySpki: verified.publicKeySpki,
+        algorithm: verified.algorithm,
+        signCount: verified.signCount,
+        label: sanitizePasskeyLabel(parsed.value.label),
+        transports: verified.transports,
+        authEpoch: currentEpoch,
+      })
+      if (stored === undefined) {
+        writeError(res, 409, { code: 'PASSKEY_ALREADY_EXISTS', message: 'This passkey credential is already registered.' })
+        return
+      }
+      const body: PasskeyRegistrationVerifyResponse = {
+        ok: true,
+        passkey: {
+          credentialId: stored.credentialId,
+          label: stored.label,
+          algorithm: stored.algorithm,
+          signCount: stored.signCount,
+          transports: stored.transports,
+          authEpoch: stored.authEpoch,
+          createdAt: stored.createdAt,
+          lastUsedAt: stored.lastUsedAt,
+        },
+      }
+      writeJson(res, 200, body)
+    },
+  }), 'authentication-session: /auth/passkeys/register/verify')
+
+  // Unauthenticated login ceremony: POST /auth/passkeys/login/options
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/auth/passkeys/login/options',
+    auth: resolvePasskeyLoginAuthPolicy,
+    handler: async (req, res) => {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { ...SECURITY_HEADERS, allow: 'POST' })
+        res.end()
+        return
+      }
+      if (!(await credentials.hasUsers())) {
+        writeError(res, 503, {
+          code: 'AUTH_NOT_INITIALIZED',
+          message: 'No user accounts configured. Run "dsh auth set-user <username>" on the host.',
+        })
+        return
+      }
+      const parsed = await readOptionalJsonBody(req, MAX_PASSKEY_JSON_BYTES)
+      if (!parsed.ok) {
+        writeError(res, parsed.status, { code: parsed.code, message: parsed.message })
+        return
+      }
+      const rawUsername = typeof parsed.value.username === 'string' ? parsed.value.username : undefined
+      const normalizedUser = rawUsername !== undefined && rawUsername.trim().length > 0
+        ? normalizeUsername(rawUsername)
+        : undefined
+      const ip = readIpAddress(req)
+      const retryAfter = rateLimiter.checkBlocked(ip, normalizedUser)
+      if (retryAfter > 0) {
+        writeError(
+          res,
+          429,
+          {
+            code: 'RATE_LIMITED',
+            message: `Too many failed login attempts. Retry in ${String(retryAfter)} seconds.`,
+            retryAfterSeconds: retryAfter,
+          },
+          { 'retry-after': String(retryAfter) },
+        )
+        return
+      }
+      const { rpId, expectedOrigins } = resolvePasskeyContext(req)
+      const passkeys = rawUsername !== undefined && rawUsername.trim().length > 0
+        ? (normalizedUser !== undefined ? sessions.listPasskeys(normalizedUser) : [])
+        : sessions.listPasskeys()
+      const pending = passkeyChallenges.create({
+        purpose: 'login',
+        rpId,
+        expectedOrigins,
+        ...(normalizedUser === undefined ? {} : { username: normalizedUser }),
+      })
+      const options = buildPasskeyLoginOptions({
+        challenge: pending,
+        allowCredentials: passkeys.map(item => ({
+          type: 'public-key',
+          id: item.credentialId,
+          ...(item.transports.length > 0 ? { transports: item.transports } : {}),
+        })),
+      })
+      writeJson(res, 200, options)
+    },
+  }), 'authentication-session: /auth/passkeys/login/options')
+
+  // Unauthenticated login ceremony: POST /auth/passkeys/login/verify
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/auth/passkeys/login/verify',
+    auth: resolvePasskeyLoginAuthPolicy,
+    handler: async (req, res) => {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { ...SECURITY_HEADERS, allow: 'POST' })
+        res.end()
+        return
+      }
+      if (!(await credentials.hasUsers())) {
+        writeError(res, 503, {
+          code: 'AUTH_NOT_INITIALIZED',
+          message: 'No user accounts configured. Run "dsh auth set-user <username>" on the host.',
+        })
+        return
+      }
+      const parsed = await readJsonBody(req, MAX_PASSKEY_JSON_BYTES)
+      if (!parsed.ok) {
+        writeError(res, parsed.status, { code: parsed.code, message: parsed.message })
+        return
+      }
+      const ip = readIpAddress(req)
+      const ipRetryAfter = rateLimiter.checkBlocked(ip, undefined)
+      if (ipRetryAfter > 0) {
+        writeError(
+          res,
+          429,
+          {
+            code: 'RATE_LIMITED',
+            message: `Too many failed login attempts. Retry in ${String(ipRetryAfter)} seconds.`,
+            retryAfterSeconds: ipRetryAfter,
+          },
+          { 'retry-after': String(ipRetryAfter) },
+        )
+        return
+      }
+      const nested = isPlainObject(parsed.value.response) ? parsed.value.response : parsed.value
+      const credentialId = typeof parsed.value.id === 'string'
+        ? parsed.value.id.trim()
+        : typeof parsed.value.rawId === 'string'
+          ? parsed.value.rawId.trim()
+          : typeof parsed.value.credentialId === 'string'
+            ? parsed.value.credentialId.trim()
+            : ''
+      const clientDataJSON = typeof nested.clientDataJSON === 'string' ? nested.clientDataJSON : ''
+      const authenticatorData = typeof nested.authenticatorData === 'string' ? nested.authenticatorData : ''
+      const signature = typeof nested.signature === 'string' ? nested.signature : ''
+      if (credentialId.length === 0 || clientDataJSON.length === 0 || authenticatorData.length === 0 || signature.length === 0) {
+        writeError(res, 400, {
+          code: 'INVALID_BODY',
+          message: 'id, clientDataJSON, authenticatorData, and signature are required.',
+        })
+        return
+      }
+      const parsedClientData = parseClientDataJson(clientDataJSON)
+      if (parsedClientData === undefined) {
+        writeError(res, 401, { code: 'INVALID_CLIENT_DATA', message: 'Malformed clientDataJSON.' })
+        return
+      }
+      const consumed = passkeyChallenges.consume(parsedClientData.parsed.challenge, 'login')
+      if (consumed === undefined) {
+        rateLimiter.recordFailure(ip, undefined)
+        writeError(res, 401, {
+          code: 'CHALLENGE_INVALID',
+          message: 'Passkey login challenge is missing, expired, or already used.',
+        })
+        return
+      }
+      const passkey = sessions.getPasskey(credentialId)
+      if (passkey === undefined || (consumed.username !== undefined && passkey.username !== consumed.username)) {
+        rateLimiter.recordFailure(ip, consumed.username)
+        writeError(res, 401, { code: 'INVALID_PASSKEY', message: 'Passkey authentication failed.' })
+        return
+      }
+      const userRetryAfter = rateLimiter.checkBlocked(ip, passkey.username)
+      if (userRetryAfter > 0) {
+        writeError(
+          res,
+          429,
+          {
+            code: 'RATE_LIMITED',
+            message: `Too many failed login attempts. Retry in ${String(userRetryAfter)} seconds.`,
+            retryAfterSeconds: userRetryAfter,
+          },
+          { 'retry-after': String(userRetryAfter) },
+        )
+        return
+      }
+      const user = await credentials.getUser(passkey.username)
+      if (user === undefined) {
+        rateLimiter.recordFailure(ip, passkey.username)
+        writeError(res, 401, { code: 'INVALID_PASSKEY', message: 'Passkey authentication failed.' })
+        return
+      }
+      const expectedAuthEpoch = getUserAuthEpoch(user.username)
+      const assertion = verifyPasskeyAssertion({
+        expectedChallenge: consumed,
+        clientDataJSON,
+        authenticatorData,
+        signature,
+        storedPublicKeySpki: passkey.publicKeySpki,
+        storedAlgorithm: passkey.algorithm,
+        storedSignCount: passkey.signCount,
+      })
+      if (!assertion.ok) {
+        rateLimiter.recordFailure(ip, user.username)
+        writeError(res, 401, { code: assertion.code, message: assertion.message })
+        return
+      }
+      const updated = sessions.updatePasskeySignCount(passkey.credentialId, passkey.signCount, assertion.newSignCount)
+      if (!updated) {
+        rateLimiter.recordFailure(ip, user.username)
+        writeError(res, 401, {
+          code: 'PASSKEY_SIGN_COUNT_INVALID',
+          message: 'Passkey assertion counter conflict detected.',
+        })
+        return
+      }
+      await issueAuthenticatedResponse(req, res, user.username, {
+        expectedPasswordChangedAt: user.passwordChangedAt,
+        expectedAuthEpoch,
+        secondFactorVerified: true,
+        ipAddress: ip,
+        passkeyId: passkey.credentialId,
+      })
+    },
+  }), 'authentication-session: /auth/passkeys/login/verify')
+
+  // Protected: GET /auth/passkeys
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: PASSKEYS_PREFIX_PATH,
+    auth: 'required',
+    handler: (req, res, peer) => {
+      if (req.method !== 'GET') {
+        res.writeHead(405, { ...SECURITY_HEADERS, allow: 'GET' })
+        res.end()
+        return
+      }
+      const identity = requireSessionIdentity(res, peer)
+      if (identity === undefined) return
+      const body: PasskeyListResponse = {
+        passkeys: sessions.listPasskeys(identity.username),
+        authEpoch: getUserAuthEpoch(identity.username),
+      }
+      writeJson(res, 200, body)
+    },
+  }), 'authentication-session: GET /auth/passkeys')
+
+  // Protected: DELETE /auth/passkeys/:credentialId
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'prefix',
+    path: PASSKEYS_PREFIX_PATH,
+    auth: 'required',
+    handler: async (req, res, peer) => {
+      if (req.method !== 'DELETE') {
+        res.writeHead(405, { ...SECURITY_HEADERS, allow: 'DELETE' })
+        res.end()
+        return
+      }
+      const identity = requireSessionIdentity(res, peer)
+      if (identity === undefined) return
+      const url = new URL(req.url ?? '/', 'http://dsh.invalid')
+      const rawId = url.pathname.startsWith(`${PASSKEYS_PREFIX_PATH}/`)
+        ? url.pathname.slice(PASSKEYS_PREFIX_PATH.length + 1)
+        : ''
+      let credentialId: string
+      try {
+        credentialId = decodeURIComponent(rawId)
+      } catch {
+        writeError(res, 400, { code: 'INVALID_CREDENTIAL_ID', message: 'Invalid passkey credential identifier.' })
+        return
+      }
+      if (credentialId.length === 0 || credentialId.includes('/')) {
+        writeError(res, 404, { code: 'PASSKEY_NOT_FOUND', message: 'Passkey credential not found.' })
+        return
+      }
+      const currentSession = sessions.getByPublicId(identity.publicId)
+      const deleted = sessions.deletePasskey(credentialId, identity.username)
+      if (!deleted) {
+        writeError(res, 404, { code: 'PASSKEY_NOT_FOUND', message: 'Passkey credential not found.' })
+        return
+      }
+      const revokeCurrent = currentSession?.passkeyId === credentialId || url.searchParams.get('revokeCurrent') === '1'
+      const linkedRevoked = sessions.revokeByPasskeyId(credentialId, identity.username)
+      const event = bumpUserAuthEpoch(identity.username, {
+        ...(revokeCurrent ? {} : { keepPublicId: identity.publicId }),
+        reason: 'passkey_revoked',
+      })
+      const allRevoked = [...new Set([...linkedRevoked, ...event.revokedSessionIds])]
+      for (const id of allRevoked) {
+        totpFlows.clearPendingSetup(id)
+        passkeyChallenges.clearForSession(id)
+      }
+      await peers.revoke(allRevoked)
+      const currentRevoked = revokeCurrent || allRevoked.includes(identity.publicId)
+      const extra: Record<string, string | string[]> = currentRevoked
+        ? { 'set-cookie': buildClearSessionCookies(readHeader(req.headers, 'cookie'), useSecureCookie()) }
+        : {}
+      const body: PasskeyDeleteResponse = {
+        ok: true,
+        credentialId,
+        authEpoch: event.authEpoch,
+        revokedSessions: allRevoked.length,
+        currentRevoked,
+      }
+      writeJson(res, 200, body, extra)
+    },
+  }), 'authentication-session: DELETE /auth/passkeys/:credentialId')
+
+  // Public web app manifest. Kept distant from other public routes so the
+  // fork allowlist window attributes this registration to its own path.
+  // Browsers request this file before a session cookie exists.
+  ctx.inject(['frontendStatic'], (scope) => {
+    scope.effect(() => scope.webServer.register({
+      kind: 'exact',
+      path: '/manifest.webmanifest',
+      auth: 'anonymous',
+      resource: request => scope.frontendStatic.readManifest(request),
+    }), 'authentication-session: manifest')
+  })
 }

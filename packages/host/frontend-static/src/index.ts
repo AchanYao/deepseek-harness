@@ -1,6 +1,7 @@
 /**
  * Serves public assets with conditional caching. Render the index for the admitted Peer without caching
  * it. HTTP requests require browser authentication and in-process callers supply the Peer.
+ * `frontendStatic.readManifest` serves the web app manifest for the login plugin's public route.
  * @see [What the server enforces](../README.md#what-the-server-enforces)
  * @module @deepseek-ai/dsh-host-frontend-static
  */
@@ -12,6 +13,20 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { PeerScope } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** Dist reader for the web app manifest. Present while frontend-static is mounted. */
+    frontendStatic: {
+      /**
+       * Read `manifest.webmanifest` from the dist root.
+       * @param request - the inbound request; only its method and signal are honored.
+       * @returns the manifest response, or 404 when the file is absent.
+       */
+      readManifest(request: Request): Promise<Response>
+    }
+  }
+}
 
 /** Stable Cordis plugin name. */
 export const name = 'frontend-static'
@@ -181,6 +196,17 @@ export function apply(ctx: Context, config: Config): void {
   const distIndex = config.distIndex
   const distRoot = dirname(distIndex)
   const etagCache = new Map<string, CachedEtagEntry>()
+  ctx.provide('frontendStatic', {
+    readManifest(request) {
+      const current = new URL(request.url)
+      const manifestUrl = new URL('/manifest.webmanifest', current.origin)
+      return serveStatic(new Request(manifestUrl, {
+        method: request.method,
+        headers: request.headers,
+        signal: request.signal,
+      }), distRoot, distIndex, etagCache)
+    },
+  })
   ctx.effect(() => {
     const dispose = ctx.webServer.registerFallback({
       auth: 'required',

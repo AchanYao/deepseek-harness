@@ -4,7 +4,18 @@ import type { FileSaveResult } from '@deepseek-ai/dsh-client-ui-file-actions/typ
 import type { DesktopChannelState, DesktopChannelChangeResult } from '@deepseek-ai/dsh-client-ui-settings-general/types'
 import type { DesktopShortcutInput, ShortcutConfigSnapshot, ShortcutSaveResult } from '@deepseek-ai/dsh-client-shortcuts/protocol'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import { DESKTOP_IPC, SCHEME, type DshDesktopProductApi, type DesktopUpdatePresentation } from './ipc.ts'
+import {
+  DESKTOP_IPC,
+  SCHEME,
+  type DesktopCloudHubBridge,
+  type DesktopDirectAttachBridge,
+  type DirectAttachPortEventMeta,
+  type DshDesktopProductApi,
+  type DesktopUpdatePresentation,
+} from './ipc.ts'
+import type { DesktopHubConfig, ResolvedDesktopHubConfig } from './cloud-hub-config.ts'
+import type { DirectAttachSessionHandle } from './direct-attach.ts'
+import type { LocalDshdStatus } from './local-dshd-status.ts'
 import { PLATFORM_IPC } from './platform-ipc.ts'
 import { markDocumentPlatform, syncWindowFullscreen } from './preload-platform.ts'
 import { syncNativeTheme } from './preload-theme.ts'
@@ -14,9 +25,46 @@ import { createDesktopBrowserBridge } from './preload-browser.ts'
 import type { FileDragHandle } from '@deepseek-ai/dsh-util-file-drag'
 import { createSharedTextureClientExport } from './shared-texture/preload.ts'
 
+function createCloudHubBridge(): DesktopCloudHubBridge {
+  return {
+    getConfig: () => ipcRenderer.invoke(DESKTOP_IPC.cloudHubConfigGet) as Promise<ResolvedDesktopHubConfig>,
+    setConfig: config => ipcRenderer.invoke(DESKTOP_IPC.cloudHubConfigSet, config) as Promise<DesktopHubConfig>,
+    getLocalDaemonStatus: () => ipcRenderer.invoke(DESKTOP_IPC.localDshdStatus) as Promise<LocalDshdStatus>,
+  }
+}
+
+function createDirectAttachBridge(): DesktopDirectAttachBridge {
+  return {
+    open: request => ipcRenderer.invoke(DESKTOP_IPC.directAttachOpen, request) as Promise<DirectAttachSessionHandle>,
+    close: sessionId => ipcRenderer.invoke(DESKTOP_IPC.directAttachClose, sessionId) as Promise<boolean>,
+    revokeAuthEpoch: minAuthEpoch => ipcRenderer.invoke(DESKTOP_IPC.directAttachRevokeEpoch, minAuthEpoch) as Promise<number>,
+    onPort(listener) {
+      const handle = (event: Electron.IpcRendererEvent, meta: DirectAttachPortEventMeta): void => {
+        const port = event.ports[0]
+        if (port !== undefined) listener(meta, port)
+      }
+      ipcRenderer.on(DESKTOP_IPC.directAttachPort, handle)
+      return () => { ipcRenderer.off(DESKTOP_IPC.directAttachPort, handle) }
+    },
+  }
+}
+
+function isAuthorizedCloudHubDocument(): boolean {
+  if (!process.isMainFrame) return false
+  const configured = process.env.DSH_CLOUD_HUB_URL?.trim()
+  if (configured === undefined || configured.length === 0) return false
+  try {
+    return new URL(configured).origin === location.origin
+  } catch (_err) {
+    return false
+  }
+}
+
 function createProductApi(): DshDesktopProductApi {
   return {
     protocolVersion: 1,
+    cloudHub: createCloudHubBridge(),
+    directAttach: createDirectAttachBridge(),
     fileActions: {
       save: request => ipcRenderer.invoke(DESKTOP_IPC.fileSave, request) as Promise<FileSaveResult>,
       readClipboardImage: url => ipcRenderer.invoke(DESKTOP_IPC.clipboardImageRead, url) as
@@ -131,7 +179,15 @@ markDocumentPlatform()
 syncWindowFullscreen()
 syncNativeTheme()
 // Main-process IPC also verifies the owning window and top frame.
-contextBridge.exposeInMainWorld('dshDesktop', location.protocol === `${SCHEME}:` && location.hostname === 'app' && process.isMainFrame ? createProductApi() : { protocolVersion: 1 })
+const isLocalProductDocument = location.protocol === `${SCHEME}:` && location.hostname === 'app' && process.isMainFrame
+contextBridge.exposeInMainWorld(
+  'dshDesktop',
+  isLocalProductDocument
+    ? createProductApi()
+    : isAuthorizedCloudHubDocument()
+      ? { protocolVersion: 1, cloudHub: createCloudHubBridge(), directAttach: createDirectAttachBridge() }
+      : { protocolVersion: 1 },
+)
 
 if (location.protocol === `${SCHEME}:` && location.hostname === 'app') {
   contextBridge.exposeInMainWorld('__DSH_LOCALE__', {

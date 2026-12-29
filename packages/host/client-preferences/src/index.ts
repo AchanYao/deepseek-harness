@@ -12,7 +12,20 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import { clientPreferencesDomainSpec, type ClientPreferenceRecord } from './spec.ts'
 
-export { clientPreferenceRecordSchema, clientPreferencesDomainSpec, type ClientPreferenceRecord } from './spec.ts'
+export {
+  clientPreferenceRecordSchema,
+  clientPreferencesDomainSpec,
+  clientPreferencesGlobalSchema,
+  type ClientPreferenceRecord,
+  type ClientPreferencesGlobal,
+} from './spec.ts'
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /** Emitted after every accepted preference mutation advancing the Hub monotonic `serverRev`. */
+    'client-preferences/changed'(event: ClientPreferencesChangedEvent): void
+  }
+}
 
 /** Cordis plugin name. */
 export const name = 'client-preferences'
@@ -52,6 +65,8 @@ export interface PreferenceWriteStamp {
 export interface ClientPreferencesBootstrap {
   /** Document-relative HTTP endpoint for subsequent batched mutations. */
   readonly endpoint: string
+  /** Strictly monotonic Hub integer revision of this snapshot. */
+  readonly serverRev: number
   /** Current live preference values keyed by storage key. */
   readonly values: Readonly<Record<string, string>>
   /** Keys explicitly removed on the Host so stale browser caches do not resurrect them. */
@@ -60,10 +75,56 @@ export interface ClientPreferencesBootstrap {
   readonly stamps?: Readonly<Record<string, PreferenceWriteStamp>>
 }
 
+/** Authoritative snapshot returned by `GET /api/client-prefs` and `409 Conflict` payloads. */
+export interface ClientPreferencesSnapshot {
+  /** Strictly monotonic Hub integer revision of this snapshot. */
+  readonly serverRev: number
+  /** Current live preference values keyed by storage key. */
+  readonly values: Readonly<Record<string, string>>
+  /** Keys explicitly removed on the Host so stale browser caches do not resurrect them. */
+  readonly deleted: readonly string[]
+  /** Per-key write stamps for causal and out-of-order reconciliation. */
+  readonly stamps: Readonly<Record<string, PreferenceWriteStamp>>
+}
+
+/** Structured response returned on accepted `PATCH`, `POST`, or `PUT` preference writes. */
+export interface ClientPreferencesMutationResponse {
+  /** Always `true` on an accepted request. */
+  readonly ok: true
+  /** Authoritative Hub `serverRev` after this request (incremented when `updated === true`). */
+  readonly serverRev: number
+  /** Whether at least one mutation advanced state and incremented `serverRev`. */
+  readonly updated: boolean
+}
+
+/** Structured HTTP `409 Conflict` body returned when `expectedServerRev` / `If-Match` is stale. */
+export interface ClientPreferencesConflictBody extends ClientPreferencesSnapshot {
+  /** Machine-readable conflict error code (`'server-rev-conflict'`). */
+  readonly code: 'server-rev-conflict'
+  /** Diagnostic explanation including expected and current revisions. */
+  readonly message: string
+  /** Stale `expectedServerRev` supplied by the caller. */
+  readonly expectedServerRev: number
+}
+
+/** Event emitted on `client-preferences/changed` after every accepted revision increment. */
+export interface ClientPreferencesChangedEvent {
+  /** Newly committed strictly monotonic Hub `serverRev`. */
+  readonly serverRev: number
+  /** Keys whose values were set or updated in this revision. */
+  readonly updatedKeys: readonly string[]
+  /** Keys marked deleted in this revision. */
+  readonly removedKeys: readonly string[]
+  /** Unix epoch milliseconds when this revision was committed. */
+  readonly updatedAt: number
+}
+
 interface ParsedPatchBody {
   readonly set: readonly (readonly [string, string])[]
   readonly remove: readonly string[]
   readonly stamps: ReadonlyMap<string, PreferenceWriteStamp>
+  readonly expectedServerRev?: number
+  readonly replaceAllLive?: boolean
 }
 
 type BodyReadOutcome =
@@ -75,19 +136,82 @@ type PatchParseOutcome =
   | { readonly ok: false; readonly status: 400 | 413; readonly code: string; readonly message: string }
 
 type MutationOutcome =
-  | { readonly ok: true }
+  | { readonly ok: true; readonly serverRev: number; readonly updated: boolean }
+  | {
+    readonly ok: false
+    readonly status: 409
+    readonly code: 'server-rev-conflict'
+    readonly message: string
+    readonly expectedServerRev: number
+    readonly snapshot: ClientPreferencesSnapshot
+  }
   | { readonly ok: false; readonly status: 413 | 503; readonly code: string; readonly message: string }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+const IF_MATCH_REV_PATTERN = /^(?:W\/)?"?(?:rev-)?([0-9]+)"?$/u
+
+/**
+ * Format a Hub `serverRev` integer as a strong HTTP `ETag` header value (`"rev-<n>"`).
+ * @param serverRev - Non-negative monotonic revision integer.
+ * @returns Quoted HTTP ETag string.
+ */
+export function formatServerRevEtag(serverRev: number): string {
+  return `"rev-${String(serverRev)}"`
+}
+
+/**
+ * Parse an HTTP `If-Match` header carrying a Hub `serverRev` precondition (`"rev-<n>"`, `"<n>"`, or `*`).
+ * @param headerValue - Raw HTTP `If-Match` header value, if present.
+ * @returns Parsed expected revision (`undefined` when wildcard/absent) or structured 400 error.
+ */
+export function parseIfMatchServerRev(
+  headerValue: string | string[] | undefined,
+): { readonly ok: true; readonly expectedServerRev: number | undefined }
+  | { readonly ok: false; readonly status: 400; readonly code: string; readonly message: string } {
+  const raw = Array.isArray(headerValue) ? headerValue[0] : headerValue
+  if (raw === undefined) return { ok: true, expectedServerRev: undefined }
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed === '*') {
+    return { ok: true, expectedServerRev: undefined }
+  }
+  const match = IF_MATCH_REV_PATTERN.exec(trimmed)
+  if (match === null) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'invalid-if-match',
+      message: 'If-Match header must be "*", "<rev>", or "rev-<rev>"',
+    }
+  }
+  const rev = Number(match[1])
+  if (!Number.isSafeInteger(rev) || rev < 0) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'invalid-if-match',
+      message: 'If-Match revision must be a non-negative safe integer',
+    }
+  }
+  return { ok: true, expectedServerRev: rev }
+}
+
+function sendJson(
+  res: ServerResponse,
+  status: number,
+  payload: unknown,
+  extraHeaders: Readonly<Record<string, string>> = {},
+): void {
   res.statusCode = status
   res.setHeader('content-type', 'application/json; charset=utf-8')
   res.setHeader('cache-control', 'no-store')
+  for (const [headerName, headerValue] of Object.entries(extraHeaders)) {
+    res.setHeader(headerName, headerValue)
+  }
   res.end(JSON.stringify(payload))
 }
 
 function sendMethodNotAllowed(res: ServerResponse): void {
   res.statusCode = 405
-  res.setHeader('allow', 'GET, PATCH, POST')
+  res.setHeader('allow', 'GET, PATCH, POST, PUT')
   res.end()
 }
 
@@ -148,7 +272,13 @@ async function readBoundedBody(req: IncomingMessage): Promise<BodyReadOutcome> {
   return { ok: true, text: Buffer.concat(chunks).toString('utf8') }
 }
 
-function parsePatchBody(rawText: string): PatchParseOutcome {
+function parsePatchBody(
+  rawText: string,
+  method: string,
+  ifMatchHeader: string | string[] | undefined,
+): PatchParseOutcome {
+  const ifMatch = parseIfMatchServerRev(ifMatchHeader)
+  if (!ifMatch.ok) return ifMatch
   let parsed: unknown
   try {
     parsed = JSON.parse(rawText)
@@ -158,14 +288,44 @@ function parsePatchBody(rawText: string): PatchParseOutcome {
   if (!isPlainObject(parsed)) {
     return { ok: false, status: 400, code: 'invalid-body', message: 'request body must be a JSON object' }
   }
+  let bodyExpectedRev: number | undefined
+  if (parsed['expectedServerRev'] !== undefined) {
+    const rawRev = parsed['expectedServerRev']
+    if (typeof rawRev !== 'number' || !Number.isSafeInteger(rawRev) || rawRev < 0) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'invalid-expected-server-rev',
+        message: 'expectedServerRev must be a non-negative safe integer',
+      }
+    }
+    bodyExpectedRev = rawRev
+  }
+  if (
+    bodyExpectedRev !== undefined
+    && ifMatch.expectedServerRev !== undefined
+    && bodyExpectedRev !== ifMatch.expectedServerRev
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'conflicting-expected-server-rev',
+      message: 'expectedServerRev in body conflicts with If-Match header',
+    }
+  }
+  const expectedServerRev = bodyExpectedRev ?? ifMatch.expectedServerRev
+
   const setEntries: [string, string][] = []
   const removeKeys: string[] = []
   const rawSet = parsed['set']
-  if (rawSet !== undefined) {
-    if (!isPlainObject(rawSet)) {
+  const rawValues = method === 'PUT' && rawSet === undefined ? parsed['values'] : undefined
+  const replaceAllLive = method === 'PUT' && rawValues !== undefined && parsed['replace'] === true
+  const effectiveSet = rawSet !== undefined ? rawSet : rawValues
+  if (effectiveSet !== undefined) {
+    if (!isPlainObject(effectiveSet)) {
       return { ok: false, status: 400, code: 'invalid-set', message: 'set must be a plain object of string values' }
     }
-    for (const [key, value] of Object.entries(rawSet)) {
+    for (const [key, value] of Object.entries(effectiveSet)) {
       if (!isValidKey(key)) {
         return { ok: false, status: 400, code: 'invalid-key', message: `invalid preference key: ${key.slice(0, 40)}` }
       }
@@ -213,7 +373,16 @@ function parsePatchBody(rawText: string): PatchParseOutcome {
   if (setEntries.length + removeKeys.length > MAX_OPS_PER_REQUEST) {
     return { ok: false, status: 400, code: 'too-many-ops', message: `at most ${String(MAX_OPS_PER_REQUEST)} mutations per request` }
   }
-  return { ok: true, value: { set: setEntries, remove: removeKeys, stamps } }
+  return {
+    ok: true,
+    value: {
+      set: setEntries,
+      remove: removeKeys,
+      stamps,
+      ...(expectedServerRev === undefined ? {} : { expectedServerRev }),
+      ...(replaceAllLive ? { replaceAllLive: true } : {}),
+    },
+  }
 }
 
 function resolveStoredStamp(
@@ -231,11 +400,8 @@ function resolveStoredStamp(
 function buildSnapshot(
   table: KvTable<string, ClientPreferenceRecord>,
   keyStamps: ReadonlyMap<string, PreferenceWriteStamp>,
-): {
-  readonly values: Record<string, string>
-  readonly deleted: string[]
-  readonly stamps: Record<string, PreferenceWriteStamp>
-} {
+  serverRev: number,
+): ClientPreferencesSnapshot {
   const values: Record<string, string> = {}
   const deleted: string[] = []
   const stamps: Record<string, PreferenceWriteStamp> = {}
@@ -244,16 +410,18 @@ function buildSnapshot(
     else values[key] = record.value
     stamps[key] = keyStamps.get(key) ?? { ts: record.updatedAt, seq: 0, tabId: '' }
   }
-  return { values, deleted, stamps }
+  return { serverRev, values, deleted, stamps }
 }
 
 function buildBootstrap(
   table: KvTable<string, ClientPreferenceRecord>,
   keyStamps: ReadonlyMap<string, PreferenceWriteStamp>,
+  serverRev: number,
 ): ClientPreferencesBootstrap {
-  const { values, deleted, stamps } = buildSnapshot(table, keyStamps)
+  const { values, deleted, stamps } = buildSnapshot(table, keyStamps, serverRev)
   return {
     endpoint: CLIENT_PREFS_ROUTE,
+    serverRev,
     values,
     deleted,
     stamps,
@@ -291,6 +459,16 @@ export async function apply(ctx: Context): Promise<void> {
   let closed = false
   let writeChain: Promise<void> = Promise.resolve()
 
+  const readCurrentServerRev = (): number => {
+    let rev = domain.global.get().serverRev
+    for (const [, record] of entries.entries()) {
+      if (record.serverRev !== undefined && record.serverRev > rev) {
+        rev = record.serverRev
+      }
+    }
+    return rev
+  }
+
   ctx.effect(() => () => {
     closed = true
     keyStamps.clear()
@@ -304,17 +482,30 @@ export async function apply(ctx: Context): Promise<void> {
     table.push({
       kind: 'global',
       name: CLIENT_PREFS_GLOBAL,
-      value: buildBootstrap(entries, keyStamps),
+      value: buildBootstrap(entries, keyStamps, readCurrentServerRev()),
     })
   })
 
   const enqueueMutation = async (patch: ParsedPatchBody): Promise<MutationOutcome> => {
-    let outcome: MutationOutcome = { ok: true }
+    let outcome: MutationOutcome = { ok: true, serverRev: 0, updated: false }
     const run = async (): Promise<void> => {
       if (closed) {
         outcome = { ok: false, status: 503, code: 'unavailable', message: 'client preferences store is closed' }
         return
       }
+      const currentRev = readCurrentServerRev()
+      if (patch.expectedServerRev !== undefined && patch.expectedServerRev !== currentRev) {
+        outcome = {
+          ok: false,
+          status: 409,
+          code: 'server-rev-conflict',
+          message: `Preferences revision conflict: expected serverRev ${String(patch.expectedServerRev)}, current serverRev ${String(currentRev)}`,
+          expectedServerRev: patch.expectedServerRev,
+          snapshot: buildSnapshot(entries, keyStamps, currentRev),
+        }
+        return
+      }
+
       const now = Date.now()
       const accepted = new Map<string, { readonly value: string | null; readonly stamp: PreferenceWriteStamp }>()
 
@@ -328,14 +519,26 @@ export async function apply(ctx: Context): Promise<void> {
         accepted.set(key, { value, stamp: effectiveStamp })
       }
 
+      const setKeySet = new Set<string>()
       for (const [key, value] of patch.set) {
+        setKeySet.add(key)
         considerMutation(key, value)
       }
       for (const key of patch.remove) {
         considerMutation(key, null)
       }
+      if (patch.replaceAllLive === true) {
+        for (const [key, record] of entries.entries()) {
+          if (record.value !== null && !setKeySet.has(key)) {
+            considerMutation(key, null)
+          }
+        }
+      }
 
-      if (accepted.size === 0) return
+      if (accepted.size === 0) {
+        outcome = { ok: true, serverRev: currentRev, updated: false }
+        return
+      }
 
       // Count existing live keys to enforce the ceiling strictly over non-stale mutations.
       let incomingNewLiveKeys = 0
@@ -357,17 +560,30 @@ export async function apply(ctx: Context): Promise<void> {
         }
       }
 
+      const nextRev = currentRev + 1
       const batch: Array<readonly [string, ClientPreferenceRecord]> = []
+      const updatedKeys: string[] = []
+      const removedKeys: string[] = []
       for (const [key, op] of accepted) {
-        batch.push([key, { value: op.value, updatedAt: now }])
+        batch.push([key, { value: op.value, updatedAt: now, serverRev: nextRev }])
+        if (op.value === null) removedKeys.push(key)
+        else updatedKeys.push(key)
       }
       if (batch.length > 0) {
         await entries.putMany(batch)
+        await domain.global.set({ serverRev: nextRev, updatedAt: now })
         for (const [key, op] of accepted) {
           keyStamps.set(key, op.stamp)
         }
       }
       await pruneOldestTombstones(entries, keyStamps, MAX_STORED_ENTRIES)
+      outcome = { ok: true, serverRev: nextRev, updated: true }
+      ctx.emit('client-preferences/changed', {
+        serverRev: nextRev,
+        updatedKeys,
+        removedKeys,
+        updatedAt: now,
+      })
     }
     const next = writeChain.then(run, run)
     writeChain = next
@@ -389,10 +605,13 @@ export async function apply(ctx: Context): Promise<void> {
           sendJson(res, 503, { code: 'unavailable', message: 'client preferences store is closed' })
           return
         }
-        sendJson(res, 200, buildSnapshot(entries, keyStamps))
+        const serverRev = readCurrentServerRev()
+        sendJson(res, 200, buildSnapshot(entries, keyStamps, serverRev), {
+          etag: formatServerRevEtag(serverRev),
+        })
         return
       }
-      if (req.method !== 'PATCH' && req.method !== 'POST') {
+      if (req.method !== 'PATCH' && req.method !== 'POST' && req.method !== 'PUT') {
         sendMethodNotAllowed(res)
         return
       }
@@ -406,17 +625,36 @@ export async function apply(ctx: Context): Promise<void> {
         sendJson(res, rawBody.status, { code: rawBody.code, message: rawBody.message })
         return
       }
-      const parsed = parsePatchBody(rawBody.text)
+      const parsed = parsePatchBody(rawBody.text, req.method, req.headers['if-match'])
       if (!parsed.ok) {
         sendJson(res, parsed.status, { code: parsed.code, message: parsed.message })
         return
       }
       const applied = await enqueueMutation(parsed.value)
       if (!applied.ok) {
+        if (applied.status === 409) {
+          const conflictBody: ClientPreferencesConflictBody = {
+            code: applied.code,
+            message: applied.message,
+            expectedServerRev: applied.expectedServerRev,
+            ...applied.snapshot,
+          }
+          sendJson(res, 409, conflictBody, {
+            etag: formatServerRevEtag(applied.snapshot.serverRev),
+          })
+          return
+        }
         sendJson(res, applied.status, { code: applied.code, message: applied.message })
         return
       }
-      sendJson(res, 200, { ok: true })
+      const body: ClientPreferencesMutationResponse = {
+        ok: true,
+        serverRev: applied.serverRev,
+        updated: applied.updated,
+      }
+      sendJson(res, 200, body, {
+        etag: formatServerRevEtag(applied.serverRev),
+      })
     },
   }), `client-preferences: ${CLIENT_PREFS_PATH}`)
 }
