@@ -273,11 +273,13 @@ export type SidebarRootInjected = {
   }
 }
 
-/** Reactive occupancy share for `sidebar.sections`. */
+/** Reactive occupancy share for `sidebar.sections` and panel trailing slots. */
 export type SidebarSectionsInjected = {
   hooks: {
     /** Whether `sidebar.sections` has registrations. */
     sectionEntries: ObservableSnapshot<boolean>
+    /** Panel ids that currently have a `sidebar.panellist.trailing` registration. */
+    panelTrailingIds: ObservableSnapshot<ReadonlySet<string>>
   }
 }
 

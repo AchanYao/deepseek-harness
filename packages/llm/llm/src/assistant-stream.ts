@@ -91,6 +91,51 @@ function snapshotChunk(chunk: StreamChunk): StreamChunk {
   return snapshot
 }
 
+function hasOnlyOwnEnumerableKeys(chunk: object, expectedCount: number): boolean {
+  if (Object.keys(chunk).length !== expectedCount) return false
+  if (Object.getOwnPropertyNames(chunk).length !== expectedCount) return false
+  if (Object.getOwnPropertySymbols(chunk).length !== 0) return false
+  return true
+}
+
+function detachAndFreezeChunk(time: number, raw: StreamChunk): { readonly chunk: StreamChunk; readonly timed: TimedStreamChunk } {
+  const candidate: unknown = raw
+  if (candidate !== null && typeof candidate === 'object' && Object.getPrototypeOf(candidate) === Object.prototype) {
+    const type = (raw as { type?: unknown }).type
+    if ((type === 'text-delta' || type === 'reasoning-delta') && hasOnlyOwnEnumerableKeys(raw, 3)) {
+      const c = raw as { index?: unknown; text?: unknown }
+      const idx = c.index
+      const text = c.text
+      if (typeof idx === 'number' && Number.isFinite(idx) && (idx !== 0 || 1 / idx > 0) && typeof text === 'string') {
+        const chunk = Object.freeze({ type, index: idx, text }) as StreamChunk
+        return { chunk, timed: Object.freeze({ time, chunk }) }
+      }
+    } else if (type === 'tool-call-delta') {
+      const c = raw as { index?: unknown; id?: unknown; name?: unknown; argumentsDelta?: unknown }
+      const hasName = Object.hasOwn(c, 'name')
+      if (hasOnlyOwnEnumerableKeys(raw, hasName ? 5 : 4)) {
+        const idx = c.index
+        const id = c.id
+        const args = c.argumentsDelta
+        const name = hasName ? c.name : undefined
+        if (typeof idx === 'number' && Number.isFinite(idx) && (idx !== 0 || 1 / idx > 0)
+          && typeof id === 'string'
+          && typeof args === 'string'
+          && (!hasName || typeof name === 'string')) {
+          const chunk = Object.freeze(
+            hasName
+              ? { type: 'tool-call-delta', index: idx, id, name, argumentsDelta: args }
+              : { type: 'tool-call-delta', index: idx, id, argumentsDelta: args },
+          ) as StreamChunk
+          return { chunk, timed: Object.freeze({ time, chunk }) }
+        }
+      }
+    }
+  }
+  const chunk = snapshotChunk(raw)
+  return { chunk, timed: freezeTimedChunk(time, chunk) }
+}
+
 function freezeTimedChunk(time: number, chunk: StreamChunk): TimedStreamChunk {
   for (const field of Object.values(chunk)) {
     if (field !== null && typeof field === 'object') return deepFreeze({ time, chunk })
@@ -115,8 +160,7 @@ export class AssistantStreamAccumulator {
    */
   push(value: TimedStreamChunk): TimedStreamChunk {
     const time = safeTime(value.time)
-    const chunk = snapshotChunk(value.chunk)
-    const timed = freezeTimedChunk(time, chunk)
+    const { chunk, timed } = detachAndFreezeChunk(time, value.chunk)
     const previous = this.records.at(-1)
     switch (chunk.type) {
       case 'text-delta':

@@ -1,7 +1,7 @@
-/** Turn changes use a compact single-file card or a header with a folded file list. */
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+/** Turn changes use a compact single-file card or a default-collapsed single-line header with a file list. */
+import { memo, useCallback, useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
-import { FileTypeIcon, HoverCard, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { FileTypeIcon, HoverCard, IconChevronDownOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, SessionStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { changesDiffUrl, type ChangesSummary } from '../changes.ts'
 import type { DeliverablesInjected } from './Deliverables.tsx'
@@ -14,8 +14,7 @@ import css from './ChangedFiles.module.css'
 type PreviewProps = Pick<InjectFace<DeliverablesInjected>, 'useChangesDiff' | 'loadChangesDiff'>
   & Pick<SessionStandardProps, 'sessionId'>
 
-/** Rows shown before the fold; the design's summary height for a closing message. */
-const COLLAPSED_ROWS = 4
+type ChangedFileEntry = ChangesSummary['files'][number]
 
 const GROUPED = new Intl.NumberFormat('en-US')
 
@@ -27,10 +26,53 @@ function Counts({ added, deleted, t }: { added: number; deleted: number } & Prop
   </>
 }
 
+/** Per-file status text or line-count pair. */
+function FileStat({ binary, oversized, added, deleted, t }: {
+  binary?: boolean | undefined
+  oversized?: boolean | undefined
+  added: number
+  deleted: number
+} & PropsLocale<typeof NS>) {
+  if (binary === true) return t('changes.binary')
+  if (oversized === true) return t('changes.oversized')
+  return <Counts t={t} added={added} deleted={deleted} />
+}
+
+/** One expandable file entry with 500ms hover diff preview and click-to-review action. */
+const ChangedFileRow = memo(function ChangedFileRow({
+  file, index, cwd, seq, cardRef, pathDescriptionId, sessionId, openReview, useChangesDiff, loadChangesDiff, t,
+}: {
+  file: ChangedFileEntry
+  index: number
+  cwd: string
+  seq: number
+  cardRef: RefObject<HTMLDivElement | null>
+  pathDescriptionId: string
+  openReview: (index: number) => void
+} & PropsLocale<typeof NS> & PreviewProps) {
+  const handleClick = useCallback((): void => { openReview(index) }, [openReview, index])
+  const resolvedPath = resolveWorkspacePath(cwd, file.path)
+  return <li>
+    <HoverCard variant="preview" widthAnchorRef={cardRef} openDelayMs={500}
+      content={<ChangedFilePreview sessionId={sessionId} seq={seq} index={index}
+        display={resolvedPath} useChangesDiff={useChangesDiff} loadChangesDiff={loadChangesDiff} t={t} />}
+      anchor={<button type="button" className={css.row}
+        aria-label={t('changes.viewDiff', { name: file.display })}
+        aria-describedby={`${pathDescriptionId}-${index}`}
+        onClick={handleClick}>
+        <span className={css.path}>{file.display}</span>
+        <span className={css.counts}>
+          <FileStat t={t} binary={file.binary} oversized={file.oversized} added={file.added} deleted={file.deleted} />
+        </span>
+      </button>} />
+    <span id={`${pathDescriptionId}-${index}`} hidden>{resolvedPath}</span>
+  </li>
+})
+
 /**
- * Render one turn's changed files. The header opens the turn's review in the
- * right Sidebar on its first file. A single file uses only the header; it and
- * multi-file rows preview their comparison after a 500ms hover.
+ * Render one turn's changed files. A single file renders a direct review header with a 500ms hover preview.
+ * Multiple files collapse by default into a compact single-line header that toggles the file list; each row
+ * preserves its 500ms hover preview and opens the turn's review in the right Sidebar.
  * @param props - the recorded summary, the review opener, and localized copy.
  * @returns the card.
  */
@@ -42,66 +84,79 @@ export function ChangedFiles({ changes, openReview, t, sessionId, useChangesDiff
 } & PropsLocale<typeof NS> & PreviewProps) {
   const cardRef = useRef<HTMLDivElement>(null)
   const pathDescriptionId = useId()
+  const listId = useId()
   const [expanded, setExpanded] = useState(false)
+  const openSingleReview = useCallback((): void => { openReview(0) }, [openReview])
+  const toggleExpanded = useCallback((): void => { setExpanded(value => !value) }, [])
   const singleFile = changes.total === 1 ? changes.files[0] : undefined
-  const foldable = changes.files.length > COLLAPSED_ROWS
-  const rows = foldable && !expanded ? changes.files.slice(0, COLLAPSED_ROWS) : changes.files
-  const header = <button type="button" className={css.header}
-    aria-label={singleFile === undefined ? t('changes.openReview') : t('changes.viewDiff', { name: singleFile.display })}
-    aria-describedby={singleFile === undefined ? undefined : pathDescriptionId}
-    onClick={() => { openReview(0) }}>
-    <span className={css.tile}>
-      {singleFile === undefined ? <FileTypeIcon kind="code" size={20} /> : <FileTypeIcon path={singleFile.path} size={20} />}
-    </span>
-    <span className={css.titles}>
-      <span className={css.title}>{singleFile === undefined
-        ? t('changes.title', { count: String(changes.total) })
-        : t('changes.singleTitle', { name: basename(singleFile.path) })}</span>
-      <span className={css.stat}>
-        <span className={css.statCounts}>{singleFile?.binary === true ? t('changes.binary')
-          : singleFile?.oversized === true ? t('changes.oversized')
-            : <Counts t={t} added={changes.added} deleted={changes.deleted} />}</span>
-        <span className={css.previewHint}>{t('presented.preview')}</span>
+  if (singleFile !== undefined) {
+    const resolvedPath = resolveWorkspacePath(changes.cwd, singleFile.path)
+    const header = <button type="button" className={css.header}
+      aria-label={t('changes.viewDiff', { name: singleFile.display })}
+      aria-describedby={pathDescriptionId}
+      onClick={openSingleReview}>
+      <span className={css.tile}>
+        <FileTypeIcon path={singleFile.path} size={20} />
       </span>
-    </span>
-  </button>
-  return <div ref={cardRef} className={css.card} data-changed-files data-turn-card data-single={singleFile !== undefined || undefined}>
-    {singleFile === undefined ? header : <>
+      <span className={css.titles}>
+        <span className={css.title}>{t('changes.singleTitle', { name: basename(singleFile.path) })}</span>
+        <span className={css.stat}>
+          <span className={css.statCounts}>
+            <FileStat t={t} binary={singleFile.binary} oversized={singleFile.oversized}
+              added={changes.added} deleted={changes.deleted} />
+          </span>
+          <span className={css.previewHint}>{t('presented.preview')}</span>
+        </span>
+      </span>
+    </button>
+    return <div ref={cardRef} className={css.card} data-changed-files data-turn-card data-single="true">
       <HoverCard variant="preview" widthAnchorRef={cardRef} openDelayMs={500} anchor={header}
         content={<ChangedFilePreview sessionId={sessionId} seq={changes.seq} index={0}
-          display={resolveWorkspacePath(changes.cwd, singleFile.path)} useChangesDiff={useChangesDiff}
+          display={resolvedPath} useChangesDiff={useChangesDiff}
           loadChangesDiff={loadChangesDiff} t={t} />} />
-      <span id={pathDescriptionId} hidden>{resolveWorkspacePath(changes.cwd, singleFile.path)}</span>
-    </>}
-    {singleFile === undefined && <ul className={css.list}>
-      {rows.map((file, index) => (
-        <li key={file.display}>
-          <HoverCard variant="preview" widthAnchorRef={cardRef} openDelayMs={500}
-            content={<ChangedFilePreview sessionId={sessionId} seq={changes.seq} index={index}
-              display={resolveWorkspacePath(changes.cwd, file.path)}
-              useChangesDiff={useChangesDiff} loadChangesDiff={loadChangesDiff} t={t} />}
-            anchor={<button type="button" className={css.row}
-              aria-label={t('changes.viewDiff', { name: file.display })}
-              aria-describedby={`${pathDescriptionId}-${index}`}
-              onClick={() => { openReview(index) }}>
-              <span className={css.path}>{file.display}</span>
-              <span className={css.counts}>
-                {file.binary === true ? t('changes.binary')
-                  : file.oversized === true ? t('changes.oversized')
-                    : <Counts t={t} added={file.added} deleted={file.deleted} />}
-              </span>
-            </button>} />
-          <span id={`${pathDescriptionId}-${index}`} hidden>{resolveWorkspacePath(changes.cwd, file.path)}</span>
-        </li>
+      <span id={pathDescriptionId} hidden>{resolvedPath}</span>
+    </div>
+  }
+  const hasList = changes.files.length > 0
+  return <div ref={cardRef} className={css.card} data-changed-files data-turn-card data-expanded={expanded || undefined}>
+    <button
+      type="button"
+      className={css.compactHeader}
+      aria-expanded={expanded}
+      aria-controls={hasList ? listId : undefined}
+      onClick={toggleExpanded}
+    >
+      <span className={css.compactMain}>
+        <span className={css.compactIcon} aria-hidden="true">
+          <FileTypeIcon kind="code" size={16} />
+        </span>
+        <span className={css.compactTitle}>{t('changes.title', { count: String(changes.total) })}</span>
+        <span className={css.compactStat}>
+          <Counts t={t} added={changes.added} deleted={changes.deleted} />
+        </span>
+      </span>
+      <span className={css.chevron} aria-hidden="true">
+        <IconChevronDownOutlineRegular />
+      </span>
+    </button>
+    {expanded && hasList && <ul id={listId} className={css.list}>
+      {changes.files.map((file, index) => (
+        <ChangedFileRow
+          key={file.display}
+          file={file}
+          index={index}
+          cwd={changes.cwd}
+          seq={changes.seq}
+          cardRef={cardRef}
+          pathDescriptionId={pathDescriptionId}
+          sessionId={sessionId}
+          openReview={openReview}
+          useChangesDiff={useChangesDiff}
+          loadChangesDiff={loadChangesDiff}
+          t={t}
+        />
       ))}
     </ul>}
-    {foldable && <button type="button" className={css.toggle}
-      aria-expanded={expanded}
-      aria-label={t(expanded ? 'changes.collapseAria' : 'changes.expandAria', { count: String(changes.files.length) })}
-      onClick={() => { setExpanded(value => !value) }}>
-      <span>{t(expanded ? 'changes.collapse' : 'changes.all', { count: String(changes.files.length) })}</span>
-      {expanded ? <IconChevronUpOutlineRegular /> : <IconChevronDownOutlineRegular />}
-    </button>}
   </div>
 }
 

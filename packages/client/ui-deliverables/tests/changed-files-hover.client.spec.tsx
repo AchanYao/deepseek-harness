@@ -28,6 +28,13 @@ function mount(fileCount = 2) {
     sessionId={sessionId} t={makeTranslate(en)} openReview={openReview}
     loadChangesDiff={loadChangesDiff}
     useChangesDiff={select => select(useSyncExternalStore(subscribe, getSnapshot))} />)
+  if (fileCount > 1) {
+    expect(screen.queryByRole('button', { name: 'View changes to main.ts' })).toBeNull()
+    const toggle = screen.getByRole('button', { name: new RegExp(`Edited ${String(fileCount)} files`) })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  }
   return { view, diffs, loadChangesDiff, openReview, row: screen.getByRole('button', { name: 'View changes to main.ts' }) }
 }
 

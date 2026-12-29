@@ -78,6 +78,18 @@ export function apply(ctx: ClientContext): void {
     getSnapshot: () => ctx.slots.entriesOfSlot('sidebar.sections').length > 0,
     subscribe: (listener: () => void) => ctx.slots.subscribe('sidebar.sections', listener),
   }
+  const panelTrailingIds = createSnapshotStore<ReadonlySet<string>>(new Set())
+  const syncPanelTrailingIds = (): void => {
+    const next = new Set<string>()
+    for (const { options } of ctx.slots.entriesOfSlot('sidebar.panellist.trailing')) {
+      if (typeof options.id === 'string' && options.id.length > 0) next.add(options.id)
+    }
+    const previous = panelTrailingIds.getSnapshot()
+    if (previous.size === next.size && [...next].every(id => previous.has(id))) return
+    panelTrailingIds.set(next)
+  }
+  ctx.effect(() => ctx.slots.subscribe('sidebar.panellist.trailing', syncPanelTrailingIds), 'ui-sidebar: panel trailing ids')
+  syncPanelTrailingIds()
 
   const injectProps = (): SidebarRootInjected & { hooks: SidebarRootInjected['hooks'] & SidebarSectionsInjected['hooks'] } => ({
     // The shell's New Session button rides the Workspace UI's shared action
@@ -86,7 +98,7 @@ export function apply(ctx: ClientContext): void {
     toggleSidebar: () => { ctx.layout.toggleSidebar() },
     selectPanel: (id) => { ctx.layout.selectPanel(id) },
     setPinned: panelPins.setPinned,
-    hooks: { panels, shortcuts: ctx.shortcuts.catalog, entryPins: panelPins.unpinned, entryActions, sectionEntries },
+    hooks: { panels, shortcuts: ctx.shortcuts.catalog, entryPins: panelPins.unpinned, entryActions, sectionEntries, panelTrailingIds },
   })
   ctx.slots.inject('sidebar', function* () {
     yield ctx.slots.registerFactory({

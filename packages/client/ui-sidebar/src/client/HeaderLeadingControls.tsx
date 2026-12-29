@@ -1,4 +1,5 @@
 /** Window-chrome controls for the fully hidden sidebar (frame shell.leading seat). */
+import { useEffect, useState } from 'react'
 import {
   IconNewChatOutlineRegular, IconPanelLeftOutlineRegular, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -21,17 +22,35 @@ export type HeaderLeadingControlsProps =
  * @param props - Injected sidebar actions, the global access Hook, and the sidebar locale seat.
  * @returns the sidebar toggle, plus New Session on Desktop while access allows `session/create`.
  */
+function useNarrowViewport(): boolean {
+  const [narrow, setNarrow] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 767px)').matches
+      : false,
+  )
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia('(max-width: 767px)')
+    const sync = (): void => { setNarrow(query.matches) }
+    sync()
+    query.addEventListener('change', sync)
+    return () => { query.removeEventListener('change', sync) }
+  }, [])
+  return narrow
+}
+
 export function HeaderLeadingControls({
   toggleSidebar, startSession, useRemoteAccess, useShortcuts, t,
 }: HeaderLeadingControlsProps) {
   // A page whose access snapshot excludes starting a Session keeps only the sidebar toggle here.
   const canStartSession = useRemoteAccess('session/create')
   const desktop = document.documentElement.hasAttribute('data-platform')
+  const narrow = useNarrowViewport()
   const shortcut = useShortcuts(rows => rows.find(row => row.id === 'sidebar.left.toggle'))
   const newShortcut = useShortcuts(rows => rows.find(row => row.id === 'session.new'))
   return (
     <div className={css.controls}>
-      <Tooltip label={t('toggle.open')} shortcutKeys={shortcut?.keys} delayMs={500}>
+      <Tooltip label={t('toggle.open')} shortcutKeys={shortcut?.keys} delayMs={500} disabled={narrow}>
         <button
           data-sidebar-opener
           type="button"
