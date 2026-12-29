@@ -55,12 +55,23 @@ export class SessionPeers {
     if (this.disposed) return undefined
     const deadline = Math.min(session.idleExpiresAt, session.absoluteExpiresAt)
     const existing = this.byPublicId.get(session.publicId)
-    if (existing !== undefined && existing.closing === undefined && !existing.peer.signal.aborted) {
-      if (deadline !== existing.expiresAt) {
-        existing.expiresAt = deadline
-        this.armTimer(existing)
+    if (deadline <= Date.now()) {
+      if (existing !== undefined) {
+        void this.handleExpired(existing)
+      } else {
+        this.onSessionExpired?.(session.publicId)
       }
-      return existing.peer
+      return undefined
+    }
+    if (existing !== undefined) {
+      if (existing.closing === undefined && !existing.peer.signal.aborted) {
+        if (deadline !== existing.expiresAt) {
+          existing.expiresAt = deadline
+          this.armTimer(existing)
+        }
+        return existing.peer
+      }
+      void this.teardownEntry(existing)
     }
     const peer = this.ctx.connection.createPeer({ principal: { kind: 'owner' } })
     const entry: LiveSessionEntry = {
@@ -152,6 +163,7 @@ export class SessionPeers {
     const delay = Math.min(remaining, MAX_TIMEOUT_MS)
     entry.timer = setTimeout(() => {
       entry.timer = undefined
+      if (entry.closing !== undefined || this.byPublicId.get(entry.publicId) !== entry) return
       if (entry.expiresAt - Date.now() > 0) {
         this.armTimer(entry)
         return
@@ -163,6 +175,7 @@ export class SessionPeers {
 
   private async handleExpired(entry: LiveSessionEntry): Promise<void> {
     if (entry.closing !== undefined) return
+    if (this.byPublicId.get(entry.publicId) !== entry) return
     this.onSessionExpired?.(entry.publicId)
     await this.teardownEntry(entry)
   }
@@ -173,8 +186,12 @@ export class SessionPeers {
       clearTimeout(entry.timer)
       entry.timer = undefined
     }
-    this.byPublicId.delete(entry.publicId)
-    this.byPeerId.delete(entry.peer.id)
+    if (this.byPublicId.get(entry.publicId) === entry) {
+      this.byPublicId.delete(entry.publicId)
+    }
+    if (this.byPeerId.get(entry.peer.id) === entry) {
+      this.byPeerId.delete(entry.peer.id)
+    }
 
     for (const socket of [...entry.sockets]) {
       socket.destroy()

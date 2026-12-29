@@ -448,6 +448,19 @@ input:-webkit-autofill:focus{-webkit-text-fill-color:var(--text);box-shadow:0 0 
     focusSafely(passwordInput);
   });
 
+  function resolveMountPrefix(){
+    var p = window.location.pathname || '/';
+    if(/\/auth\/login\/?$/.test(p)){
+      p = p.replace(/\/auth\/login\/?$/, '') || '/';
+    } else if(/\/index\.html$/.test(p)){
+      p = p.replace(/\/index\.html$/, '') || '/';
+    }
+    return p.endsWith('/') ? p : (p + '/');
+  }
+  var mountPrefix = resolveMountPrefix();
+  var loginEndpoint = mountPrefix + 'auth/login';
+  var totpEndpoint = mountPrefix + 'auth/login/totp';
+
   loginForm.addEventListener('submit', async function(ev){
     ev.preventDefault();
     const c = state.copy[lang];
@@ -455,7 +468,7 @@ input:-webkit-autofill:focus{-webkit-text-fill-color:var(--text);box-shadow:0 0 
     loginSubmit.disabled = true;
     loginSubmit.textContent = c.signingIn;
     try{
-      const res = await fetch('/auth/login', {
+      const res = await fetch(loginEndpoint, {
         method: 'POST',
         credentials: 'same-origin',
         headers: {'content-type': 'application/json'},
@@ -466,7 +479,7 @@ input:-webkit-autofill:focus{-webkit-text-fill-color:var(--text);box-shadow:0 0 
       });
       const data = await res.json().catch(function(){return {};});
       if(res.ok && data.status === 'authenticated'){
-        window.location.replace('/');
+        window.location.replace(mountPrefix);
         return;
       }
       if(res.ok && data.status === 'totp_required' && typeof data.challengeToken === 'string'){
@@ -500,7 +513,7 @@ input:-webkit-autofill:focus{-webkit-text-fill-color:var(--text);box-shadow:0 0 
     totpSubmit.disabled = true;
     totpSubmit.textContent = c.verifying;
     try{
-      const res = await fetch('/auth/login/totp', {
+      const res = await fetch(totpEndpoint, {
         method: 'POST',
         credentials: 'same-origin',
         headers: {'content-type': 'application/json'},
@@ -511,7 +524,7 @@ input:-webkit-autofill:focus{-webkit-text-fill-color:var(--text);box-shadow:0 0 
       });
       const data = await res.json().catch(function(){return {};});
       if(res.ok && data.status === 'authenticated'){
-        window.location.replace('/');
+        window.location.replace(mountPrefix);
         return;
       }
       if(data.code === 'CHALLENGE_INVALID'){

@@ -195,8 +195,7 @@ export class CredentialsStore {
     await writeSecureFile(this.credentialsPath, JSON.stringify(doc, null, 2) + '\n')
   }
 
-  private async loadOrCreateEncryptionKey(): Promise<Buffer> {
-    await ensureSecureDir(this.dataDir)
+  private async readExistingKey(): Promise<Buffer | undefined> {
     try {
       const encoded = (await readFile(this.keyPath, 'utf8')).trim()
       const key = Buffer.from(encoded, 'base64url')
@@ -205,11 +204,22 @@ export class CredentialsStore {
       }
       return key
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
     }
-    const key = randomBytes(KEY_BYTES)
-    await writeSecureFile(this.keyPath, key.toString('base64url') + '\n')
-    return key
+  }
+
+  private async loadOrCreateEncryptionKey(): Promise<Buffer> {
+    await ensureSecureDir(this.dataDir)
+    const existing = await this.readExistingKey()
+    if (existing !== undefined) return existing
+    return withFileLock(this.keyPath, async () => {
+      const locked = await this.readExistingKey()
+      if (locked !== undefined) return locked
+      const key = randomBytes(KEY_BYTES)
+      await writeSecureFile(this.keyPath, key.toString('base64url') + '\n')
+      return key
+    })
   }
 
   private async encryptSecret(plaintext: string): Promise<string> {
@@ -386,13 +396,13 @@ export class CredentialsStore {
   ): Promise<readonly string[]> {
     const username = normalizeUsername(rawUsername)
     if (username === undefined) throw new Error('Invalid username')
-    const encryptedSecret = await this.encryptSecret(secretBase32)
     const { codes, hashes } = generateRecoveryCodes()
     await ensureSecureDir(this.dataDir)
     await withFileLock(this.credentialsPath, async () => {
       const doc = await this.readDocument()
       const existing = doc.users[username]
       if (existing === undefined) throw new Error('User not found')
+      const encryptedSecret = await this.encryptSecret(secretBase32)
       const now = Date.now()
       await this.writeDocument({
         version: STORE_VERSION,
