@@ -73,6 +73,7 @@
    (ui-settings-general), which puts it after this row in document order. */
 :global([data-platform='darwin']) .headerLeading,
 :global([data-platform='darwin']) .headerUtilities,
+:global([data-platform='darwin']) .headerOverflow,
 :global([data-platform='darwin']) .headerCorner {
   -webkit-app-region: no-drag;
 }
@@ -203,18 +204,10 @@
   margin-left: 20px;
 }
 
-@container (max-width: 540px) {
+@container (max-width: 720px) {
   .headerMain {
     justify-content: flex-start;
     gap: 4px 8px;
-  }
-
-  .titleCluster {
-    flex: 1 1 120px;
-    overflow: visible;
-    mask-image: none;
-    margin: 0;
-    padding: 0;
   }
 
   .headerUtilities {
@@ -224,7 +217,32 @@
   }
 }
 
+@container (max-width: 540px) {
+  .titleCluster {
+    flex: 1 1 120px;
+    overflow: visible;
+    mask-image: none;
+    margin: 0;
+    padding: 0;
+  }
+}
+
 .headerUtilities:empty {
+  display: none;
+}
+
+/* Pin the session overflow menu ("...") beside the corner control so it never
+   orphans onto its own wrapped row when split-pane headers tighten. */
+.headerOverflow {
+  display: flex;
+  flex: none;
+  align-self: flex-start;
+  min-height: 30px;
+  align-items: center;
+  margin-left: 8px;
+}
+
+.headerOverflow:empty {
   display: none;
 }
 
@@ -316,6 +334,16 @@
   font-weight: 500;
   color: var(--dsw-alias-label-tertiary);
   cursor: pointer;
+}
+
+/* Match .tabs's 6px mobile top gap so .tab's negative top hit-area margin
+   never intrudes upward into .headerLeading (sidebar toggle). */
+@media (max-width: 767px) {
+  .tab {
+    min-height: 31px;
+    margin-top: -6px;
+    padding-top: 6px;
+  }
 }
 
 .tab::after {
@@ -771,16 +799,15 @@
   will-change: transform;
   /* Scroll anchoring never selects composer content as its anchor. */
   overflow-anchor: none;
-  /* Input mask (figma 1205:27463): transcript fades out under a FIXED 36px
-     band at the seat's top (the figma 24% of the resting ~150px composer),
-     solid below — px stops, not %, so a growing draft only widens the solid
-     region and the fade band never stretches. The 0px stop is bg-base at
-     zero alpha (not white, which the figma export hardcodes) so both themes
-     fade from their own base. */
+  /* Input mask (figma 1205:27463): feather the transcript above the composer
+     stack inside a 16px top padding band, then paint a solid opaque base from
+     16px downward so floating `conversation.input.dock` items never collide
+     visually with scrolled cards underneath. */
+  padding-top: 16px;
   background: linear-gradient(
     180deg,
     color-mix(in srgb, var(--dsw-alias-bg-base) 0%, transparent) 0px,
-    var(--dsw-alias-bg-base) 20px
+    var(--dsw-alias-bg-base) 16px
   );
 }
 
