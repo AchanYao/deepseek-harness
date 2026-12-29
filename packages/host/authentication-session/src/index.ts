@@ -25,7 +25,12 @@ import {
   PasswordWorkOverloadedError,
   normalizeUsername,
 } from './password.ts'
-import { DEFAULT_RATE_LIMIT_MAX_BUCKETS, LoginRateLimiter, TotpFlowStore } from './rate-limiter.ts'
+import {
+  DEFAULT_RATE_LIMIT_MAX_BUCKETS,
+  LoginRateLimiter,
+  TotpFlowStore,
+  type PendingTotpChallenge,
+} from './rate-limiter.ts'
 import { SessionPeers } from './session-peers.ts'
 import { SessionStore } from './session-store.ts'
 import { buildOtpAuthUri, generateTotpSecret, verifyTotpCode } from './totp.ts'
@@ -236,6 +241,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     resolved.maxQueuedPasswordChecks,
   )
   const totpFlows = new TotpFlowStore()
+  const userAuthEpoch = new Map<string, number>()
+  const getUserAuthEpoch = (username: string): number => userAuthEpoch.get(username) ?? 0
+  const bumpUserAuthEpoch = (username: string): number => {
+    const next = getUserAuthEpoch(username) + 1
+    userAuthEpoch.set(username, next)
+    return next
+  }
   const peers = new SessionPeers(ctx, resolved.logoutCloseTimeoutMs, (expiredPublicId) => {
     totpFlows.clearPendingSetup(expiredPublicId)
     try {
@@ -269,6 +281,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     passwordGate.dispose()
     rateLimiter.clear()
     totpFlows.clearAll()
+    userAuthEpoch.clear()
     await peers.disposeAll()
     sessions.close()
   }, 'authentication-session: lifecycle')
@@ -317,12 +330,59 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     return credentials.consumeRecoveryCode(user.username, code)
   }
 
-  /** Mint a fresh SQLite session after revoking any prior session cookie presented by the client. */
+  interface IssueAuthGuard {
+    readonly expectedPasswordChangedAt: number
+    readonly expectedAuthEpoch: number
+    readonly secondFactorVerified: boolean
+    readonly ipAddress: string
+    readonly challenge?: {
+      readonly token: string
+      readonly entry: PendingTotpChallenge
+    }
+  }
+
+  /**
+   * Re-validate credential generation, auth epoch, and optional single-use TOTP challenge
+   * atomically before minting a fresh SQLite session and revoking any prior cookie.
+   */
   async function issueAuthenticatedResponse(
     req: IncomingMessage,
     res: ServerResponse,
     username: string,
+    guard: IssueAuthGuard,
   ): Promise<void> {
+    const latestUser = await credentials.getUser(username)
+    const credentialStale = latestUser === undefined
+      || latestUser.passwordChangedAt !== guard.expectedPasswordChangedAt
+      || getUserAuthEpoch(username) !== guard.expectedAuthEpoch
+      || (!guard.secondFactorVerified && latestUser.totp?.enabled === true)
+      || (guard.challenge !== undefined && latestUser.totp?.enabled !== true)
+    if (credentialStale) {
+      if (guard.challenge !== undefined) {
+        totpFlows.consumeChallenge(guard.challenge.token, guard.ipAddress, undefined, guard.challenge.entry)
+        writeError(res, 401, { code: 'CHALLENGE_INVALID', message: 'Verification challenge expired. Sign in again.' })
+      } else {
+        writeError(res, 401, { code: 'INVALID_CREDENTIALS', message: 'Credentials changed during sign-in. Sign in again.' })
+      }
+      return
+    }
+    if (
+      guard.challenge !== undefined
+      && !totpFlows.consumeChallenge(guard.challenge.token, guard.ipAddress, undefined, guard.challenge.entry)
+    ) {
+      writeError(res, 401, { code: 'CHALLENGE_INVALID', message: 'Verification challenge expired. Sign in again.' })
+      return
+    }
+
+    // Create the new session synchronously in the same turn as the staleness and challenge checks
+    // so any subsequent password change or mass revocation cannot miss it.
+    rateLimiter.recordSuccess(guard.ipAddress, username)
+    const issued = sessions.createSession({
+      username,
+      ipAddress: guard.ipAddress,
+      userAgent: readHeader(req.headers, 'user-agent') ?? '',
+    })
+
     const secure = useSecureCookie()
     const rawCookieHeader = readHeader(req.headers, 'cookie')
     const priorToken = readSessionTokenFromCookie(rawCookieHeader, secure)
@@ -332,12 +392,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         totpFlows.clearPendingSetup(priorId)
         await peers.revoke([priorId])
       }
+      if (sessions.getByPublicId(issued.session.publicId) === undefined) {
+        writeError(res, 401, { code: 'SESSION_REVOKED', message: 'Session is no longer active.' })
+        return
+      }
     }
-    const issued = sessions.createSession({
-      username,
-      ipAddress: readIpAddress(req),
-      userAgent: readHeader(req.headers, 'user-agent') ?? '',
-    })
+
     const activeCookiePrefix = `${secure ? '__Host-dsh-session' : 'dsh-session'}=`
     const clearLegacy = buildClearSessionCookies(rawCookieHeader, secure)
       .filter(cookie => !cookie.startsWith(activeCookiePrefix))
@@ -393,9 +453,24 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })
 
   // Track upgraded WebSocket transports under their owning session for instant revocation kill.
+  // Fail closed when a session-owned peer was revoked, replaced, or aborted before this hook ran.
   ctx.on('webserver/upgrade', async (_request, socket, _head, peer, next) => {
-    if (peer !== undefined && peers.sessionForPeer(peer.id) !== undefined) {
-      peers.attachSocket(peer, socket)
+    if (peer !== undefined) {
+      if (peer.signal.aborted) {
+        socket.destroy()
+        return
+      }
+      if (peers.isSessionPeer(peer)) {
+        const identity = peers.sessionForPeer(peer.id)
+        if (identity === undefined || sessions.getByPublicId(identity.publicId) === undefined) {
+          if (identity !== undefined) void peers.revoke([identity.publicId])
+          socket.destroy()
+          return
+        }
+        if (!peers.attachSocket(peer, socket)) {
+          return
+        }
+      }
     }
     await next()
   })
@@ -523,6 +598,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         return
       }
 
+      const authEpochAtStart = normalizedUser === undefined ? undefined : getUserAuthEpoch(normalizedUser)
       const pwResult = await runBoundedPasswordWork(res, () => credentials.verifyUserPassword(rawUsername, rawPassword))
       if (!pwResult.ok) return
       const user = pwResult.value
@@ -531,13 +607,26 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         writeError(res, 401, { code: 'INVALID_CREDENTIALS', message: 'Invalid username or password.' })
         return
       }
+      const expectedAuthEpoch = authEpochAtStart ?? getUserAuthEpoch(user.username)
 
       if (user.totp?.enabled === true) {
         if (inlineTotp.length === 0) {
+          const latestUser = await credentials.getUser(user.username)
+          if (
+            latestUser === undefined
+            || latestUser.totp?.enabled !== true
+            || latestUser.passwordChangedAt !== user.passwordChangedAt
+            || getUserAuthEpoch(user.username) !== expectedAuthEpoch
+          ) {
+            writeError(res, 401, { code: 'INVALID_CREDENTIALS', message: 'Credentials changed during sign-in. Sign in again.' })
+            return
+          }
           const challenge = totpFlows.createChallenge({
             username: user.username,
             ipAddress: ip,
             userAgent: readHeader(req.headers, 'user-agent') ?? '',
+            passwordChangedAt: user.passwordChangedAt,
+            authEpoch: expectedAuthEpoch,
           })
           const body: LoginResponse = {
             status: 'totp_required',
@@ -553,10 +642,21 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           writeError(res, 401, { code: 'INVALID_TOTP', message: 'Invalid or expired verification code.' })
           return
         }
+        await issueAuthenticatedResponse(req, res, user.username, {
+          expectedPasswordChangedAt: user.passwordChangedAt,
+          expectedAuthEpoch,
+          secondFactorVerified: true,
+          ipAddress: ip,
+        })
+        return
       }
 
-      rateLimiter.recordSuccess(ip, user.username)
-      await issueAuthenticatedResponse(req, res, user.username)
+      await issueAuthenticatedResponse(req, res, user.username, {
+        expectedPasswordChangedAt: user.passwordChangedAt,
+        expectedAuthEpoch,
+        secondFactorVerified: false,
+        ipAddress: ip,
+      })
     },
   }), 'authentication-session: /auth/login')
 
@@ -583,46 +683,59 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         writeError(res, 400, { code: 'INVALID_BODY', message: 'challengeToken and code are required.' })
         return
       }
-      const challenge = totpFlows.getChallenge(challengeToken, ip)
+      const challenge = totpFlows.beginChallengeVerification(challengeToken, ip)
       if (challenge === undefined) {
         writeError(res, 401, { code: 'CHALLENGE_INVALID', message: 'Verification challenge expired. Sign in again.' })
         return
       }
-      const retryAfter = rateLimiter.checkBlocked(ip, challenge.username)
-      if (retryAfter > 0) {
-        writeError(
-          res,
-          429,
-          {
-            code: 'RATE_LIMITED',
-            message: `Too many failed attempts. Retry in ${String(retryAfter)} seconds.`,
-            retryAfterSeconds: retryAfter,
-          },
-          { 'retry-after': String(retryAfter) },
-        )
-        return
-      }
-      const user = await credentials.getUser(challenge.username)
-      if (user === undefined || user.totp?.enabled !== true) {
-        totpFlows.consumeChallenge(challengeToken)
-        writeError(res, 401, { code: 'CHALLENGE_INVALID', message: 'Verification challenge expired. Sign in again.' })
-        return
-      }
-      const ok = await verifySecondFactor(user, code)
-      if (!ok) {
-        rateLimiter.recordFailure(ip, user.username)
-        const exhausted = totpFlows.recordChallengeFailure(challengeToken)
-        writeError(res, 401, {
-          code: exhausted ? 'CHALLENGE_INVALID' : 'INVALID_TOTP',
-          message: exhausted
-            ? 'Too many invalid verification codes. Sign in again.'
-            : 'Invalid or expired verification code.',
+      try {
+        const retryAfter = rateLimiter.checkBlocked(ip, challenge.username)
+        if (retryAfter > 0) {
+          writeError(
+            res,
+            429,
+            {
+              code: 'RATE_LIMITED',
+              message: `Too many failed attempts. Retry in ${String(retryAfter)} seconds.`,
+              retryAfterSeconds: retryAfter,
+            },
+            { 'retry-after': String(retryAfter) },
+          )
+          return
+        }
+        const user = await credentials.getUser(challenge.username)
+        if (
+          user === undefined
+          || user.totp?.enabled !== true
+          || (challenge.passwordChangedAt !== undefined && user.passwordChangedAt !== challenge.passwordChangedAt)
+          || (challenge.authEpoch !== undefined && getUserAuthEpoch(user.username) !== challenge.authEpoch)
+        ) {
+          totpFlows.consumeChallenge(challengeToken, ip, undefined, challenge)
+          writeError(res, 401, { code: 'CHALLENGE_INVALID', message: 'Verification challenge expired. Sign in again.' })
+          return
+        }
+        const ok = await verifySecondFactor(user, code)
+        if (!ok) {
+          rateLimiter.recordFailure(ip, user.username)
+          const exhausted = totpFlows.recordChallengeFailure(challengeToken)
+          writeError(res, 401, {
+            code: exhausted ? 'CHALLENGE_INVALID' : 'INVALID_TOTP',
+            message: exhausted
+              ? 'Too many invalid verification codes. Sign in again.'
+              : 'Invalid or expired verification code.',
+          })
+          return
+        }
+        await issueAuthenticatedResponse(req, res, user.username, {
+          expectedPasswordChangedAt: challenge.passwordChangedAt ?? user.passwordChangedAt,
+          expectedAuthEpoch: challenge.authEpoch ?? getUserAuthEpoch(user.username),
+          secondFactorVerified: true,
+          ipAddress: ip,
+          challenge: { token: challengeToken, entry: challenge },
         })
-        return
+      } finally {
+        totpFlows.endChallengeVerification(challengeToken, challenge)
       }
-      totpFlows.consumeChallenge(challengeToken)
-      rateLimiter.recordSuccess(ip, user.username)
-      await issueAuthenticatedResponse(req, res, user.username)
     },
   }), 'authentication-session: /auth/login/totp')
 
@@ -789,6 +902,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       }
       const identity = requireSessionIdentity(res, peer)
       if (identity === undefined) return
+      bumpUserAuthEpoch(identity.username)
+      totpFlows.clearChallengesForUser(identity.username)
       const revokedIds = sessions.revokeForUser(identity.username, identity.publicId)
       for (const id of revokedIds) totpFlows.clearPendingSetup(id)
       await peers.revoke(revokedIds)
@@ -809,6 +924,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       }
       const identity = requireSessionIdentity(res, peer)
       if (identity === undefined) return
+      bumpUserAuthEpoch(identity.username)
+      totpFlows.clearChallengesForUser(identity.username)
+      totpFlows.clearPendingSetupsForUser(identity.username)
       const revokedIds = sessions.revokeForUser(identity.username)
       for (const id of revokedIds) totpFlows.clearPendingSetup(id)
       await peers.revoke(revokedIds)
@@ -845,6 +963,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         writeError(res, 400, { code: 'INVALID_CURRENT_PASSWORD', message: 'Current password is incorrect.' })
         return
       }
+      if (sessions.getByPublicId(identity.publicId) === undefined) {
+        writeError(res, 401, { code: 'SESSION_REVOKED', message: 'Session is no longer active.' })
+        return
+      }
       const updateResult = await runBoundedPasswordWork(res, async () => {
         try {
           await credentials.upsertUser(identity.username, newPassword)
@@ -860,6 +982,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
           message: updateResult.value,
         })
         return
+      }
+      bumpUserAuthEpoch(identity.username)
+      totpFlows.clearChallengesForUser(identity.username)
+      if (!keepCurrent) {
+        totpFlows.clearPendingSetupsForUser(identity.username)
       }
       const revokedIds = sessions.revokeForUser(identity.username, keepCurrent ? identity.publicId : undefined)
       for (const id of revokedIds) totpFlows.clearPendingSetup(id)
@@ -900,6 +1027,10 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       }
       if (verified.totp?.enabled === true) {
         writeError(res, 409, { code: 'TOTP_ALREADY_ENABLED', message: 'Two-factor authentication is already enabled.' })
+        return
+      }
+      if (sessions.getByPublicId(identity.publicId) === undefined) {
+        writeError(res, 401, { code: 'SESSION_REVOKED', message: 'Session is no longer active.' })
         return
       }
       const secret = generateTotpSecret()
@@ -996,7 +1127,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         writeError(res, 400, { code: 'INVALID_TOTP', message: 'Invalid verification or recovery code.' })
         return
       }
+      if (sessions.getByPublicId(identity.publicId) === undefined) {
+        writeError(res, 401, { code: 'SESSION_REVOKED', message: 'Session is no longer active.' })
+        return
+      }
       await credentials.disableTotp(identity.username)
+      totpFlows.clearChallengesForUser(identity.username)
       sessions.clearTotpSteps(identity.username)
       writeJson(res, 200, { enabled: false })
     },

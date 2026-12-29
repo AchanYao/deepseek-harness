@@ -314,6 +314,9 @@ export class CredentialsStore {
       const doc = await this.readDocument()
       const existing = doc.users[username]
       const now = Date.now()
+      const passwordChangedAt = existing === undefined
+        ? now
+        : Math.max(now, existing.passwordChangedAt + 1)
       const next: CredentialsDocument = {
         version: STORE_VERSION,
         users: {
@@ -324,7 +327,7 @@ export class CredentialsStore {
             ...(existing?.totp === undefined ? {} : { totp: existing.totp }),
             createdAt: existing?.createdAt ?? now,
             updatedAt: now,
-            passwordChangedAt: now,
+            passwordChangedAt,
           },
         },
       }
