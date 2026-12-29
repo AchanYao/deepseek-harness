@@ -22,9 +22,10 @@ export interface UnitState {
  * Serialize a unit state to file content.
  * @param name - Unit name, stamped into the header.
  * @param state - Authoritative in-memory state.
- * @returns pretty-printed JSON document with a trailing newline.
+ * @param compact - When true, omit pretty-printing indentation.
+ * @returns JSON document with a trailing newline.
  */
-export function serialize(name: string, state: UnitState): string {
+export function serialize(name: string, state: UnitState, compact = false): string {
   const tables: Record<string, Record<string, unknown>> = {}
   for (const [table, records] of state.tables) {
     tables[table] = Object.fromEntries(records)
@@ -34,7 +35,7 @@ export function serialize(name: string, state: UnitState): string {
     global: state.global,
     tables,
   }
-  return `${JSON.stringify(document, null, 2)}\n`
+  return `${compact ? JSON.stringify(document) : JSON.stringify(document, null, 2)}\n`
 }
 
 /**

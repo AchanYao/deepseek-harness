@@ -185,12 +185,15 @@ export class PerRecordJsonUnit implements KvUnit {
   private unusable: StorageError | undefined
   /** In-flight durable writes; close() drains them before releasing the unit. */
   private readonly inFlight = new Set<Promise<void>>()
+  private readonly acceptedVersions: readonly number[]
 
   constructor(
     private readonly descriptor: KvUnitDescriptor,
     private readonly dir: string,
     private readonly onClose: () => void,
-  ) {}
+  ) {
+    this.acceptedVersions = acceptedStamps(descriptor)
+  }
 
   /** Re-read the tree: the directory is the authoritative state. */
   async loadAll(): Promise<{ tables: Record<string, Record<string, unknown>>; global: unknown }> {
@@ -209,10 +212,18 @@ export class PerRecordJsonUnit implements KvUnit {
     const dir = this.tableDir(table)
     if (!SAFE_KEY_RE.test(key)) return undefined
     try {
-      return parseRecord(readFileSync(join(dir, `${key}.json`), 'utf8'), acceptedStamps(this.descriptor))
+      return parseRecord(readFileSync(join(dir, `${key}.json`), 'utf8'), this.acceptedVersions)
     } catch {
       return undefined
     }
+  }
+
+  /** Asynchronously read one record document from disk; foreign or absent documents return `undefined`. */
+  async readRecord(table: string, key: string): Promise<unknown> {
+    this.assertOpen()
+    const dir = this.tableDir(table)
+    if (!SAFE_KEY_RE.test(key)) return undefined
+    return readRecord(join(dir, `${key}.json`), this.acceptedVersions)
   }
 
   /** Durably replace one record: its own document, atomically. */

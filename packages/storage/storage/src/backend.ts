@@ -111,6 +111,17 @@ export interface KvUnit {
   putRecord(table: string, key: string, value: unknown): Promise<void>
 
   /**
+   * Optional batched upsert of several records into one table. Backends whose
+   * medium can commit a batch in one operation (such as the `single` JSON
+   * document) implement this to avoid repeated full-unit publishes; callers
+   * fall back to sequential {@link putRecord} calls when absent.
+   * @param table - Declared table name.
+   * @param entries - Key/value pairs to upsert in order; later duplicates win.
+   * @returns resolution after durability.
+   */
+  putRecords?(table: string, entries: ReadonlyArray<readonly [string, unknown]>): Promise<void>
+
+  /**
    * Delete one record durably. Idempotent: a missing key is a no-op and does
    * not advance the version stamp.
    * @param table - Declared table name.
@@ -155,6 +166,16 @@ export interface KvUnit {
    * @returns the opaque stored record, or `undefined` when absent or unreadable.
    */
   readRecordSync?(table: string, key: string): unknown
+
+  /**
+   * Optional asynchronous point-read of one record directly from the medium,
+   * allowing bounded-cache tables to stream uncached entries off the event loop
+   * without synchronous disk reads or LRU thrashing.
+   * @param table - Declared table name.
+   * @param key - Record key.
+   * @returns the opaque stored record, or `undefined` when absent or unreadable.
+   */
+  readRecord?(table: string, key: string): Promise<unknown>
 
   /**
    * Move one record's stored document out of the unit's readable set,

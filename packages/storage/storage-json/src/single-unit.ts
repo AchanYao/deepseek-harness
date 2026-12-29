@@ -70,16 +70,27 @@ class SingleJsonUnit implements KvUnit {
   }
 
   async putRecord(table: string, key: string, value: unknown): Promise<void> {
+    await this.putRecords(table, [[key, value]])
+  }
+
+  async putRecords(table: string, entries: ReadonlyArray<readonly [string, unknown]>): Promise<void> {
     this.assertOpen()
     const records = this.records(table)
-    const hadKey = records.has(key)
-    const previous = records.get(key)
-    records.set(key, value)
+    if (entries.length === 0) return
+    const previous = new Map<string, { had: boolean; value: unknown }>()
+    for (const [key, value] of entries) {
+      if (!previous.has(key)) {
+        previous.set(key, { had: records.has(key), value: records.get(key) })
+      }
+      records.set(key, value)
+    }
     // Roll back on a failed publish: memory is authoritative, so a rejected
     // write must not survive in memory (or ride along with the next publish).
     await this.publish().catch((error: unknown) => {
-      if (hadKey) records.set(key, previous)
-      else records.delete(key)
+      for (const [key, prior] of previous) {
+        if (prior.had) records.set(key, prior.value)
+        else records.delete(key)
+      }
       throw error
     })
   }
@@ -146,7 +157,7 @@ class SingleJsonUnit implements KvUnit {
   }
 
   private async publish(): Promise<void> {
-    const write = writeAtomic(this.path, serialize(this.descriptor.name, this.state))
+    const write = writeAtomic(this.path, serialize(this.descriptor.name, this.state, this.descriptor.compact === true))
     this.inFlight.add(write)
     // Swallow only on the tracking branch: the caller still awaits `write`
     // itself, so rejections stay observed exactly once.
