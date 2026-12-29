@@ -4316,9 +4316,9 @@ describe('continuable settlement delivery', () => {
     await waitNoActivation(ctx, started.childId)
     await vi.waitFor(() => { expect(settlementNotices(parent)).toHaveLength(1) })
     expect(settlementNotices(parent)[0]!.text).toBe(
-      `Background subagent ${started.name} finished and will do no further work unless you send it more.\nIts closing message:\nthe answer`,
+      `Background subagent ${started.name} failed before it finished.\nIts closing message:\nthe answer`,
     )
-    await expect(started.result).resolves.toMatchObject({ stopReason: 'completed' })
+    await expect(started.result).resolves.toMatchObject({ stopReason: 'error' })
     await expect(started.dispose()).rejects.toThrow('scope unwind failed')
   })
 
