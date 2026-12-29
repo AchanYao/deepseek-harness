@@ -207,7 +207,7 @@ function appendSharedHistory(
       if (supportsMidConvoSystemMessages) {
         messages.push({ role: 'system', content, timestamp: 0 })
       } else {
-        const reminder = content.replaceAll('</system-reminder>', '<\\/system-reminder>')
+        const reminder = content.replace(/<\/\s*system-reminder\s*>/gi, tag => `<\\${tag.slice(1)}`)
         messages.push({ role: 'user', content: `<system-reminder>\n${reminder}\n</system-reminder>`, timestamp: 0 })
       }
     }

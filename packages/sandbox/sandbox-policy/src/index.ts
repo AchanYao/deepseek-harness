@@ -174,6 +174,7 @@ export class SandboxPolicyService extends Service {
       scope.systemPrompt.context({
         name: 'sandbox:policy',
         order: scope.systemPrompt.getContextOrder('SANDBOX_POLICY'),
+        interpolate: false,
         text: (context) => {
           const session = context.agent?.session
           return session === undefined ? '' : renderPolicyContext(this.contextPolicy(session))
