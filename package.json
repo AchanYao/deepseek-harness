@@ -193,6 +193,8 @@
     "verify-fork-auth": "tsx scripts/verify-fork-auth.ts",
     "verify-fork": "tsx scripts/verify-fork-invariants.ts",
     "report-fork-diff": "tsx scripts/report-fork-diff.ts",
+    "bench:fork-micro": "tsx scripts/bench-fork-micro.ts",
+    "check:local-sqlite-size": "tsx scripts/check-local-sqlite-size.ts",
     "rescope-vendor": "tsx scripts/rescope-vendor.ts",
     "rescope-vendor:check": "tsx scripts/rescope-vendor.ts --check",
     "verify-client-domain-graph": "tsx scripts/verify-client-domain-graph.ts",

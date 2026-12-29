@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-29T06:25:55.174Z",
+  "platform": "darwin",
+  "arch": "arm64",
+  "nodeVersion": "v26.15.1",
+  "defaultReps": 7,
+  "metrics": {
+    "stream_accumulator_120k_ms": {
+      "medianMs": 18.24,
+      "digest": "0fa20c469450e90f",
+      "workSummary": "120,000 deltas -> 5 compact records"
+    },
+    "plugin_meta_cache_warm_ms": {
+      "medianMs": 23.97,
+      "digest": "f8f3be049495995f",
+      "workSummary": "8,000 warm metaOf lookups across 20 plugins"
+    },
+    "storage_domain_lru_warm_ms": {
+      "medianMs": 17.28,
+      "digest": "8cd7b98b428bd436",
+      "workSummary": "400,000 reads (85% hot / 15% cold, cap=64, reloads=60012)"
+    },
+    "client_combo_gzip_warm_ms": {
+      "medianMs": 17.17,
+      "digest": "44a4c2d2f091fb54",
+      "workSummary": "1000 warm gzip fetchBundle calls (798 KiB raw -> 95 KiB gzip)"
+    },
+    "jsonl_zstd_read_ms": {
+      "medianMs": 19.62,
+      "digest": "0add13349ef7879e",
+      "workSummary": "80 full zstd reads of 80-turn v4 session (480 events)"
+    }
+  }
+}
