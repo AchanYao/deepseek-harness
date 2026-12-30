@@ -374,6 +374,17 @@
     - id: device-hub
       name: '@deepseek-ai/dsh-device-hub'
 
+    # Cloud Hub daemon registry: Noise_NK WSS broker (/api/daemon/ws),
+    # management API (/api/daemons/*), ctx.dshFs, and ctx.sessionLifecycle.
+    - id: daemon-registry
+      name: '@deepseek-ai/dsh-daemon-registry'
+      config:
+        dataDir: !!js dshHomePath('daemon-registry')
+        dshFs:
+          fsRoot: !!js dshHomePath('fs')
+          roRoot: !!js dshHomePath('ro')
+          runRoot: !!js dshHomePath('run')
+
     - id: ui-device-info
       name: '@deepseek-ai/dsh-client-ui-device-info'
 
@@ -501,6 +512,10 @@
     # service mounted above.
     - id: ui-schedule
       name: '@deepseek-ai/dsh-client-ui-schedule'
+
+    # Cloud Hub Machines page: paired daemons, SAS confirmation, and join commands.
+    - id: ui-machines
+      name: '@deepseek-ai/dsh-client-ui-machines'
 
     # Session panel: the header toggle and the floating panel over the main
     # Conversation body, with the Environment section other plugins extend.

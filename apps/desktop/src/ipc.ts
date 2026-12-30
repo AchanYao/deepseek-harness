@@ -8,6 +8,10 @@ import type { IpcMainInvokeEvent } from 'electron'
 import type { DesktopBrowserBridge } from '@deepseek-ai/dsh-client-ui-sidebar-browser/types'
 import type { DesktopFileDrag } from '@deepseek-ai/dsh-util-file-drag'
 import type { SharedTextureClientExport } from '@deepseek-ai/dsh-shared-texture/types'
+import type { DesktopHubConfig, ResolvedDesktopHubConfig } from './cloud-hub-config.ts'
+import type { DirectAttachRequest, DirectAttachSessionHandle } from './direct-attach.ts'
+import type { DirectAttachScope } from './direct-attach-worker.ts'
+import type { LocalDshdStatus } from './local-dshd-status.ts'
 
 /** IPC channel names kept private to the desktop application bundle. */
 export const DESKTOP_IPC = {
@@ -51,6 +55,13 @@ export const DESKTOP_IPC = {
   sharedTexture: 'dsh-desktop:shared-texture',
   sharedTextureImported: 'dsh-desktop:shared-texture-imported',
   sharedTextureReleased: 'dsh-desktop:shared-texture-released',
+  cloudHubConfigGet: 'dsh-desktop:cloud-hub-config-get',
+  cloudHubConfigSet: 'dsh-desktop:cloud-hub-config-set',
+  localDshdStatus: 'dsh-desktop:local-dshd-status',
+  directAttachOpen: 'dsh-desktop:direct-attach-open',
+  directAttachClose: 'dsh-desktop:direct-attach-close',
+  directAttachRevokeEpoch: 'dsh-desktop:direct-attach-revoke-epoch',
+  directAttachPort: 'dsh:direct-attach-port',
 } as const
 
 /** Desktop release update state rendered by desktop-owned UI. */
@@ -95,6 +106,44 @@ export interface DesktopUpdatePresentation {
   readonly configurationError?: DesktopChannelState['error']
 }
 
+/** Metadata delivered alongside a transferred direct-attach `MessagePort` to the renderer. */
+export interface DirectAttachPortEventMeta {
+  /** Direct-attach session identifier. */
+  readonly sessionId: string
+  /** Bound Hub ticket identifier. */
+  readonly ticketId: string
+  /** Target local machine identifier. */
+  readonly machineId: string
+  /** Scoped PTY or workspace-file authorization target. */
+  readonly scope: DirectAttachScope
+  /** Local `dshd` Unix `0600` socket path. */
+  readonly socketPath: string
+  /** Ticket expiration timestamp in Unix milliseconds. */
+  readonly expiresAtMs: number
+}
+
+/** Preload bridge exposing Thin Cloud Hub mode configuration and local `dshd` daemon health. */
+export interface DesktopCloudHubBridge {
+  /** Read active Desktop Hub mode (`local` or `cloud-hub`) and configured URL. */
+  getConfig(): Promise<ResolvedDesktopHubConfig>
+  /** Persist Desktop Hub mode configuration (`local` or `cloud-hub` + `hubUrl`). */
+  setConfig(config: DesktopHubConfig): Promise<DesktopHubConfig>
+  /** Probe local `dshd` daemon socket/PID/status and 0ms direct-attach readiness. */
+  getLocalDaemonStatus(): Promise<LocalDshdStatus>
+}
+
+/** Preload bridge opening 0ms `MessagePort` direct-attach tunnels to the local `dshd` daemon. */
+export interface DesktopDirectAttachBridge {
+  /** Open a local 0ms direct-attach bridge using a Hub-signed `DirectAttachTicket`. */
+  open(request: DirectAttachRequest): Promise<DirectAttachSessionHandle>
+  /** Close an active direct-attach session by `sessionId`. */
+  close(sessionId: string): Promise<boolean>
+  /** Revoke all local direct-attach tunnels minted under an `authEpoch` below `minAuthEpoch`. */
+  revokeAuthEpoch(minAuthEpoch: number): Promise<number>
+  /** Subscribe to transferred `MessagePort` deliveries on `dsh:direct-attach-port`. */
+  onPort(listener: (meta: DirectAttachPortEventMeta, port: MessagePort) => void): () => void
+}
+
 /** Product documents cannot supply update versions, package URLs, or installation authorization. */
 export interface DshDesktopProductApi {
   readonly fileActions: DesktopFileActions
@@ -108,6 +157,8 @@ export interface DshDesktopProductApi {
    * forwarding consumes it for the document's whole life, so plugins use frame forwarding instead.
    */
   readonly textures: SharedTextureClientExport
+  readonly cloudHub: DesktopCloudHubBridge
+  readonly directAttach: DesktopDirectAttachBridge
   readonly updates: {
     readonly channels: DesktopChannelBridge
     status(): Promise<DesktopUpdatePresentation>
@@ -131,4 +182,23 @@ export function assertDesktopSender(event: IpcMainInvokeEvent, hostnames: readon
   if (url.protocol !== `${SCHEME}:` || !hostnames.includes(url.hostname)) {
     throw new Error('dsh desktop: rejected IPC from an unowned renderer')
   }
+}
+
+/**
+ * Reject IPC outside either the Desktop application scheme or an explicitly configured Cloud Hub origin.
+ * @param event - IPC caller whose frame URL supplies the origin.
+ * @param hostnames - Desktop document hosts allowed under `dsh-app://`.
+ * @param cloudHubOrigin - Optional active Cloud Hub origin authorized in Thin Cloud Hub mode.
+ */
+export function assertDesktopOrCloudHubSender(
+  event: IpcMainInvokeEvent,
+  hostnames: readonly string[],
+  cloudHubOrigin?: string,
+): void {
+  const senderFrame = event.senderFrame
+  if (senderFrame === null) throw new Error('dsh desktop: rejected IPC without a sender frame')
+  const url = new URL(senderFrame.url)
+  if (url.protocol === `${SCHEME}:` && hostnames.includes(url.hostname)) return
+  if (cloudHubOrigin !== undefined && url.origin === cloudHubOrigin) return
+  throw new Error('dsh desktop: rejected IPC from an unowned renderer')
 }

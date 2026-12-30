@@ -1,0 +1,43 @@
+# Litestream continuous SQLite WAL replication for DSH Cloud Hub.
+# Enabled via: docker compose --profile backup up -d
+# Targets only authoritative SQLite databases; rebuildable /data/dsh/cache is excluded.
+#
+# Required environment variables (set in .env):
+#   LITESTREAM_ACCESS_KEY_ID
+#   LITESTREAM_SECRET_ACCESS_KEY
+#   LITESTREAM_S3_BUCKET
+#   LITESTREAM_S3_ENDPOINT        (e.g. https://<account-id>.r2.cloudflarestorage.com)
+#   LITESTREAM_S3_REGION          (e.g. auto for R2, us-east-1 for S3)
+#   LITESTREAM_S3_PATH_PREFIX     (default: dsh-cloud-hub/sqlite)
+
+dbs:
+  # Server-authoritative Web session store and TOTP replay-prevention table
+  # (packages/host/authentication-session: PRAGMA journal_mode = WAL).
+  - path: /data/auth/sessions.sqlite
+    replicas:
+      - type: s3
+        bucket: ${LITESTREAM_S3_BUCKET}
+        path: ${LITESTREAM_S3_PATH_PREFIX}/auth-sessions
+        endpoint: ${LITESTREAM_S3_ENDPOINT}
+        region: ${LITESTREAM_S3_REGION}
+        force-path-style: true
+        sync-interval: 5s
+        snapshot-interval: 24h
+        retention: 168h
+        validation-interval: 12h
+
+  # Optional SQLite session persistence database
+  # (packages/session/session-persistence-sqlite: PRAGMA journal_mode = WAL).
+  # Litestream waits without failing if the profile uses JSONL-only session storage.
+  - path: /data/dsh/sessions/sessions.sqlite
+    replicas:
+      - type: s3
+        bucket: ${LITESTREAM_S3_BUCKET}
+        path: ${LITESTREAM_S3_PATH_PREFIX}/dsh-sessions
+        endpoint: ${LITESTREAM_S3_ENDPOINT}
+        region: ${LITESTREAM_S3_REGION}
+        force-path-style: true
+        sync-interval: 5s
+        snapshot-interval: 24h
+        retention: 168h
+        validation-interval: 12h

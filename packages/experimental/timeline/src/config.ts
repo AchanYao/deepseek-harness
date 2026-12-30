@@ -49,14 +49,12 @@ export interface Config {
   reportProvider?: string
   /** Optional model override for background report generation. */
   reportModel?: string
-  /** Optional reasoning effort supported by the selected report model. */
-  reportReasoningEffort?: string
   /** Maximum serialized character budget for report input context before compaction. */
   maxInputChars: number
 }
 
 /** Loader input with live references for settings that can change without a restart. */
-export interface PluginConfig extends Pick<Config, 'maxTasks' | 'maxTrees' | 'maxConcurrent' | 'timeoutMs' | 'maxResponseBytes' | 'reportMaxTokens' | 'reportProvider' | 'reportModel' | 'reportReasoningEffort' | 'maxInputChars'> {
+export interface PluginConfig extends Pick<Config, 'maxTasks' | 'maxTrees' | 'maxConcurrent' | 'timeoutMs' | 'maxResponseBytes' | 'reportMaxTokens' | 'reportProvider' | 'reportModel' | 'maxInputChars'> {
   /** Generate new interval reports. */
   reportsEnabled: Volatile<Config['reportsEnabled']>
   /** Minimum elapsed time between reports, in milliseconds. */
@@ -147,8 +145,6 @@ export const Config: Schema<Partial<Config>, PluginConfig> = Schema.object({
     .description('Optional provider id override for background Timeline reports (e.g. a fast utility provider).'),
   reportModel: Schema.string().max(128).required(false)
     .description('Optional model id override for background Timeline reports.'),
-  reportReasoningEffort: Schema.string().max(64).required(false)
-    .description('Optional reasoning effort id supported by the report model.'),
   maxInputChars: Schema.number().min(8000).max(2000000).step(1).default(160000)
     .description('Maximum serialized character budget for Timeline report context before truncating older turns and tool outputs.'),
   taskPrompt: Schema.string()
@@ -181,12 +177,13 @@ Object.defineProperty(Config, '~standard', {
   value: {
     ...standard,
     validate(value: unknown) {
+      if (typeof value === 'object' && value !== null && 'reportReasoningEffort' in value) {
+        return { issues: [{ path: ['reportReasoningEffort'],
+          message: 'Move reportReasoningEffort to config.reasoningEffort in the auxiliary-model-timeline-report entry.' }] }
+      }
       const result = standard.validate(value)
       if ('value' in result) {
         const input = result.value as PluginConfig
-        if ('reportReasoningEffort' in input)
-          return { issues: [{ path: ['reportReasoningEffort'],
-            message: 'Move reportReasoningEffort to config.reasoningEffort in the auxiliary-model-timeline-report entry.' }] }
         const cadence = { intervalMs: input.intervalMs.get(), rollupFactors: input.rollupFactors.get() }
         if (!validReportPeriods(reportPeriods(cadence)))
           return { issues: [{ path: ['rollupFactors'], message: 'Timeline report periods must increase and stay within seven days.' }] }
@@ -258,7 +255,6 @@ export function liveConfig(input: PluginConfig, readLanguage = () => Intl.DateTi
     reportMaxTokens: input.reportMaxTokens,
     ...(input.reportProvider === undefined ? {} : { reportProvider: input.reportProvider }),
     ...(input.reportModel === undefined ? {} : { reportModel: input.reportModel }),
-    ...(input.reportReasoningEffort === undefined ? {} : { reportReasoningEffort: input.reportReasoningEffort }),
     maxInputChars: input.maxInputChars,
     get levelPrompts() {
       return [...input.levelPrompts.get()]

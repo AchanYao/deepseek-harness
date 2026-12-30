@@ -80,6 +80,7 @@ export const en = {
   errTotpAlreadyEnabled: 'Two-factor authentication is already enabled.',
   errSessionNotFound: 'That session is no longer active.',
   errAuthBusy: 'Authentication service is busy. Try again shortly.',
+  copyFailed: 'Could not copy to clipboard.',
   actionFailed: 'Request failed. Try again.',
 }
 
@@ -163,6 +164,7 @@ export const zh: Record<AuthenticationSessionLocaleKey, string> = {
   errTotpAlreadyEnabled: '二步验证已处于开启状态',
   errSessionNotFound: '该会话已失效或不存在',
   errAuthBusy: '认证服务繁忙，请稍后重试',
+  copyFailed: '复制失败，请手动复制',
   actionFailed: '操作失败，请重试',
 }
 

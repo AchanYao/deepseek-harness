@@ -52,6 +52,18 @@ export const zh = {
   'activity.tokens.thousand': '{value}K',
   'activity.tokens.million': '{value}M',
   'activity.tokens.total': '{value} tok',
+  'orderSettings.open': '面板顺序设置',
+  'orderSettings.nav': '会话面板',
+  'orderSettings.title': '会话面板',
+  'orderSettings.description': '拖拽调整右侧会话面板中所有区块的显示顺序（包含当前会话暂无内容时隐藏的区块）。顺序保存在主机端，刷新与跨设备自动同步。',
+  'orderSettings.cardTitle': '面板区块顺序',
+  'orderSettings.count': '共 {count} 项',
+  'orderSettings.reset': '恢复默认顺序',
+  'orderSettings.pinnedFirst': '固定置顶',
+  'orderSettings.moveUp': '上移 {label}',
+  'orderSettings.moveDown': '下移 {label}',
+  'orderSettings.empty': '当前没有已注册的面板区块',
+  'orderSettings.close': '关闭',
 } as const
 
 /** Every key of the `sessionPanel` namespace. */
@@ -106,6 +118,18 @@ export const en: Record<SessionPanelKey, string> = {
   'activity.tokens.thousand': '{value}K',
   'activity.tokens.million': '{value}M',
   'activity.tokens.total': '{value} tok',
+  'orderSettings.open': 'Panel order settings',
+  'orderSettings.nav': 'Session panel',
+  'orderSettings.title': 'Session panel',
+  'orderSettings.description': 'Drag to reorder all sections in the right-side Session panel, including sections hidden while empty in the current session. Saved on the host and synced across reloads and devices.',
+  'orderSettings.cardTitle': 'Section order',
+  'orderSettings.count': '{count} sections',
+  'orderSettings.reset': 'Reset to default',
+  'orderSettings.pinnedFirst': 'Pinned first',
+  'orderSettings.moveUp': 'Move {label} up',
+  'orderSettings.moveDown': 'Move {label} down',
+  'orderSettings.empty': 'No registered panel sections',
+  'orderSettings.close': 'Close',
 }
 
 /** Japanese dictionary. */
@@ -157,6 +181,18 @@ export const ja = {
   'activity.tokens.thousand': '{value}K',
   'activity.tokens.million': '{value}M',
   'activity.tokens.total': '{value} tok',
+  'orderSettings.open': 'パネル順序の設定',
+  'orderSettings.nav': 'セッションパネル',
+  'orderSettings.title': 'セッションパネル',
+  'orderSettings.description': '右側のセッションパネルに表示される全セクションの順序をドラッグして調整します（現在のセッションで空のため非表示のセクションも含みます）。順序はホスト側に保存され、再読み込み後も同期されます。',
+  'orderSettings.cardTitle': 'セクションの順序',
+  'orderSettings.count': '全 {count} 件',
+  'orderSettings.reset': 'デフォルトに戻す',
+  'orderSettings.pinnedFirst': '先頭固定',
+  'orderSettings.moveUp': '{label} を上へ移動',
+  'orderSettings.moveDown': '{label} を下へ移動',
+  'orderSettings.empty': '登録されたパネルセクションはありません',
+  'orderSettings.close': '閉じる',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary. */
@@ -208,6 +244,18 @@ export const es = {
   'activity.tokens.thousand': '{value}K',
   'activity.tokens.million': '{value}M',
   'activity.tokens.total': '{value} tok',
+  'orderSettings.open': 'Configurar orden del panel',
+  'orderSettings.nav': 'Panel de la sesión',
+  'orderSettings.title': 'Panel de la sesión',
+  'orderSettings.description': 'Arrastra para reordenar todas las secciones del panel derecho de la sesión, incluidas las ocultas cuando están vacías. El orden se guarda en el host y se sincroniza entre sesiones.',
+  'orderSettings.cardTitle': 'Orden de las secciones',
+  'orderSettings.count': '{count} secciones',
+  'orderSettings.reset': 'Restablecer orden',
+  'orderSettings.pinnedFirst': 'Fijo arriba',
+  'orderSettings.moveUp': 'Subir {label}',
+  'orderSettings.moveDown': 'Bajar {label}',
+  'orderSettings.empty': 'No hay secciones registradas',
+  'orderSettings.close': 'Cerrar',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary. */
@@ -259,6 +307,18 @@ export const fr = {
   'activity.tokens.thousand': '{value}K',
   'activity.tokens.million': '{value}M',
   'activity.tokens.total': '{value} tok',
+  'orderSettings.open': 'Ordre du panneau',
+  'orderSettings.nav': 'Panneau de session',
+  'orderSettings.title': 'Panneau de session',
+  'orderSettings.description': 'Faites glisser pour réorganiser toutes les sections du panneau droit de session, y compris celles masquées lorsqu’elles sont vides. L’ordre est enregistré sur l’hôte et synchronisé.',
+  'orderSettings.cardTitle': 'Ordre des sections',
+  'orderSettings.count': '{count} sections',
+  'orderSettings.reset': 'Réinitialiser l’ordre',
+  'orderSettings.pinnedFirst': 'Épinglé en haut',
+  'orderSettings.moveUp': 'Monter {label}',
+  'orderSettings.moveDown': 'Descendre {label}',
+  'orderSettings.empty': 'Aucune section enregistrée',
+  'orderSettings.close': 'Fermer',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary. */
@@ -310,6 +370,18 @@ export const de = {
   'activity.tokens.thousand': '{value}K',
   'activity.tokens.million': '{value}M',
   'activity.tokens.total': '{value} tok',
+  'orderSettings.open': 'Reihenfolge anpassen',
+  'orderSettings.nav': 'Sitzungsbereich',
+  'orderSettings.title': 'Sitzungsbereich',
+  'orderSettings.description': 'Ziehen Sie die Einträge, um alle Abschnitte im rechten Sitzungsbereich neu anzuordnen, einschließlich leerer ausgeblendeter Abschnitte. Die Reihenfolge wird auf dem Host gespeichert.',
+  'orderSettings.cardTitle': 'Abschnittsreihenfolge',
+  'orderSettings.count': '{count} Abschnitte',
+  'orderSettings.reset': 'Standard wiederherstellen',
+  'orderSettings.pinnedFirst': 'Oben angeheftet',
+  'orderSettings.moveUp': '{label} nach oben',
+  'orderSettings.moveDown': '{label} nach unten',
+  'orderSettings.empty': 'Keine registrierten Abschnitte',
+  'orderSettings.close': 'Schließen',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary. */
@@ -361,6 +433,18 @@ export const ru = {
   'activity.tokens.thousand': '{value}K',
   'activity.tokens.million': '{value}M',
   'activity.tokens.total': '{value} ток',
+  'orderSettings.open': 'Настройка порядка панели',
+  'orderSettings.nav': 'Панель сессии',
+  'orderSettings.title': 'Панель сессии',
+  'orderSettings.description': 'Перетащите разделы, чтобы изменить их порядок на правой панели сессии, включая скрытые пустые разделы. Порядок сохраняется на хосте и синхронизируется.',
+  'orderSettings.cardTitle': 'Порядок разделов',
+  'orderSettings.count': 'Всего: {count}',
+  'orderSettings.reset': 'Сбросить порядок',
+  'orderSettings.pinnedFirst': 'Закреплено сверху',
+  'orderSettings.moveUp': 'Переместить {label} вверх',
+  'orderSettings.moveDown': 'Переместить {label} вниз',
+  'orderSettings.empty': 'Нет зарегистрированных разделов',
+  'orderSettings.close': 'Закрыть',
 } satisfies Record<keyof typeof en, string>
 
 /** Brazilian Portuguese dictionary. */
@@ -412,4 +496,16 @@ export const pt = {
   'activity.tokens.thousand': '{value}K',
   'activity.tokens.million': '{value}M',
   'activity.tokens.total': '{value} tok',
+  'orderSettings.open': 'Configurar ordem do painel',
+  'orderSettings.nav': 'Painel da sessão',
+  'orderSettings.title': 'Painel da sessão',
+  'orderSettings.description': 'Arraste para reordenar todas as seções do painel direito da sessão, incluindo seções ocultas quando vazias. A ordem é salva no host e sincronizada.',
+  'orderSettings.cardTitle': 'Ordem das seções',
+  'orderSettings.count': '{count} seções',
+  'orderSettings.reset': 'Restaurar padrão',
+  'orderSettings.pinnedFirst': 'Fixado no topo',
+  'orderSettings.moveUp': 'Mover {label} para cima',
+  'orderSettings.moveDown': 'Mover {label} para baixo',
+  'orderSettings.empty': 'Nenhuma seção registrada',
+  'orderSettings.close': 'Fechar',
 } satisfies Record<keyof typeof en, string>

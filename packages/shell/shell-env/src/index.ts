@@ -73,6 +73,56 @@ export interface BashEnvVariableInfo extends BashEnvVariable {
   key: DshEnvironmentKey
 }
 
+/** Default inherited external-memory environment keys scrubbed before running shell env interceptors. */
+export const DEFAULT_SCRUBBED_ENV_KEYS = ['NMEM_AGENT_ID'] as const
+
+/** Context passed to each registered {@link ShellEnvInterceptor} (`ctx.shellEnv.interceptEnv`). */
+export interface ShellEnvInterceptContext {
+  /** Session identifier spawning the subprocess. */
+  readonly sessionId: string
+  /** Target paired machine identifier when executing on a remote daemon. */
+  readonly machineId?: string
+  /** Working directory of the spawned command. */
+  readonly cwd: string
+  /**
+   * Mutable-overlay environment entries to add or remove (`undefined` deletes a key from the
+   * child process environment without ever mutating global `process.env`).
+   */
+  readonly envOverrides: Record<string, string | undefined>
+}
+
+/**
+ * Per-session shell environment interceptor registered via {@link ShellEnvRegistry.interceptEnv}.
+ * @param context - Session, target machine, working directory, and mutable overlay table.
+ */
+export type ShellEnvInterceptor = (context: ShellEnvInterceptContext) => Promise<void> | void
+
+/** Input accepted by {@link ShellEnvRegistry.resolveInterceptedEnv}. */
+export interface ResolveInterceptedEnvInput {
+  /** Session identifier owning the shell command. */
+  readonly sessionId: string
+  /** Optional target paired machine identifier when dispatching remotely. */
+  readonly machineId?: string
+  /** Working directory of the shell command. */
+  readonly cwd: string
+  /** Optional inherited environment snapshot used to compute the materialized child env (defaults to `{}`). */
+  readonly baseEnv?: Readonly<Record<string, string | undefined>>
+  /** Optional step-scoped env overrides applied after interceptors without mutating `process.env`. */
+  readonly stepOverrides?: Readonly<Record<string, string | undefined>>
+  /** Additional inherited keys to scrub (`NMEM_AGENT_ID` is always scrubbed unless re-injected). */
+  readonly scrubKeys?: readonly string[]
+}
+
+/** Result produced by {@link ShellEnvRegistry.resolveInterceptedEnv}. */
+export interface ResolvedShellEnvOverlay {
+  /** Frozen overlay map (`string` sets a key; `undefined` deletes a key from child env). */
+  readonly envOverrides: Readonly<Record<string, string | undefined>>
+  /** Sorted list of keys marked for deletion (`envOverrides[key] === undefined`). */
+  readonly scrubbedKeys: readonly string[]
+  /** Materialized child process environment derived from `baseEnv` + `envOverrides` (never mutates `process.env`). */
+  readonly env: Readonly<Record<string, string>>
+}
+
 const DSH_SHELL_KEY = `${DSH_ENV_PREFIX}SHELL` as const
 const DSH_SESSION_ID_KEY = `${DSH_ENV_PREFIX}SESSION_ID` as const
 const DSH_PROFILE_KEY = `${DSH_ENV_PREFIX}PROFILE` as const
@@ -101,6 +151,7 @@ const BASH_ENV_KEY_SUFFIX = /^[A-Z][A-Z0-9_]*$/
 export class ShellEnvRegistry extends Service {
   private readonly contributors = new Map<string, BashEnvContributor>()
   private readonly keyOwners = new Map<DshEnvironmentKey, string>()
+  private readonly interceptors = new Set<ShellEnvInterceptor>()
   private readonly dshHome: string
 
   /**
@@ -214,6 +265,89 @@ export class ShellEnvRegistry extends Service {
         key: key as DshEnvironmentKey,
       })))
       .sort((left, right) => left.key.localeCompare(right.key))
+  }
+
+  /**
+   * Register a per-session shell environment interceptor in FIFO order.
+   * Interceptors operate strictly on a per-invocation overlay without mutating `process.env`.
+   * Disposed automatically with the calling plugin fiber or when the returned disposer runs.
+   * @param interceptor - Synchronous or asynchronous environment overlay interceptor.
+   * @returns Synchronous disposer removing this interceptor.
+   */
+  interceptEnv(interceptor: ShellEnvInterceptor): () => void {
+    const dispose = this.ctx.effect(function* (this: ShellEnvRegistry) {
+      this.interceptors.add(interceptor)
+      yield () => {
+        this.interceptors.delete(interceptor)
+      }
+    }.bind(this), 'shellEnv.interceptEnv()')
+    return () => void dispose()
+  }
+
+  /**
+   * Report whether any shell environment interceptors are currently registered.
+   * @returns `true` when at least one interceptor is active.
+   */
+  hasInterceptors(): boolean {
+    return this.interceptors.size > 0
+  }
+
+  /**
+   * Compute a step-scoped child environment overlay by scrubbing {@link DEFAULT_SCRUBBED_ENV_KEYS}
+   * (`NMEM_AGENT_ID`) and caller-specified `scrubKeys`, invoking registered interceptors in FIFO
+   * order, and layering optional `stepOverrides` without ever mutating global `process.env`.
+   * @param input - Session identity, target machine, cwd, optional base env, scrub keys, and step overrides.
+   * @returns Frozen overlay map, scrubbed key list, and materialized child environment.
+   */
+  async resolveInterceptedEnv(input: ResolveInterceptedEnvInput): Promise<ResolvedShellEnvOverlay> {
+    const envOverrides: Record<string, string | undefined> = {}
+    for (const key of DEFAULT_SCRUBBED_ENV_KEYS) {
+      envOverrides[key] = undefined
+    }
+    if (input.scrubKeys !== undefined) {
+      for (const key of input.scrubKeys) {
+        envOverrides[key] = undefined
+      }
+    }
+
+    const context: ShellEnvInterceptContext = {
+      sessionId: input.sessionId,
+      ...(input.machineId !== undefined ? { machineId: input.machineId } : {}),
+      cwd: input.cwd,
+      envOverrides,
+    }
+    for (const interceptor of [...this.interceptors]) {
+      await interceptor(context)
+    }
+
+    if (input.stepOverrides !== undefined) {
+      for (const [key, value] of Object.entries(input.stepOverrides)) {
+        envOverrides[key] = value
+      }
+    }
+
+    const materialized: Record<string, string> = {}
+    if (input.baseEnv !== undefined) {
+      for (const [key, value] of Object.entries(input.baseEnv)) {
+        if (value !== undefined) materialized[key] = value
+      }
+    }
+    const scrubbed: string[] = []
+    for (const [key, value] of Object.entries(envOverrides)) {
+      if (value === undefined) {
+        Reflect.deleteProperty(materialized, key)
+        scrubbed.push(key)
+      } else {
+        materialized[key] = value
+      }
+    }
+    scrubbed.sort((left, right) => left.localeCompare(right))
+
+    return {
+      envOverrides: Object.freeze({ ...envOverrides }),
+      scrubbedKeys: Object.freeze(scrubbed),
+      env: Object.freeze(materialized),
+    }
   }
 }
 

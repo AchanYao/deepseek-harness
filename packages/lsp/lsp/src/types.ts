@@ -44,6 +44,8 @@ export interface LspQueryRequest {
   readonly position: LspPosition
   /** The workspace root the provider resolves against and indexes; required, never defaulted. */
   readonly workspaceRoot: string
+  /** Optional remote paired daemon machine identifier; omitted executes locally. */
+  readonly machineId?: string
 }
 
 /**

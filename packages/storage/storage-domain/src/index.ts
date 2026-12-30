@@ -81,6 +81,10 @@ export class DomainFacility {
   private readonly domains = new Map<string, DomainImpl>()
   /** Names reserved by an in-flight or completed open, so concurrent opens of one name fail loud. */
   private readonly reserved = new Set<string>()
+  /** In-flight `open()` promises tracked so `closeAll()` waits for their teardown. */
+  private readonly opening = new Set<Promise<unknown>>()
+  /** Set once `closeAll()` begins; prevents late opens from registering domains after unmount. */
+  private closed = false
 
   /**
    * @param ctx - Context of the domain plugin; open-domain effects and change
@@ -113,6 +117,9 @@ export class DomainFacility {
    * @returns the opened domain handle, typed by the spec.
    */
   async open<S extends DomainSpec>(spec: S, options?: OpenDomainOptions): Promise<Domain<S>> {
+    if (this.closed) {
+      throw new DomainError('closed', `domain facility is closed; cannot open '${spec.name}'`)
+    }
     if (this.reserved.has(spec.name)) {
       throw new DomainError('already-open', `domain '${spec.name}' is already open`)
     }
@@ -121,95 +128,104 @@ export class DomainFacility {
       throw new RangeError(`domain '${spec.name}': maxCachedRecords must be a positive integer`)
     }
     this.reserved.add(spec.name)
-    try {
-      const backendName = this.config.routes?.[spec.name] ?? this.config.backend
-      const backend = this.ctx.storage.backend.get(backendName)
-      if (!backend.kv) {
-        throw new DomainError(
-          'facet-unsupported',
-          `backend '${backendName}' routed for domain '${spec.name}' has no kv facet`,
-        )
-      }
-      const unit = await backend.kv.open(descriptorOf(spec))
+    const run = (async (): Promise<Domain<S>> => {
       try {
-        const snapshot = await unit.loadAll()
-        const boundedLimit = maxCachedRecords !== undefined && unit.readRecordSync !== undefined
-          ? maxCachedRecords
-          : undefined
-        const tables = new Map<string, Map<string, unknown>>()
-        const boundedTables = boundedLimit === undefined ? undefined : new Map<string, BoundedTableConfig>()
-        for (const [table, tableSpec] of Object.entries(spec.tables)) {
-          const records = new Map<string, unknown>()
-          const presentKeys = boundedLimit === undefined ? undefined : new Set<string>()
-          for (const [key, raw] of Object.entries(snapshot.tables[table] ?? {})) {
-            let parsed: unknown
-            try {
-              parsed = parseRecord(spec.name, table, key, () => tableSpec.valueSchema.parse(raw))
-            } catch (error) {
-              // Backup-and-skip policy (disposable derived data): move the record's
-              // document aside, log the concrete failure, and open without the
-              // record. Backends that cannot move a document keep the loud path.
-              if (spec.invalidRecords !== 'backup-and-skip' || unit.backupRecord === undefined) throw error
-              const moved = await unit.backupRecord(table, key)
-              // parseRecord always wraps the zod failure as the cause.
-              this.ctx.logger.error(
-                `domain '${spec.name}': stored record '${key}' in table '${table}' failed schema validation; `
-                + `moved to '${moved}' and treated as absent. Cause: ${String((error as DomainError).cause)}`,
-              )
-              continue
-            }
-            options?.onRecordLoaded?.(table, key, parsed)
-            if (presentKeys !== undefined && boundedLimit !== undefined) {
-              presentKeys.add(key)
-              records.set(key, parsed)
-              while (records.size > boundedLimit) {
-                const oldest = records.keys().next().value
-                if (oldest === undefined) break
-                records.delete(oldest)
-              }
-            } else {
-              records.set(key, parsed)
-            }
-          }
-          tables.set(table, records)
-          if (boundedTables !== undefined && presentKeys !== undefined && boundedLimit !== undefined) {
-            boundedTables.set(table, {
-              maxCachedRecords: boundedLimit,
-              presentKeys,
-              parseValue: raw => tableSpec.valueSchema.parse(raw),
-            })
-          }
+        const backendName = this.config.routes?.[spec.name] ?? this.config.backend
+        const backend = this.ctx.storage.backend.get(backendName)
+        if (!backend.kv) {
+          throw new DomainError(
+            'facet-unsupported',
+            `backend '${backendName}' routed for domain '${spec.name}' has no kv facet`,
+          )
         }
-        // A null stored global means "never written": serve `initial` without
-        // materializing it — the first `set` writes.
-        const globalSpec = spec.global
-        const globalValue = globalSpec === undefined
-          ? undefined
-          : snapshot.global === null
-            ? globalSpec.initial
-            : parseRecord(spec.name, '', '', () => globalSpec.schema.parse(snapshot.global))
-        // The onClosed hook runs strictly after teardown completes: writes
-        // landing during the drain still emit domain/changed, and the name
-        // frees up for reopening only once the domain is fully closed.
-        const domain: DomainImpl = new DomainImpl(this.ctx, spec, unit, tables, globalValue, () => {
-          this.domains.delete(spec.name)
-          this.reserved.delete(spec.name)
-        }, boundedTables)
-        this.domains.set(spec.name, domain)
-        // The single type-erasure point: DomainImpl is the untyped runtime,
-        // Domain<S> the spec-typed view; the unknown hop is required because
-        // S's conditional global-handle type stays unresolved here.
-        return domain as unknown as Domain<S>
+        const unit = await backend.kv.open(descriptorOf(spec))
+        try {
+          this.assertNotClosed(spec.name)
+          const snapshot = await unit.loadAll()
+          this.assertNotClosed(spec.name)
+          const boundedLimit = maxCachedRecords !== undefined && unit.readRecordSync !== undefined
+            ? maxCachedRecords
+            : undefined
+          const tables = new Map<string, Map<string, unknown>>()
+          const boundedTables = boundedLimit === undefined ? undefined : new Map<string, BoundedTableConfig>()
+          for (const [table, tableSpec] of Object.entries(spec.tables)) {
+            const records = new Map<string, unknown>()
+            const presentKeys = boundedLimit === undefined ? undefined : new Set<string>()
+            for (const [key, raw] of Object.entries(snapshot.tables[table] ?? {})) {
+              let parsed: unknown
+              try {
+                parsed = parseRecord(spec.name, table, key, () => tableSpec.valueSchema.parse(raw))
+              } catch (error) {
+                // Backup-and-skip policy (disposable derived data): move the record's
+                // document aside, log the concrete failure, and open without the
+                // record. Backends that cannot move a document keep the loud path.
+                if (spec.invalidRecords !== 'backup-and-skip' || unit.backupRecord === undefined) throw error
+                const moved = await unit.backupRecord(table, key)
+                this.assertNotClosed(spec.name)
+                // parseRecord always wraps the zod failure as the cause.
+                this.ctx.logger.error(
+                  `domain '${spec.name}': stored record '${key}' in table '${table}' failed schema validation; `
+                  + `moved to '${moved}' and treated as absent. Cause: ${String((error as DomainError).cause)}`,
+                )
+                continue
+              }
+              options?.onRecordLoaded?.(table, key, parsed)
+              if (presentKeys !== undefined && boundedLimit !== undefined) {
+                presentKeys.add(key)
+                records.set(key, parsed)
+                while (records.size > boundedLimit) {
+                  const oldest = records.keys().next().value
+                  if (oldest === undefined) break
+                  records.delete(oldest)
+                }
+              } else {
+                records.set(key, parsed)
+              }
+            }
+            tables.set(table, records)
+            if (boundedTables !== undefined && presentKeys !== undefined && boundedLimit !== undefined) {
+              boundedTables.set(table, {
+                maxCachedRecords: boundedLimit,
+                presentKeys,
+                parseValue: raw => tableSpec.valueSchema.parse(raw),
+              })
+            }
+          }
+          this.assertNotClosed(spec.name)
+          // A null stored global means "never written": serve `initial` without
+          // materializing it — the first `set` writes.
+          const globalSpec = spec.global
+          const globalValue = globalSpec === undefined
+            ? undefined
+            : snapshot.global === null
+              ? globalSpec.initial
+              : parseRecord(spec.name, '', '', () => globalSpec.schema.parse(snapshot.global))
+          // The onClosed hook runs strictly after teardown completes: writes
+          // landing during the drain still emit domain/changed, and the name
+          // frees up for reopening only once the domain is fully closed.
+          const domain: DomainImpl = new DomainImpl(this.ctx, spec, unit, tables, globalValue, () => {
+            this.domains.delete(spec.name)
+            this.reserved.delete(spec.name)
+          }, boundedTables)
+          this.domains.set(spec.name, domain)
+          // The single type-erasure point: DomainImpl is the untyped runtime,
+          // Domain<S> the spec-typed view; the unknown hop is required because
+          // S's conditional global-handle type stays unresolved here.
+          return domain as unknown as Domain<S>
+        } catch (error) {
+          await unit.close()
+          throw error
+        }
       } catch (error) {
-        await unit.close()
+        // Any failure means the domain never registered (nothing can throw
+        // after it), so releasing the name reservation is unconditional.
+        this.reserved.delete(spec.name)
         throw error
       }
-    } catch (error) {
-      // Any failure means the domain never registered (nothing can throw
-      // after it), so releasing the name reservation is unconditional.
-      this.reserved.delete(spec.name)
-      throw error
-    }
+    })()
+    this.opening.add(run)
+    void run.finally(() => { this.opening.delete(run) }).catch(() => {})
+    return run
   }
 
   /**
@@ -229,7 +245,17 @@ export class DomainFacility {
    * @returns resolution after every unit is released.
    */
   async closeAll(): Promise<void> {
+    this.closed = true
+    if (this.opening.size > 0) {
+      await Promise.allSettled([...this.opening])
+    }
     await Promise.all([...this.domains.values()].map(domain => domain.close()))
+  }
+
+  private assertNotClosed(name: string): void {
+    if (this.closed) {
+      throw new DomainError('closed', `domain facility closed while opening '${name}'`)
+    }
   }
 }
 

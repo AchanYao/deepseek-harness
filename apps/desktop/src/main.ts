@@ -36,7 +36,15 @@ import { installDesktopFileDrag } from './file-drag.ts'
 import { installDesktopDirectoryPicker } from './directory-picker.ts'
 import { installMicrophonePermissions } from './microphone-permissions.ts'
 import { DesktopBackendController } from './backend-controller.ts'
-import { DESKTOP_IPC, SCHEME, assertDesktopSender, type DesktopUpdateState } from './ipc.ts'
+import { DESKTOP_IPC, SCHEME, assertDesktopOrCloudHubSender, assertDesktopSender, type DesktopUpdateState } from './ipc.ts'
+import {
+  resolveDesktopHubConfig,
+  writeDesktopHubConfig,
+  type DesktopHubConfig,
+  type ResolvedDesktopHubConfig,
+} from './cloud-hub-config.ts'
+import { DesktopDirectAttachCoordinator, type DirectAttachRequest } from './direct-attach.ts'
+import { probeLocalDshdStatus } from './local-dshd-status.ts'
 import { desktopUpdateReadyConfirmation, desktopUpdateWarning, formatDesktopMessage, resolveDesktopLocale, resolveDesktopStartupLocale } from './locale.ts'
 import type { DesktopMessages } from './locale.ts'
 import { claimDesktopSingleInstance } from './single-instance.ts'
@@ -83,6 +91,7 @@ function appImageDataHome(): string {
 }
 
 let focusPrimaryWindow = (_secondLaunch?: boolean): void => {}
+let activeCloudHubOrigin: string | undefined
 let stopForRecovery = async (): Promise<void> => { await stopOperationReports() }
 let shuttingDown = false
 /**
@@ -409,7 +418,9 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
   window.webContents.on('will-navigate', (event, url) => {
     const destination = new URL(url)
     const current = new URL(window.webContents.getURL())
+    const isSameOriginCloudHub = activeCloudHubOrigin !== undefined && destination.origin === activeCloudHubOrigin
     if (destination.protocol !== `${SCHEME}:`
+      && !isSameOriginCloudHub
       && !(destination.protocol === 'http:' && destination.origin === current.origin)) {
       event.preventDefault()
       if (['http:', 'https:'].includes(destination.protocol)) void shell.openExternal(url)
@@ -423,6 +434,12 @@ async function main(): Promise<void> {
   const defaultChannel = typeof manifest === 'object' && manifest !== null
     && 'dshDesktopUpdateChannel' in manifest && manifest.dshDesktopUpdateChannel === 'develop' ? 'develop' : 'stable'
   const desktopSettings = await readDesktopSettings(app.getPath('userData'), defaultChannel)
+  let hubConfig: ResolvedDesktopHubConfig = await resolveDesktopHubConfig(app.getPath('userData'))
+  activeCloudHubOrigin = hubConfig.mode === 'cloud-hub' && hubConfig.hubUrl !== undefined
+    ? new URL(hubConfig.hubUrl).origin
+    : undefined
+  const directAttach = new DesktopDirectAttachCoordinator()
+  app.on('will-quit', () => { directAttach.dispose() })
   void pruneCrashReports(app.getPath('logs'))
   const journalDirectory = process.env.DSH_DESKTOP_UPDATE_JOURNAL_DIR
   const updateJournal = journalDirectory === undefined ? undefined : new DesktopUpdateJournal(journalDirectory, app.getVersion())
@@ -544,6 +561,14 @@ async function main(): Promise<void> {
   let previousAccountStatus: string | undefined
   const assertProductSender = (event: IpcMainInvokeEvent): BrowserWindow => {
     assertDesktopSender(event, ['app'])
+    if (mainWindow === undefined || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
+      || event.senderFrame === null || event.senderFrame !== mainWindow.webContents.mainFrame) {
+      throw new Error('dsh desktop: rejected IPC from an unowned renderer')
+    }
+    return mainWindow
+  }
+  const assertHubOrProductSender = (event: IpcMainInvokeEvent): BrowserWindow => {
+    assertDesktopOrCloudHubSender(event, ['app'], activeCloudHubOrigin)
     if (mainWindow === undefined || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
       || event.senderFrame === null || event.senderFrame !== mainWindow.webContents.mainFrame) {
       throw new Error('dsh desktop: rejected IPC from an unowned renderer')
@@ -738,6 +763,19 @@ async function main(): Promise<void> {
 
   const reconcileBackend = (): Promise<void> => {
     startup ??= (async () => {
+      if (hubConfig.mode === 'cloud-hub' && hubConfig.hubUrl !== undefined) {
+        const window = mainWindow ?? createMainWindow()
+        await navigateMain(hubConfig.hubUrl)
+        if (isQuitting() || recovery.active || window.isDestroyed()) return
+        if (process.platform === 'win32') window.setBackgroundColor(chromeFallbackFill())
+        window.show()
+        const wasInWorkspace = enteredWorkspace
+        enteredWorkspace = true
+        backendReady = true
+        if (!wasInWorkspace) refreshApplicationMenu()
+        updateJournal?.action('workspace-ready')
+        return
+      }
       await navigateMain(applicationUrl)
       await backend.start(async () => {
         await Promise.all([manager.applyRelease(), prepareHostEnvironment()])
@@ -908,6 +946,47 @@ async function main(): Promise<void> {
   ipcMain.handle(DESKTOP_IPC.browserRelease, (event, lease: unknown) => {
     assertProductSender(event)
     return browserGuests.release(event.sender, lease)
+  })
+  ipcMain.handle(DESKTOP_IPC.cloudHubConfigGet, (event) => {
+    assertHubOrProductSender(event)
+    return hubConfig
+  })
+  ipcMain.handle(DESKTOP_IPC.cloudHubConfigSet, async (event, next: unknown) => {
+    assertHubOrProductSender(event)
+    if (typeof next !== 'object' || next === null || Array.isArray(next)) {
+      throw new Error('dsh desktop: cloud hub configuration must be an object')
+    }
+    const candidate = next as Partial<DesktopHubConfig>
+    const saved = await writeDesktopHubConfig(app.getPath('userData'), {
+      mode: candidate.mode === 'cloud-hub' ? 'cloud-hub' : 'local',
+      ...(candidate.hubUrl === undefined ? {} : { hubUrl: candidate.hubUrl }),
+    })
+    hubConfig = { ...saved, source: 'file' }
+    activeCloudHubOrigin = hubConfig.mode === 'cloud-hub' && hubConfig.hubUrl !== undefined
+      ? new URL(hubConfig.hubUrl).origin
+      : undefined
+    return saved
+  })
+  ipcMain.handle(DESKTOP_IPC.localDshdStatus, (event) => {
+    assertHubOrProductSender(event)
+    return probeLocalDshdStatus()
+  })
+  ipcMain.handle(DESKTOP_IPC.directAttachOpen, (event, request: unknown) => {
+    const owner = assertHubOrProductSender(event)
+    if (typeof request !== 'object' || request === null || Array.isArray(request) || !('ticket' in request)) {
+      throw new Error('dsh desktop: direct-attach request must include a signed DirectAttachTicket')
+    }
+    return directAttach.attach(owner.webContents, request as DirectAttachRequest)
+  })
+  ipcMain.handle(DESKTOP_IPC.directAttachClose, (event, sessionId: unknown) => {
+    assertHubOrProductSender(event)
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return false
+    return directAttach.detach(sessionId, 'renderer_detached')
+  })
+  ipcMain.handle(DESKTOP_IPC.directAttachRevokeEpoch, (event, minAuthEpoch: unknown) => {
+    assertHubOrProductSender(event)
+    if (typeof minAuthEpoch !== 'number') return 0
+    return directAttach.revokeAuthEpoch(minAuthEpoch)
   })
 
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['ws://127.0.0.1/*', 'wss://127.0.0.1/*'] }, (details, callback) => {
@@ -1730,6 +1809,7 @@ async function main(): Promise<void> {
     updateSchedule.dispose()
     updateDialog.dispose()
     mandatoryUI?.dispose()
+    directAttach.dispose()
     void Promise.all([stopOperationReports(), Promise.resolve(mandatoryPolicy?.dispose()).then(() => policyAuth?.dispose()),
       backend.close().then(async () => { await operationJournal?.drain(500) }, async (error: unknown) => {
         await operationJournal?.drain(500)

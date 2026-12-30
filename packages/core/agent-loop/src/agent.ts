@@ -159,6 +159,16 @@ export class ReactLoopAgent implements Agent {
     return this.phase.kind === 'running' && !this.phase.abort.signal.aborted
   }
 
+  /** Whether an exclusive maintenance job currently holds the driver slot. */
+  get maintaining(): boolean {
+    return this.phase.kind === 'maintenance'
+  }
+
+  /** Read lifetime abortion through a method so control-flow analysis does not narrow it across awaits/callbacks. */
+  private isLifetimeAborted(): boolean {
+    return this.lifetimeSignal.aborted
+  }
+
   /** Commit a phase and publish its externally visible status transition. */
   private setPhase(next: Phase): void {
     const previousStatus = this.status
@@ -328,6 +338,7 @@ export class ReactLoopAgent implements Agent {
     const phase = this.phase
     const { signal } = phase.abort
     signal.throwIfAborted()
+    if (this.isLifetimeAborted()) return false
     const turn = phase.turn + 1
     try {
       this.session.append('turn/start', { turn })
@@ -421,7 +432,7 @@ export class ReactLoopAgent implements Agent {
         this.throwError(error)
       }
     }
-    if (!this.inbox.hasPending) return false
+    if (signal.aborted || this.isLifetimeAborted() || !this.inbox.hasPending) return false
     phase.abort = new AbortController()
     // A fresh controller makes a latch set on the old one stale: the live driver claims the queue itself.
     phase.wakeRequested = false

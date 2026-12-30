@@ -88,6 +88,10 @@ export function orderSections(
 /** The section roster the panel draws, and the reader's reordering of it. */
 export interface SectionSource extends ObservableSnapshot<readonly SessionPanelSection[]> {
   /**
+   * Whether the host currently stores a non-empty custom section order.
+   */
+  readonly hasCustomOrder: ObservableSnapshot<boolean>
+  /**
    * Move a section beside another and persist the resulting order of every
    * live section. No effect when either id is not a live section, both are
    * the same one, or the section to move is Environment.
@@ -96,6 +100,11 @@ export interface SectionSource extends ObservableSnapshot<readonly SessionPanelS
    * @param placement - the side of the target it lands on; a section always lands after Environment.
    */
   readonly move: (id: string, target: string, placement: 'before' | 'after') => void
+  /**
+   * Clear the persisted custom section order on the host so sections fall back
+   * to their registered `order`.
+   */
+  readonly reset: () => void
 }
 
 const NO_ACTIVITIES: readonly SessionPanelActivity[] = []
@@ -137,6 +146,13 @@ export function sectionSource(
     }
     return sections
   }
+  const hasCustomOrder: ObservableSnapshot<boolean> = {
+    getSnapshot: () => {
+      const value = stored.getSnapshot()
+      return Array.isArray(value) && value.some(id => typeof id === 'string')
+    },
+    subscribe: listener => stored.subscribe(listener),
+  }
   return {
     getSnapshot,
     subscribe: (listener) => {
@@ -150,12 +166,16 @@ export function sectionSource(
         for (const off of offs) off()
       }
     },
+    hasCustomOrder,
     move: (id, target, placement) => {
       const ids = getSnapshot().map(section => section.id)
       if (id === target || id === ENVIRONMENT_SECTION_ID || !ids.includes(id) || !ids.includes(target)) return
       const rest = ids.filter(other => other !== id)
       rest.splice(rest.indexOf(target) + (placement === 'after' || target === ENVIRONMENT_SECTION_ID ? 1 : 0), 0, id)
       stored.set(rest)
+    },
+    reset: () => {
+      stored.set([])
     },
   }
 }

@@ -1,0 +1,86 @@
+{
+  "name": "@deepseek-ai/dsh-dshd",
+  "description": "Standalone DeepSeek Harness daemon (dshd) with Execution World RPCs, detached PTY v10 process pool, Noise_NK outbound connector, and watchdog capsule manager",
+  "version": "0.4.0-rc.1",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deepseek-ai/deepseek-harness.git",
+    "directory": "apps/dshd"
+  },
+  "type": "module",
+  "main": "lib/index.js",
+  "types": "lib/types/index.d.ts",
+  "bin": {
+    "dshd": "lib/bin.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./bin": {
+      "types": "./lib/types/bin.d.ts",
+      "default": "./lib/bin.js"
+    },
+    "./cli": {
+      "types": "./lib/types/cli.d.ts",
+      "default": "./lib/cli.js"
+    },
+    "./pty-host": {
+      "types": "./lib/types/pty-host.d.ts",
+      "default": "./lib/pty-host.js"
+    },
+    "./pty-client": {
+      "types": "./lib/types/pty-client.d.ts",
+      "default": "./lib/pty-client.js"
+    },
+    "./connector": {
+      "types": "./lib/types/connector.d.ts",
+      "default": "./lib/connector.js"
+    },
+    "./storage": {
+      "types": "./lib/types/storage.d.ts",
+      "default": "./lib/storage.js"
+    },
+    "./policy": {
+      "types": "./lib/types/policy.d.ts",
+      "default": "./lib/policy.js"
+    },
+    "./watchdog": {
+      "types": "./lib/types/watchdog.d.ts",
+      "default": "./lib/watchdog.js"
+    },
+    "./service": {
+      "types": "./lib/types/service.d.ts",
+      "default": "./lib/service.js"
+    },
+    "./doctor": {
+      "types": "./lib/types/doctor.d.ts",
+      "default": "./lib/doctor.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/**/*.js",
+    "lib/**/*.js.map",
+    "lib/types/**/*.d.ts",
+    "lib/types/**/*.d.ts.map",
+    "src"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@deepseek-ai/dsh-brand": "workspace:*",
+    "@deepseek-ai/dsh-daemon-protocol": "workspace:*",
+    "@types/ws": "8.18.1",
+    "ws": "8.21.3"
+  },
+  "optionalDependencies": {
+    "node-pty": "1.2.0-beta.15"
+  },
+  "engines": {
+    "node": "^24.22.3 || >=26.13.1"
+  }
+}

@@ -1,0 +1,66 @@
+# syntax=docker/dockerfile:1.7
+# Minimal multi-stage container image for ephemeral `dshd-lite` sandbox nodes.
+# Ships ONLY `apps/dshd` + `@deepseek-ai/dsh-daemon-protocol` + `@deepseek-ai/dsh-brand`
+# (zero desktop GUI packages, zero baked long-lived secrets).
+#
+# Build from repository root:
+#   docker build -f deploy/cloud-hub/Dockerfile.dshd-lite -t dsh-dshd-lite:latest .
+
+ARG NODE_VERSION=24-slim
+
+FROM node:${NODE_VERSION} AS builder
+
+WORKDIR /src
+
+RUN corepack enable
+
+# Copy minimal workspace manifests required to resolve the headless dshd-lite closure.
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml tsconfig.base.json ./
+COPY packages/util/brand/package.json packages/util/brand/tsconfig.json ./packages/util/brand/
+COPY packages/core/daemon-protocol/package.json packages/core/daemon-protocol/tsconfig.json ./packages/core/daemon-protocol/
+COPY apps/dshd/package.json apps/dshd/tsconfig.json ./apps/dshd/
+
+RUN pnpm install --frozen-lockfile --ignore-scripts \
+  --filter @deepseek-ai/dsh-dshd...
+
+COPY packages/util/brand/src ./packages/util/brand/src
+COPY packages/core/daemon-protocol/src ./packages/core/daemon-protocol/src
+COPY apps/dshd/src ./apps/dshd/src
+
+# Stage a clean runtime tree containing only dshd-lite sources + production node_modules.
+RUN mkdir -p /out/app/apps/dshd /out/app/packages/core/daemon-protocol /out/app/packages/util/brand \
+  && cp package.json tsconfig.base.json /out/app/ \
+  && cp -R packages/util/brand /out/app/packages/util/ \
+  && cp -R packages/core/daemon-protocol /out/app/packages/core/ \
+  && cp -R apps/dshd /out/app/apps/ \
+  && cp -R node_modules /out/app/node_modules
+
+FROM node:${NODE_VERSION} AS runtime
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates git tini bash \
+  && rm -rf /var/lib/apt/lists/*
+
+# Ensure a dedicated non-root user (UID/GID 1000) owns ephemeral profile and workspace paths.
+RUN groupadd -f -g 1000 dsh || true \
+  && (id -u 1000 >/dev/null 2>&1 || useradd -m -u 1000 -g 1000 -s /bin/bash dsh) \
+  && mkdir -p /app /workspace /tmp/dsh-profile \
+  && chown -R 1000:1000 /app /workspace /tmp/dsh-profile
+
+COPY --from=builder --chown=1000:1000 /out/app /app
+COPY --chmod=0755 deploy/cloud-hub/dshd-lite-entrypoint.sh /usr/local/bin/dshd-lite-entrypoint.sh
+
+ENV NODE_ENV=production \
+    MALLOC_ARENA_MAX=2 \
+    DSH_DAEMON_MODE=ephemeral \
+    DSH_PROFILE_DIR=/tmp/dsh-profile \
+    DSH_WORKSPACE_ROOT=/workspace \
+    DSH_DSHD_ENTRY=/app/apps/dshd/src/bin.ts \
+    HOME=/home/node
+
+USER 1000:1000
+WORKDIR /workspace
+
+STOPSIGNAL SIGTERM
+
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/dshd-lite-entrypoint.sh"]

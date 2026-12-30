@@ -448,7 +448,11 @@ export const InputBar = memo(function InputBar({
       : planActive ? t('placeholder.plan') : t('placeholder.default'))
 
   return (
-    <div className={clsx(css.root, variant === 'hero' && css.hero, extras.folded && css.folded)}>
+    <div className={clsx(
+      css.root,
+      variant === 'hero' && css.hero,
+      extras.folded && (extras.dockOnly ? css.dockFolded : css.folded),
+    )}>
       {toast !== null && (
         <Toast
           key={toast.seq}

@@ -46,6 +46,8 @@ import { codeProgram, isProgramTool, type CodeProgram } from './code-program.ts'
 import css from './TrajectoryTable.module.css'
 
 const BOTTOM_FOLLOW_THRESHOLD_PX = 2
+const TRAJECTORY_ROW_HEIGHT_PX = 30
+const MAX_INLINE_PREVIEW_CHARS = 320
 const OLDER_LOAD_THRESHOLD_PX = 48
 const HISTORY_LOAD_ROW_HEIGHT_PX = 30
 const VIRTUALIZATION_THRESHOLD = 100
@@ -1086,28 +1088,59 @@ function detailTabs(record: TableRecord): readonly DetailTabItem[] {
   ]
 }
 
+const INTERNAL_WRAPPER_BLOCK_RE = /<(chief-of-staff-context|system-reminder)(\b[^>]*)>[\s\S]*?(?:<\/\1>|$)/gi
+
+function summarizeInternalWrapper(tagName: string, rawAttrs: string): string {
+  const tag = tagName.toLowerCase()
+  const deskMatch = /\bdesk="([^"]+)"/i.exec(rawAttrs)
+  const marker = tag === 'chief-of-staff-context' && deskMatch?.[1]
+    ? [tag, `desk="${deskMatch[1]}"`].join(' ')
+    : tag
+  return `[${marker}]`
+}
+
+/** Collapse verbose internal XML wrapper payloads (`<chief-of-staff-context>`, `<system-reminder>`) before preview truncation. */
+function collapseInternalWrappers(text: string): string {
+  if (text === '' || !/<(?:chief-of-staff-context|system-reminder)\b/i.test(text)) return text
+  return text
+    .replace(INTERNAL_WRAPPER_BLOCK_RE, (_match, tag: string, attrs: string) =>
+      ` ${summarizeInternalWrapper(tag, attrs)} `)
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** Bound inline row preview length while preserving detail inspector content. */
+function formatInlinePreviewText(text: string): string {
+  const normalized = collapseInternalWrappers(text)
+  if (normalized.length <= MAX_INLINE_PREVIEW_CHARS) return normalized
+  return `${normalized.slice(0, MAX_INLINE_PREVIEW_CHARS).trimEnd()}…`
+}
+
 function recordDisplayText(cell: TrajectoryCellProps, t: TrajectoryTranslate): string {
   if (isToolCallOnly(cell, t)) return ''
   const program = codeProgram(cell)
-  if (program !== undefined) return `${cell.toolName} · ${program.description.replace(/\s+/g, ' ')}`
-  if (cell.previewMarkdown !== undefined) {
-    const preview = trajectoryPreviewText(cell.previewMarkdown)
-    if (cell.text === '') return preview
-    return preview === '' ? cell.text : `${cell.text} · ${preview}`
+  if (program !== undefined) {
+    return `${cell.toolName} · ${formatInlinePreviewText(program.description.replace(/\s+/g, ' '))}`
   }
-  if (cell.text !== '') return cell.text
+  if (cell.previewMarkdown !== undefined) {
+    const preview = formatInlinePreviewText(trajectoryPreviewText(collapseInternalWrappers(cell.previewMarkdown)))
+    if (cell.text === '') return preview
+    return preview === '' ? formatInlinePreviewText(cell.text) : `${formatInlinePreviewText(cell.text)} · ${preview}`
+  }
+  if (cell.text !== '') return formatInlinePreviewText(cell.text)
   const markdown = cell.kind === 'user' || cell.kind === 'context'
     ? cell.inputDetail
     : cell.kind === 'message'
       ? cell.outputDetail ?? cell.thinkingDetail
       : undefined
-  return markdown === undefined ? '' : trajectoryPreviewText(markdown)
+  return markdown === undefined ? '' : formatInlinePreviewText(trajectoryPreviewText(collapseInternalWrappers(markdown)))
 }
 
 function recordResultText(cell: TrajectoryCellProps): string | undefined {
-  return cell.resultPreviewMarkdown === undefined
+  const raw = cell.resultPreviewMarkdown === undefined
     ? cell.result
-    : trajectoryPreviewText(cell.resultPreviewMarkdown)
+    : trajectoryPreviewText(collapseInternalWrappers(cell.resultPreviewMarkdown))
+  return raw === undefined ? undefined : formatInlinePreviewText(raw)
 }
 
 function toolCallTextParts(
@@ -2887,6 +2920,23 @@ export function TrajectoryTable({
   useLayoutEffect(() => {
     const pane = tablePaneRef.current
     if (pane === null) return
+    const syncRowBoundarySnap = (): void => {
+      if (pane.clientHeight <= 0) return
+      const currentSnap = parseFloat(pane.style.getPropertyValue('--trajectory-row-snap-pad')) || 0
+      const baseScrollHeight = pane.scrollHeight - currentSnap
+      const maxScrollTop = baseScrollHeight - pane.clientHeight
+      const nextSnap = maxScrollTop > 0
+        ? (TRAJECTORY_ROW_HEIGHT_PX - (Math.round(maxScrollTop) % TRAJECTORY_ROW_HEIGHT_PX)) % TRAJECTORY_ROW_HEIGHT_PX
+        : 0
+      if (nextSnap !== currentSnap) {
+        pane.style.setProperty('--trajectory-row-snap-pad', `${nextSnap}px`)
+      }
+    }
+    const syncTopClipFade = (): void => {
+      const clipped = pane.scrollTop > 0
+        && Math.round(pane.scrollTop) % TRAJECTORY_ROW_HEIGHT_PX !== 0
+      pane.toggleAttribute('data-scrolled-clipped', clipped)
+    }
     const anchor = olderLoadAnchor.current
     if (anchor !== null && anchor.historyStartSeq !== historyStartSeq) {
       if (!virtualizationEnabled) {
@@ -2894,19 +2944,24 @@ export function TrajectoryTable({
       }
       olderLoadAnchor.current = null
       followsTableTail.current = false
+      syncTopClipFade()
       return
     }
     if (!tableScrollInitialized.current) {
       if (historyLoading) return
       tableScrollInitialized.current = true
       followsTableTail.current = true
+      syncRowBoundarySnap()
       if (virtualizationEnabled) rowVirtualizer.scrollToEnd({ behavior: 'auto' })
       else pane.scrollTop = pane.scrollHeight
+      syncTopClipFade()
       setTableScrollReady(true)
       return
     }
     if (!followsTableTail.current) return
+    syncRowBoundarySnap()
     if (!virtualizationEnabled) pane.scrollTop = pane.scrollHeight
+    syncTopClipFade()
   }, [
     historyLoading,
     historyStartSeq,
@@ -2930,6 +2985,10 @@ export function TrajectoryTable({
           followsTableTail.current =
             pane.scrollHeight - pane.clientHeight - pane.scrollTop
               <= BOTTOM_FOLLOW_THRESHOLD_PX
+          pane.toggleAttribute(
+            'data-scrolled-clipped',
+            pane.scrollTop > 0 && Math.round(pane.scrollTop) % TRAJECTORY_ROW_HEIGHT_PX !== 0,
+          )
           requestOlder(pane, true)
         }}
         onClick={(event) => {

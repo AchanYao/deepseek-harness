@@ -80,10 +80,12 @@ function PanelRow({
       </Tooltip>
       {wide && canUnpin && <Tooltip label={unpinTooltip} side="bottom" align="end" delayMs={500} portal>
         <button type="button" className={css.panelUnpin} aria-label={unpinLabel} onClick={(event) => {
-          // Unpin is rendered only while this navigation also renders More.
-          const navigation = event.currentTarget.closest('nav') as HTMLElement
-          const more = navigation.querySelector('button[aria-haspopup="menu"]') as HTMLButtonElement
-          focusWithoutRing(more)
+          // Unpin moves focus to More before removing the row; when overflow is collapsed, fall back to the overflow toggle.
+          const navigation = event.currentTarget.closest('nav')
+          const more = navigation?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')
+            ?? navigation?.querySelector<HTMLButtonElement>('[data-panel-more], button[aria-expanded]')
+            ?? null
+          if (more !== null) focusWithoutRing(more)
           setPinned(id, false)
         }}>
           <IconPinFillRegular size={14} />
@@ -458,6 +460,7 @@ export function SidebarRoot({
                     <button
                       type="button"
                       className={clsx(css.panelRow, css.panelMoreToggle)}
+                      data-panel-more
                       aria-expanded={overflowOpen}
                       aria-label={t('panels.more')}
                       onClick={() => { setOverflowOpen(value => !value) }}

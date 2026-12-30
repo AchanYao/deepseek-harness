@@ -1263,7 +1263,7 @@ export function WorkspaceBrowser({
   const orderedUngroupedSessionIds = useMemo<readonly SessionId[]>(() => {
     if (isFlat) return []
     const accounted = new Set(viewWorkspaces.flatMap(workspace => workspace.sessionIds))
-    const ungroupedMemberIds = viewList.ids.filter(id => viewList.byId[id] !== undefined && !accounted.has(id))
+    const ungroupedMemberIds = sessionMemberIds(viewList).filter(id => !accounted.has(id))
     const baseOrder = orderBy === 'updated'
       ? orderByRecency(ungroupedMemberIds, viewList.byId)
       : reconcileManualOrder(ungroupedMemberIds, sessionOrderByAccount[UNGROUPED_KEY], viewList.byId, viewOrderState)
@@ -1285,8 +1285,8 @@ export function WorkspaceBrowser({
   }, [isFlat, orderBy, sessionOrderByAccount, viewCurrentBlank, viewList, viewOrderState])
   const buildAllSessionOrders = useCallback((): Readonly<Record<string, readonly SessionId[]>> => {
     const accounted = new Set(workspaces.flatMap(workspace => workspace.sessionIds))
-    const ungroupedMemberIds = list.ids.filter(id => list.byId[id] !== undefined && !accounted.has(id))
     const flatMemberIds = sessionMemberIds(list)
+    const ungroupedMemberIds = flatMemberIds.filter(id => !accounted.has(id))
     const orderFor = (memberIds: readonly SessionId[], key: string): readonly SessionId[] => {
       const baseOrder = orderBy === 'updated'
         ? orderByRecency(memberIds, list.byId)
@@ -1302,6 +1302,8 @@ export function WorkspaceBrowser({
       [FLAT_SESSION_ORDER_KEY, orderFor(flatMemberIds, FLAT_SESSION_ORDER_KEY)] as const,
     ])
   }, [currentBlank, list, orderBy, orderState, sessionOrderByAccount, workspaces])
+  const buildAllSessionOrdersRef = useRef(buildAllSessionOrders)
+  buildAllSessionOrdersRef.current = buildAllSessionOrders
   useEffect(() => {
     if (workspacePhase !== 'ready') return
     actions.retainAccountKeys([
@@ -1311,10 +1313,34 @@ export function WorkspaceBrowser({
     ])
   }, [actions.retainAccountKeys, workspacePhase, workspaces])
   useEffect(() => {
+    if (list.phase !== 'ready' || !workspaceReady || orderBy !== 'manual') return
+    const savedUngrouped = sessionOrderByAccount[UNGROUPED_KEY]
+    if (savedUngrouped === undefined || savedUngrouped.length === 0) return
+    const hasInvisibleMember = savedUngrouped.some((id) => {
+      const summary = list.byId[id as SessionId]
+      return summary !== undefined && (summary.origin === 'subagent' || summary.origin === 'side')
+    })
+    if (!hasInvisibleMember) return
+    actions.syncSessionOrders({
+      [UNGROUPED_KEY]: savedUngrouped.filter((id) => {
+        const summary = list.byId[id as SessionId]
+        return summary === undefined || (summary.origin !== 'subagent' && summary.origin !== 'side')
+      }),
+    })
+  }, [actions.syncSessionOrders, list.byId, list.phase, orderBy, sessionOrderByAccount, workspaceReady])
+  useEffect(() => {
     if (list.phase !== 'ready' || workspaceReady || orderBy !== 'manual' || currentBlank === undefined) return
     // A first prompt can end blank pinning before the Workspace baseline arrives.
     // Preserve saved members until that baseline can establish departures.
-    const allOrders = buildAllSessionOrders()
+    const workspaceKeys = workspacePhase === 'ready'
+      ? workspaces.filter(workspace => workspace.sessionIds.includes(currentBlank)).map(workspace => workspace.workspaceId)
+      : []
+    const relevantKeys = [
+      FLAT_SESSION_ORDER_KEY,
+      ...(workspacePhase === 'ready' ? (workspaceKeys.length > 0 ? workspaceKeys : [UNGROUPED_KEY]) : []),
+    ]
+    if (relevantKeys.every(key => sessionOrderByAccount[key]?.[0] === currentBlank)) return
+    const allOrders = buildAllSessionOrdersRef.current()
     const changed: Record<string, readonly string[]> = {}
     for (const [key, ids] of Object.entries(allOrders)) {
       if (key !== FLAT_SESSION_ORDER_KEY && workspacePhase !== 'ready') continue
@@ -1325,31 +1351,37 @@ export function WorkspaceBrowser({
     if (Object.keys(changed).length > 0) actions.syncSessionOrders(changed)
   }, [
     actions.syncSessionOrders,
-    buildAllSessionOrders,
     currentBlank,
     list.phase,
     orderBy,
     sessionOrderByAccount,
     workspacePhase,
     workspaceReady,
+    workspaces,
   ])
   useEffect(() => {
     if (list.phase !== 'ready' || !workspaceReady || orderBy !== 'manual' || currentBlank === undefined) return
-    const allOrders = buildAllSessionOrders()
+    const workspaceKeys = workspaces
+      .filter(workspace => workspace.sessionIds.includes(currentBlank))
+      .map(workspace => workspace.workspaceId)
+    const relevantKeys = [
+      FLAT_SESSION_ORDER_KEY,
+      ...(workspaceKeys.length > 0 ? workspaceKeys : [UNGROUPED_KEY]),
+    ]
+    if (relevantKeys.every(key => sessionOrderByAccount[key]?.[0] === currentBlank)) return
+    const allOrders = buildAllSessionOrdersRef.current()
     const moved = Object.entries(allOrders).some(([key, ids]) =>
       ids[0] === currentBlank && sessionOrderByAccount[key]?.[0] !== currentBlank)
     if (moved) actions.syncSessionOrders(allOrders)
   }, [
     actions.syncSessionOrders,
-    buildAllSessionOrders,
     currentBlank,
     list.phase,
     orderBy,
     sessionOrderByAccount,
     workspaceReady,
+    workspaces,
   ])
-  const buildAllSessionOrdersRef = useRef(buildAllSessionOrders)
-  buildAllSessionOrdersRef.current = buildAllSessionOrders
   const saveSessionOrder = useCallback((accountKey: string, order: readonly string[]): void => {
     actions.setSessionOrder(accountKey, order, buildAllSessionOrdersRef.current())
   }, [actions])

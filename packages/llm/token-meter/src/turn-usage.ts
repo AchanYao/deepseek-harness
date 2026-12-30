@@ -30,6 +30,8 @@ interface NormalizedAttempt {
   readonly inputTokens: number
   readonly outputTokens: number
   readonly totalTokens: number
+  /** Whether `totalTokens - outputTokens` equals the sum of known prompt buckets, proving omitted cache buckets are 0. */
+  readonly promptAccounted: boolean
   readonly cacheReadTokens?: number
   readonly cacheWriteTokens?: number
   readonly reasoningTokens?: number
@@ -97,6 +99,7 @@ function normalizeUsage(usage: TokenUsage, route?: TurnTokenUsageRoute): Normali
   if (knownPrompt === undefined) return undefined
 
   let exactTotal: number
+  let promptAccounted: boolean
   if (totalTokens !== undefined) {
     if (!isCount(totalTokens)) return undefined
     const exactPrompt = totalTokens - outputTokens
@@ -105,17 +108,20 @@ function normalizeUsage(usage: TokenUsage, route?: TurnTokenUsageRoute): Normali
       return undefined
     }
     exactTotal = totalTokens
+    promptAccounted = exactPrompt === knownPrompt
   } else {
     if (cacheReadTokens === undefined || cacheWriteTokens === undefined) return undefined
     const derivedTotal = safeSum([knownPrompt, outputTokens])
     if (derivedTotal === undefined) return undefined
     exactTotal = derivedTotal
+    promptAccounted = true
   }
 
   return {
     inputTokens,
     outputTokens,
     totalTokens: exactTotal,
+    promptAccounted,
     ...cacheReadTokens === undefined ? {} : { cacheReadTokens },
     ...cacheWriteTokens === undefined ? {} : { cacheWriteTokens },
     ...reasoningTokens === undefined ? {} : { reasoningTokens },
@@ -130,11 +136,15 @@ function aggregateAttempts(attempts: readonly NormalizedAttempt[]): TurnTokenUsa
   const totalTokens = safeSum(attempts.map(attempt => attempt.totalTokens))
   if (inputTokens === undefined || outputTokens === undefined || totalTokens === undefined) return undefined
 
-  const cacheRead = attempts.map(attempt => attempt.cacheReadTokens)
-  const cacheWrite = attempts.map(attempt => attempt.cacheWriteTokens)
+  const cacheRead = attempts.map(attempt => attempt.cacheReadTokens ?? (attempt.promptAccounted ? 0 : undefined))
+  const cacheWrite = attempts.map(attempt => attempt.cacheWriteTokens ?? (attempt.promptAccounted ? 0 : undefined))
   const reasoning = attempts.map(attempt => attempt.reasoningTokens)
-  const cacheReadTokens = cacheRead.every(isCount) ? safeSum(cacheRead) : undefined
-  const cacheWriteTokens = cacheWrite.every(isCount) ? safeSum(cacheWrite) : undefined
+  const cacheReadTokens = attempts.some(attempt => attempt.cacheReadTokens !== undefined) && cacheRead.every(isCount)
+    ? safeSum(cacheRead)
+    : undefined
+  const cacheWriteTokens = attempts.some(attempt => attempt.cacheWriteTokens !== undefined) && cacheWrite.every(isCount)
+    ? safeSum(cacheWrite)
+    : undefined
   const reasoningTokens = reasoning.every(isCount) ? safeSum(reasoning) : undefined
   // A present cache bucket is bounded by exact prompt, and reasoning is bounded
   // by output. Safe required aggregates therefore imply safe optional sums.

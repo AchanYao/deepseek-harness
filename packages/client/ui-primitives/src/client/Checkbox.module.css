@@ -21,7 +21,7 @@
   width: 16px;
   height: 16px;
   margin: 0;
-  border: 0.5px solid var(--dsw-alias-border-l4);
+  border: 1px solid var(--dsw-alias-label-caption);
   border-radius: var(--dsw-radius-xs);
   background: var(--dsw-alias-bg-layer-1);
   cursor: inherit;

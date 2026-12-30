@@ -29,8 +29,13 @@
 /* Plugins may set their resting display inline. Opting into the group gives
    the composer control over visibility while the disclosure is closed. */
 .folded [data-composer-tools] [data-composer-auxiliary],
-.folded .dock [data-composer-auxiliary] {
+.folded .dock:not([data-dock-measuring]) [data-composer-auxiliary],
+.dockFolded .dock:not([data-dock-measuring]) [data-composer-auxiliary] {
   display: none !important;
+}
+
+.dock[data-dock-measuring] .more {
+  display: none;
 }
 
 .more {
@@ -344,6 +349,10 @@
      on purpose: CSS modules hash container-name per module, so a name declared
      here can never match a query in another module's sheet. */
   container-type: inline-size;
+}
+
+.row[data-model-caption-compact] .model {
+  --dsh-composer-model-caption-display: none;
 }
 
 .row[data-model-compact] .model {

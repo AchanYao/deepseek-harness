@@ -60,6 +60,18 @@ type CardFeedback =
 
 const FORM_VALIDATION_ERROR_CODES = new Set(['INVALID_CURRENT_PASSWORD', 'INVALID_TOTP'])
 
+function replaceToRoot(): void {
+  let target = '/'
+  if (typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI !== '') {
+    try {
+      target = new URL('./', document.baseURI).href
+    } catch {
+      target = '/'
+    }
+  }
+  globalThis.location.replace(target)
+}
+
 async function authRequest(
   path: string,
   init: RequestInit = {},
@@ -79,7 +91,7 @@ async function authRequest(
   const payload = await response.json().catch(() => ({})) as ApiErrorPayload
   const code = typeof payload.code === 'string' ? payload.code : undefined
   if (response.status === 401 && (code === undefined || !FORM_VALIDATION_ERROR_CODES.has(code))) {
-    globalThis.location.replace('/')
+    replaceToRoot()
     return { ok: false, status: 401, code: code ?? 'UNAUTHORIZED' }
   }
   if (!response.ok) {
@@ -176,8 +188,8 @@ export function SecuritySettings({ t, useLocale }: Props) {
     setError(null)
     try {
       const [meRes, sessRes] = await Promise.all([
-        authRequest('/api/auth/me', { method: 'GET' }),
-        authRequest('/api/auth/sessions', { method: 'GET' }),
+        authRequest('api/auth/me', { method: 'GET' }),
+        authRequest('api/auth/sessions', { method: 'GET' }),
       ])
       if (!meRes.ok || !sessRes.ok) {
         let code: string | undefined
@@ -208,8 +220,13 @@ export function SecuritySettings({ t, useLocale }: Props) {
       setBusyAction('logout')
       setError(null)
       try {
-        await authRequest('/api/auth/logout', { method: 'POST', body: '{}' })
-        globalThis.location.replace('/')
+        const res = await authRequest('api/auth/logout', { method: 'POST', body: '{}' })
+        if (!res.ok) {
+          setError(localizeApiError(res.code, t('actionFailed'), t))
+          setBusyAction(null)
+          return
+        }
+        replaceToRoot()
       } catch {
         setError(t('actionFailed'))
         setBusyAction(null)
@@ -229,7 +246,7 @@ export function SecuritySettings({ t, useLocale }: Props) {
       clearCardFeedbacks()
       try {
         const res = await authRequest(
-          `/api/auth/sessions/${encodeURIComponent(session.id)}`,
+          `api/auth/sessions/${encodeURIComponent(session.id)}`,
           { method: 'DELETE' },
         )
         if (!res.ok) {
@@ -238,7 +255,7 @@ export function SecuritySettings({ t, useLocale }: Props) {
         }
         const data = res.data as { readonly ok: true; readonly currentRevoked: boolean }
         if (data.currentRevoked) {
-          globalThis.location.replace('/')
+          replaceToRoot()
           return
         }
         setSessionsFeedback({ kind: 'notice', text: t('sessionTerminated') })
@@ -265,7 +282,7 @@ export function SecuritySettings({ t, useLocale }: Props) {
       clearCardFeedbacks()
       try {
         const res = await authRequest(
-          '/api/auth/sessions/revoke-others',
+          'api/auth/sessions/revoke-others',
           { method: 'POST', body: '{}' },
         )
         if (!res.ok) {
@@ -288,8 +305,13 @@ export function SecuritySettings({ t, useLocale }: Props) {
       setBusyAction('revoke-all')
       setSessionsFeedback(null)
       try {
-        await authRequest('/api/auth/sessions/revoke-all', { method: 'POST', body: '{}' })
-        globalThis.location.replace('/')
+        const res = await authRequest('api/auth/sessions/revoke-all', { method: 'POST', body: '{}' })
+        if (!res.ok) {
+          setSessionsFeedback({ kind: 'error', text: localizeApiError(res.code, t('actionFailed'), t) })
+          setBusyAction(null)
+          return
+        }
+        replaceToRoot()
       } catch {
         setSessionsFeedback({ kind: 'error', text: t('actionFailed') })
         setBusyAction(null)
@@ -332,7 +354,7 @@ export function SecuritySettings({ t, useLocale }: Props) {
       }
       setBusyAction('password')
       try {
-        const res = await authRequest('/api/auth/password', {
+        const res = await authRequest('api/auth/password', {
           method: 'POST',
           body: JSON.stringify({ currentPassword, newPassword, keepCurrentSession: true }),
         })
@@ -360,7 +382,7 @@ export function SecuritySettings({ t, useLocale }: Props) {
       setBusyAction('totp-setup')
       clearCardFeedbacks()
       try {
-        const res = await authRequest('/api/auth/totp/setup', {
+        const res = await authRequest('api/auth/totp/setup', {
           method: 'POST',
           body: JSON.stringify({ currentPassword: totpPassword }),
         })
@@ -386,7 +408,7 @@ export function SecuritySettings({ t, useLocale }: Props) {
       setBusyAction('totp-confirm')
       clearCardFeedbacks()
       try {
-        const res = await authRequest('/api/auth/totp/confirm', {
+        const res = await authRequest('api/auth/totp/confirm', {
           method: 'POST',
           body: JSON.stringify({ code: totpCode }),
         })
@@ -413,7 +435,7 @@ export function SecuritySettings({ t, useLocale }: Props) {
       setBusyAction('totp-disable')
       clearCardFeedbacks()
       try {
-        const res = await authRequest('/api/auth/totp/disable', {
+        const res = await authRequest('api/auth/totp/disable', {
           method: 'POST',
           body: JSON.stringify({ currentPassword: totpPassword, code: totpCode }),
         })
@@ -436,15 +458,19 @@ export function SecuritySettings({ t, useLocale }: Props) {
 
   const handleCopySecret = useCallback(() => {
     if (totpSetup === null) return
-    void writeClipboard(totpSetup.secret).then(() => {
-      setTotpFeedback({ kind: 'notice', text: t('totpSecretCopied') })
+    void writeClipboard(totpSetup.secret).then((ok) => {
+      setTotpFeedback(ok
+        ? { kind: 'notice', text: t('totpSecretCopied') }
+        : { kind: 'error', text: t('copyFailed') })
     })
   }, [t, totpSetup])
 
   const handleCopyRecovery = useCallback(() => {
     if (recoveryCodes.length === 0) return
-    void writeClipboard(recoveryCodes.join('\n')).then(() => {
-      setTotpFeedback({ kind: 'notice', text: t('totpRecoveryCopied') })
+    void writeClipboard(recoveryCodes.join('\n')).then((ok) => {
+      setTotpFeedback(ok
+        ? { kind: 'notice', text: t('totpRecoveryCopied') }
+        : { kind: 'error', text: t('copyFailed') })
     })
   }, [recoveryCodes, t])
 

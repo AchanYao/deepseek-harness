@@ -63,9 +63,13 @@ export interface ResolvedReminderConfig {
   maxReminderChars: number
 }
 
+function escapeReminderLine(line: string): string {
+  return line.replace(/<\/\s*system-reminder\s*>/gi, tag => `<\\${tag.slice(1)}`)
+}
+
 function renderReminder(todos: readonly TodoItem[], maxChars: number): string {
   const lines = todos.map(
-    (todo, index) => `${index + 1}. [${todo.status}] ${JSON.stringify(todo.content)}`,
+    (todo, index) => escapeReminderLine(`${index + 1}. [${todo.status}] ${JSON.stringify(todo.content)}`),
   )
   const complete = [REMINDER_PREFIX, ...lines, REMINDER_SUFFIX].join('\n')
   if (complete.length <= maxChars) return complete

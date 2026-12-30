@@ -46,5 +46,8 @@ pre-merge-commit:
 
 pre-push:
   jobs:
+    - name: fork invariants
+      run: pnpm run verify-fork
+
     - name: typecheck
       run: pnpm run typecheck

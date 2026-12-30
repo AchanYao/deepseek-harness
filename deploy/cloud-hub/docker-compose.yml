@@ -1,0 +1,194 @@
+# Self-hosted 24x7 DeepSeek Harness (DSH) Cloud Hub deployment stack.
+# Default profile: dsh-hub + caddy (public HTTPS with automatic TLS).
+# Optional profiles:
+#   --profile tailscale  Add Tailscale sidecar for private Tailnet MagicDNS access
+#   --profile backup     Add Litestream sidecar for continuous SQLite WAL replication
+#
+# Tailscale-only mode (zero public 80/443 ports):
+#   docker compose --profile tailscale up -d dsh-hub tailscale
+
+services:
+  dsh-hub:
+    image: ${DSH_HUB_IMAGE:-ghcr.io/example/dsh-hub:stable}
+    restart: unless-stopped
+    init: true
+    user: "${DSH_UID:-1000}:${DSH_GID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=256M,mode=1777
+    mem_limit: ${DSH_HUB_MEM_LIMIT:-2g}
+    mem_reservation: ${DSH_HUB_MEM_RESERVATION:-512m}
+    cpus: ${DSH_HUB_CPUS:-2.0}
+    pids_limit: 512
+    entrypoint: ["/etc/dsh-hub/entrypoint.sh"]
+    environment:
+      HOME: /data/home
+      DSH_HOME: /data/dsh
+      DSH_AUTH_DIR: /data/auth
+      DSH_PROFILE: ${DSH_PROFILE:-web}
+      DSH_PORT: ${DSH_PORT:-3080}
+      DSH_BIND_HOST: ${DSH_BIND_HOST:-}
+      DSH_PUBLIC_URL: ${DSH_PUBLIC_URL:?Set DSH_PUBLIC_URL in .env (e.g. https://dsh.example.com)}
+      DSH_TRUSTED_HOSTS: ${DSH_TRUSTED_HOSTS:?Set DSH_TRUSTED_HOSTS in .env (e.g. dsh.example.com)}
+      DSH_CLI_BIN: ${DSH_CLI_BIN:-/app/apps/cli/lib/bin.js}
+      DSH_POLICY_OVERLAY_FILE: /etc/dsh-hub/policy.overlay.yml
+      NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=1536}
+      # Provider API keys are env-injected only; reference them via apiKeyEnv in profile config.
+      # Blank values are stripped by hub-entrypoint.sh before launching DSH.
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_BASE_URL: ${GEMINI_BASE_URL:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_BASE_URL: ${OPENROUTER_BASE_URL:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GIT_USER_NAME: ${GIT_USER_NAME:-}
+      GIT_USER_EMAIL: ${GIT_USER_EMAIL:-}
+    volumes:
+      # 0700 isolated auth store: credentials.json, auth.key, sessions.sqlite (WAL)
+      - dsh_auth:/data/auth
+      # Authoritative Hub state: fs/ (DSH-FS), sessions/ (JSONL + optional SQLite WAL), storages/, profiles/
+      - dsh_state:/data/dsh
+      # Rebuildable FTS5 / search caches (explicitly excluded from backups)
+      - dsh_cache:/data/dsh/cache
+      # Operator home state (.gitconfig, .config/gh, optional skills links)
+      - dsh_home:/data/home
+      # Read-only hardened Cordis --patch overlay and startup wrapper
+      - ./policy.overlay.yml:/etc/dsh-hub/policy.overlay.yml:ro
+      - ./scripts/hub-entrypoint.sh:/etc/dsh-hub/entrypoint.sh:ro
+    expose:
+      - "${DSH_PORT:-3080}"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const os = require('node:os');
+          const port = process.env.DSH_PORT || '3080';
+          let host = (process.env.DSH_BIND_HOST || '').trim();
+          if (!host) {
+            for (const addrs of Object.values(os.networkInterfaces())) {
+              const found = (addrs || []).find((a) => a.family === 'IPv4' && !a.internal);
+              if (found) { host = found.address; break; }
+            }
+          }
+          if (!host) process.exit(1);
+          fetch('http://' + host + ':' + port + '/auth/login')
+            .then((r) => process.exit(r.status === 200 ? 0 : 1))
+            .catch(() => process.exit(1));
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      - dsh_net
+
+  caddy:
+    image: caddy:2.9-alpine
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.5
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DSH_DOMAIN: ${DSH_DOMAIN:?Set DSH_DOMAIN in .env (e.g. dsh.example.com)}
+      DSH_PORT: ${DSH_PORT:-3080}
+      CADDY_ACME_EMAIL: ${CADDY_ACME_EMAIL:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      dsh-hub:
+        condition: service_healthy
+    networks:
+      - dsh_net
+
+  tailscale:
+    profiles:
+      - tailscale
+    image: tailscale/tailscale:stable
+    restart: unless-stopped
+    hostname: ${TS_HOSTNAME:-dsh-cloud-hub}
+    mem_limit: 256m
+    cpus: 0.5
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: ${TS_USERSPACE:-false}
+      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:---advertise-tags=tag:dsh-hub}
+      TS_SERVE_CONFIG: ${TS_SERVE_CONFIG:-/config/tailscale-serve.json}
+    volumes:
+      - ts_state:/var/lib/tailscale
+      - ./tailscale-serve.json:/config/tailscale-serve.json:ro
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    depends_on:
+      dsh-hub:
+        condition: service_healthy
+    networks:
+      - dsh_net
+
+  litestream:
+    profiles:
+      - backup
+    image: litestream/litestream:0.3
+    restart: unless-stopped
+    user: "${DSH_UID:-1000}:${DSH_GID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 0.5
+    command: ["replicate", "-config", "/etc/litestream.yml"]
+    environment:
+      LITESTREAM_ACCESS_KEY_ID: ${LITESTREAM_ACCESS_KEY_ID:-}
+      LITESTREAM_SECRET_ACCESS_KEY: ${LITESTREAM_SECRET_ACCESS_KEY:-}
+      LITESTREAM_S3_BUCKET: ${LITESTREAM_S3_BUCKET:-}
+      LITESTREAM_S3_ENDPOINT: ${LITESTREAM_S3_ENDPOINT:-}
+      LITESTREAM_S3_REGION: ${LITESTREAM_S3_REGION:-auto}
+      LITESTREAM_S3_PATH_PREFIX: ${LITESTREAM_S3_PATH_PREFIX:-dsh-cloud-hub/sqlite}
+    volumes:
+      - ./litestream.yml:/etc/litestream.yml:ro
+      - dsh_auth:/data/auth
+      - dsh_state:/data/dsh
+    depends_on:
+      dsh-hub:
+        condition: service_healthy
+    networks:
+      - dsh_net
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}
+  ts_state: {}
+  dsh_auth: {}
+  dsh_state: {}
+  dsh_cache: {}
+  dsh_home: {}
+
+networks:
+  dsh_net:
+    driver: bridge

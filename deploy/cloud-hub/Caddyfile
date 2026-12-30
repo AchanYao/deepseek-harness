@@ -1,0 +1,74 @@
+# Caddy v2 reverse proxy for DSH Cloud Hub.
+# Terminates automatic TLS, enforces strict Host allowlisting against DNS rebinding,
+# sets browser security headers, and proxies streaming WSS traffic for /api/remote.mux
+# and future /api/daemon/ws without buffering.
+
+{
+	# Uncomment after setting CADDY_ACME_EMAIL in .env for ACME expiry notices:
+	# email {$CADDY_ACME_EMAIL}
+	# Uncomment only if placed behind a trusted CDN or load balancer:
+	# servers {
+	# 	trusted_proxies static private_ranges
+	# }
+}
+
+# Reject plain-HTTP requests whose Host header does not match {$DSH_DOMAIN}.
+:80 {
+	@allowed_host host {$DSH_DOMAIN}
+	redir @allowed_host https://{$DSH_DOMAIN}{uri} 308
+	respond "Misdirected Request" 421
+}
+
+https://{$DSH_DOMAIN} {
+	# Defense-in-depth Host allowlist / DNS rebinding guard.
+	@disallowed_host not host {$DSH_DOMAIN}
+	respond @disallowed_host "Misdirected Request" 421
+
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+	}
+
+	# Optional Tailscale-only admin access mode:
+	# Uncomment to restrict browser Web UI and /api/* calls to Tailnet clients
+	# (IPv4 CGNAT 100.64.0.0/10 and Tailscale IPv6 ULA fd7a:115c:a1e0::/48)
+	# while keeping future paired dshd WSS ingress (/api/daemon/ws) reachable.
+	# @non_tailnet_admin {
+	# 	not remote_ip 100.64.0.0/10 fd7a:115c:a1e0::/48
+	# 	not path /api/daemon/ws
+	# }
+	# respond @non_tailnet_admin "Forbidden" 403
+
+	# Dedicated unbuffered WebSocket upgrade routes for browser RPC multiplexing
+	# (/api/remote.mux) and future paired dshd transport (/api/daemon/ws).
+	# Zero read/write timeouts preserve long-lived WSS sessions and unified 10s heartbeats.
+	@ws_routes {
+		path /api/remote.mux /api/daemon/ws
+	}
+	handle @ws_routes {
+		reverse_proxy dsh-hub:{$DSH_PORT} {
+			flush_interval -1
+			header_up Host {host}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Forwarded-For {remote_host}
+			transport http {
+				read_timeout 0
+				write_timeout 0
+			}
+		}
+	}
+
+	# Default Web UI, authentication endpoints (/auth/login, /api/auth/*), and SSE streams.
+	handle {
+		reverse_proxy dsh-hub:{$DSH_PORT} {
+			flush_interval -1
+			header_up Host {host}
+			header_up X-Forwarded-Proto {scheme}
+			header_up X-Forwarded-For {remote_host}
+		}
+	}
+}

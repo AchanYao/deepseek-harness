@@ -28,6 +28,18 @@ export type {
 } from './types.ts'
 export { parseExitStatus } from './render.ts'
 export type { ParsedExitStatus } from './render.ts'
+export {
+  tryDispatchDaemonGit,
+  tryDispatchDaemonSubprocess,
+  tryDispatchDaemonWorktree,
+} from './daemon-dispatch.ts'
+export type {
+  DaemonDispatchOutcome,
+  DaemonGitRpcParams,
+  DaemonShellRegistryLookup,
+  DaemonSubprocessExecParams,
+  DaemonWorktreeRpcParams,
+} from './daemon-dispatch.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {

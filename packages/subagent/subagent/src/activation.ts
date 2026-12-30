@@ -90,6 +90,8 @@ export type ActivationResource =
     workFailure: { error: unknown } | undefined
     /** Latest live failure not superseded by a later committed turn ending. */
     failureAt: SessionLogOffset | undefined
+    /** Latest committed turn ending kind (`error`/`blocked` prevents idle inbox parking). */
+    lastTurnEndKind?: TurnEndReason['kind'] | undefined
     /** Renewed when local settlement must recheck input. */
     poke: PromiseWithResolvers<void>
     /**
@@ -149,11 +151,28 @@ export function observeLocalFailure(activation: LocalActivation, wake: () => voi
     wake()
   })
   child.ctx.on('session/event', (session, event) => {
-    if (session === child.session && event.type === 'turn/end'
-      && activation.failureAt !== undefined && event.seq >= activation.failureAt) {
-      activation.failureAt = undefined
+    if (session !== child.session) return
+    if (event.type === 'turn/start') {
+      activation.lastTurnEndKind = undefined
+      return
+    }
+    if (event.type === 'turn/end') {
+      activation.lastTurnEndKind = event.data.reason.kind
+      if (activation.failureAt !== undefined && event.seq >= activation.failureAt) {
+        activation.failureAt = undefined
+      }
+      if (event.data.reason.kind === 'error' || event.data.reason.kind === 'blocked') {
+        wake()
+      }
     }
   })
+}
+
+/** Whether the activation ended in an unrecovered failure or pre-step block that must settle even with pending inbox items. */
+export function hasLocalTerminalFailure(activation: LocalActivation): boolean {
+  return activation.failureAt !== undefined
+    || activation.lastTurnEndKind === 'error'
+    || activation.lastTurnEndKind === 'blocked'
 }
 
 /**

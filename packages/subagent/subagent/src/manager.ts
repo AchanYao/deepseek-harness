@@ -45,7 +45,7 @@ import type {
   SubagentSendMessageOptions, SubagentResult, SubagentRunInfo, ResolvedSubagentStartRequest,
 } from './types.ts'
 import type { SubagentDelivery } from './control-types.ts'
-import { ActivationPool, ChildLock, activationAgent, captureLocalResult, foldLocalResult, observeLocalFailure, requireLocalActivation } from './activation.ts'
+import { ActivationPool, ChildLock, activationAgent, captureLocalResult, foldLocalResult, hasLocalTerminalFailure, observeLocalFailure, requireLocalActivation } from './activation.ts'
 import { AssistantOutputFold } from './assistant-output.ts'
 import type { Activation, ActivationResource, LocalActivation } from './activation.ts'
 
@@ -285,7 +285,7 @@ export class SubagentManager {
           continue
         }
         const inbox = item.handle.agent.inbox
-        if (item.failureAt === undefined && (inbox.nextTurn.length > 0 || inbox.nextStep.length > 0)) continue
+        if (!hasLocalTerminalFailure(item) && (inbox.nextTurn.length > 0 || inbox.nextStep.length > 0)) continue
         waits.push(Promise.race([item.result.promise.catch(() => undefined), item.poke.promise]))
       }
       if (waits.length > 0) {
@@ -803,13 +803,14 @@ export class SubagentManager {
       const { agent } = requireLocalActivation(activation).handle
       let maintained: Promise<void>
       try {
-        maintained = agent.runMaintenance(async () => {
+        maintained = agent.runMaintenance(async (signal) => {
           try {
             this.authorizeSelection(activation.childId, root, activation.ancestors, authority)
             await this.recordSelection(agent, selection)
           } finally {
-            // Begin release while this task owns the idle phase; the outer finally observes its outcome.
-            void close().catch(() => undefined)
+            // Begin release while this task owns the idle phase; hold maintenance until
+            // handle.dispose() aborts this signal or close settles.
+            await this.holdMaintenanceUntilDisposed(signal, close)
           }
         })
       } catch (error: unknown) {
@@ -1229,10 +1230,10 @@ export class SubagentManager {
           }
           let done!: Promise<void>
           try {
-            void activation.handle.agent.runMaintenance(() => {
+            void activation.handle.agent.runMaintenance(signal => this.holdMaintenanceUntilDisposed(signal, () => {
               done = this.close(activation, () => this.finishDisposal(activation, false))
-              return Promise.resolve()
-            })
+              return done
+            }))
           } catch (_error: unknown) {
             // Another activity already owns the Agent's idle phase.
             return Promise.resolve('retry')
@@ -1254,6 +1255,24 @@ export class SubagentManager {
     })()
   }
 
+  /**
+   * Hold the Agent's maintenance phase while natural-settlement disposal begins,
+   * releasing once `handle.dispose()` aborts the maintenance signal (before
+   * `whenIdle()`) or once the close transaction settles.
+   */
+  private holdMaintenanceUntilDisposed(signal: AbortSignal, startClose: () => Promise<void>): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const release = (): void => {
+        signal.removeEventListener('abort', release)
+        resolve()
+      }
+      signal.addEventListener('abort', release, { once: true })
+      const closing = startClose()
+      void closing.then(release, release)
+      if (signal.aborted) release()
+    })
+  }
+
   /** Report disposal failure once after the natural settlement observer finishes. */
   private reportTeardownFailure(activation: Activation, error: unknown): void {
     this.ctx.logger.warn(`subagent "${activation.childId}" activation teardown failed: ${failureMessage(error)}`)
@@ -1267,7 +1286,7 @@ export class SubagentManager {
     if (activation.closing !== undefined) return 'closed'
     if (activation.poke !== observation) return 'retry'
     const inbox = activation.handle.agent.inbox
-    if (activation.failureAt === undefined && (inbox.nextTurn.length > 0 || inbox.nextStep.length > 0)) return 'wait'
+    if (!hasLocalTerminalFailure(activation) && (inbox.nextTurn.length > 0 || inbox.nextStep.length > 0)) return 'wait'
     return 'ready'
   }
 
@@ -1331,8 +1350,7 @@ export class SubagentManager {
         { cause: new AggregateError(failures) },
       )
     }
-    if (failure !== undefined && result.stopReason === 'completed' && child !== undefined
-      && (child.inbox.nextStep.length > 0 || child.inbox.nextTurn.length > 0)) {
+    if (failure !== undefined && child !== undefined && result.stopReason !== 'error') {
       result = { ...result, stopReason: 'error' }
     }
     this.resident.delete(childId)

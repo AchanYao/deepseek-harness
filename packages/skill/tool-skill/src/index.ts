@@ -268,6 +268,14 @@ export function apply(ctx: Context, config: Config = {}): void {
         ? decision
         : { ...decision, messages: decision.messages.filter(message => message.id !== existing.message.id) }
     }
+    if (incomplete
+      && history.visibleIncomplete === false
+      && history.visibleEntries !== undefined
+      && isStrictCatalogSubset(entries, history.visibleEntries)) {
+      return existing === undefined
+        ? decision
+        : { ...decision, messages: decision.messages.filter(message => message.id !== existing.message.id) }
+    }
     if (existing !== undefined && digestCatalogEntries(existing.entries, existing.incomplete) === digest) return decision
     if (!history.published && skills.length === 0 && !incomplete) {
       return existing === undefined
@@ -402,7 +410,26 @@ function readCatalogEntries(source: unknown): SkillCatalogSource['entries'] | un
   return readable
 }
 
-function catalogHistory(agent: Agent): { visibleDigest?: string; published: boolean } {
+/**
+ * Whether `candidate` is a non-empty strict subset of `baseline` with unchanged
+ * descriptions. Suppresses immediate full-catalog churn when a transient
+ * provider failure drops some skills while a complete catalog is visible.
+ */
+function isStrictCatalogSubset(
+  candidate: SkillCatalogSource['entries'],
+  baseline: SkillCatalogSource['entries'],
+): boolean {
+  if (candidate.length === 0 || candidate.length >= baseline.length) return false
+  const byName = new Map(baseline.map(entry => [entry.name, entry.description]))
+  return candidate.every(entry => byName.get(entry.name) === entry.description)
+}
+
+function catalogHistory(agent: Agent): {
+  visibleDigest?: string
+  visibleEntries?: SkillCatalogSource['entries']
+  visibleIncomplete?: boolean
+  published: boolean
+} {
   const visible = new Set(agent.session.surface.nodes)
   let published = false
   for (let index = agent.session.seq - 1; index >= 0; index -= 1) {
@@ -414,9 +441,10 @@ function catalogHistory(agent: Agent): { visibleDigest?: string; published: bool
     if (event.type !== 'user/message' || event.data.source.kind !== 'skill-catalog') continue
     const entries = readCatalogEntries(event.data.source)
     if (entries === undefined) continue
-    const digest = digestCatalogEntries(entries, event.data.source.incomplete === true)
+    const visibleIncomplete = event.data.source.incomplete === true
+    const digest = digestCatalogEntries(entries, visibleIncomplete)
     published = true
-    if (visible.has(event.seq)) return { visibleDigest: digest, published }
+    if (visible.has(event.seq)) return { visibleDigest: digest, visibleEntries: entries, visibleIncomplete, published }
   }
   return { published }
 }
@@ -434,7 +462,11 @@ function catalogMessage(
 
 function catalogDescription(value: string, maxLength: number): string {
   const normalized = value.replaceAll(/\s+/g, ' ').trim()
-  return normalized.length <= maxLength ? normalized : `${normalized.slice(0, maxLength - 3)}...`
+  if (normalized.length <= maxLength) return normalized
+  const cut = Math.max(0, maxLength - 3)
+  const prefix = normalized.slice(0, cut)
+  const safePrefix = /[\uD800-\uDBFF]$/.test(prefix) ? prefix.slice(0, -1) : prefix
+  return `${safePrefix}...`
 }
 
 function assertPositiveInteger(name: string, value: number, minimum = 1): void {

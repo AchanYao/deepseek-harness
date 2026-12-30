@@ -45,18 +45,21 @@ export function InlineEditor({ value, label, pending = false, onChange, onSave, 
   }, [value])
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    // keyCode 229 is the legacy IME-composition signal engines emit without isComposing.
+    const composing = event.nativeEvent.isComposing || Reflect.get(event.nativeEvent, 'keyCode') === 229
+    if (composing) return
     if (pending && (event.key === 'Enter' || event.key === 'Escape')) {
       event.preventDefault()
       event.stopPropagation()
       return
     }
     if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
       onCancel()
       return
     }
-    // keyCode 229 is the legacy IME-composition signal engines emit without isComposing.
-    const composing = event.nativeEvent.isComposing || Reflect.get(event.nativeEvent, 'keyCode') === 229
-    if (event.key !== 'Enter' || event.shiftKey || composing) return
+    if (event.key !== 'Enter' || event.shiftKey) return
     event.preventDefault()
     onSave()
   }

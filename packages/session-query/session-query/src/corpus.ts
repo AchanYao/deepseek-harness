@@ -98,7 +98,7 @@ export class SessionCorpus {
    * @param signal - optional cancellation for persisted source resolution.
    * @returns detached live-preferred header and events.
    */
-  async load(sessionId: SessionId, signal?: AbortSignal): Promise<LogicalSession> {
+  async load(sessionId: SessionId, signal?: AbortSignal, pointStat = false): Promise<LogicalSession> {
     signal?.throwIfAborted()
     const live = this._ctx.sessions.get(sessionId)
     if (live !== undefined) {
@@ -108,7 +108,9 @@ export class SessionCorpus {
     }
     const persistence = this._persistence
     if (persistence === undefined) throw notFound(sessionId)
-    const listed = (await listPersisted(persistence, signal)).find(snapshot => snapshot.header.id === sessionId)
+    const listed = pointStat
+      ? (await listPersisted(persistence, signal, new Set([sessionId])))[0]
+      : (await listPersisted(persistence, signal)).find(snapshot => snapshot.header.id === sessionId)
     signal?.throwIfAborted()
     if (listed === undefined) throw notFound(sessionId)
     const loaded = await inspectPersisted(persistence, sessionId, signal)

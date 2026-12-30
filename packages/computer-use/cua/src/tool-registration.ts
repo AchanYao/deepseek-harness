@@ -249,6 +249,7 @@ var cua = connectCua(() => tools.cua);
     const scopes = new Map<Agent, {
       scope: Scope
       skillContent: () => string
+      skillFiber?: Fiber | undefined
       current?: { source: ToolDefinition | PtcToolRegistry; remove: () => void }
     }>()
     const registrations = new Map<CuaProgramExtension, { count: number }>()
@@ -264,21 +265,26 @@ var cua = connectCua(() => tools.cua);
     // The preset registry is optional; while none is mounted no Agent runs the configured preset.
     const modeOf = (agent: Agent): 'raw' | 'program' =>
       base.get('agentPresets')?.composedPreset(agent.ctx) === config.agentPreset ? 'raw' : 'program'
-    const sync = (agent: Agent): void => {
+    const sync = (agent: Agent): Fiber | undefined => {
       const mode = modeOf(agent)
       const source = mode === 'raw' ? tool : program
       let entry = scopes.get(agent)
-      if (entry?.current?.source === source) return
+      if (entry?.current?.source === source) return entry?.skillFiber
       if (entry?.current !== undefined) { entry.current.remove(); delete entry.current }
-      if (source === undefined) return
+      if (source === undefined) return entry?.skillFiber
       const skillContent = mode === 'raw' ? rawText : () => programGuidance
       if (entry === undefined) {
         const scope = createScope(agent.ctx, agent)
-        const active = { scope, skillContent }
+        const active: {
+          scope: Scope
+          skillContent: () => string
+          skillFiber?: Fiber | undefined
+          current?: { source: ToolDefinition | PtcToolRegistry; remove: () => void }
+        } = { scope, skillContent }
         entry = active
         scopes.set(agent, active)
         scope.ctx.effect(() => () => { scopes.delete(agent) }, 'cua.agent-tools')
-        mountCuaSkill(scope.ctx, () => active.skillContent(), agent)
+        active.skillFiber = mountCuaSkill(scope.ctx, () => active.skillContent(), agent)
       } else {
         entry.skillContent = skillContent
       }
@@ -288,6 +294,7 @@ var cua = connectCua(() => tools.cua);
         mode === 'raw' ? rawInstructions(entry.scope.ctx) : programInstructions(entry.scope.ctx),
       )
       entry.current = { source, remove }
+      return entry.skillFiber
     }
     const syncAll = (): void => { for (const agent of base.agents.list()) sync(agent) }
     // A preset or registry change updates each Agent separately, so one failed registration leaves the others current.
@@ -449,7 +456,10 @@ var cua = connectCua(() => tools.cua);
             throw new Error('CUA program tool is unavailable; restore its private runtime and workingDirectory services, or reload the provider')
           }
         }
-        sync(agent)
+        const skillFiber = sync(agent)
+        if (skillFiber !== undefined && agent.ctx.get('skills') !== undefined) {
+          await skillFiber.await()
+        }
       })
       yield base.on('agent-preset/selected', (id) => {
         const agent = base.agents.get(id)

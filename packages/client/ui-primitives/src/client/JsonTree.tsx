@@ -6,6 +6,7 @@ import type {
   MouseEvent as ReactMouseEvent,
   ReactNode,
 } from 'react'
+import { writeClipboard } from './clipboard.ts'
 import { IconCheckOutlineRegular, IconCopyOutlineRegular, IconWrapLinesOutlineRegular } from './icons/index.tsx'
 import { Menu } from './Menu.tsx'
 import type { MenuEntry } from './Menu.tsx'
@@ -258,7 +259,11 @@ function primitiveValue(value: unknown): ReactNode {
     return <span className={css.numberValue}>{`${value.toString()}n`}</span>
   }
   if (value instanceof Date) {
-    return <span className={css.otherValue}>{value.toISOString()}</span>
+    return (
+      <span className={css.otherValue}>
+        {Number.isNaN(value.getTime()) ? value.toString() : value.toISOString()}
+      </span>
+    )
   }
   if (typeof value === 'function') {
     return <span className={css.otherValue}>function() {'{ }'}</span>
@@ -758,13 +763,8 @@ export function JsonTree({
       id: pathId(target.path), target, state: 'idle', menuOpen: false,
     }
     copyStore.set(snapshot)
-    let state: CopySnapshot['state']
-    try {
-      await navigator.clipboard.writeText(copyText(target, mode))
-      state = 'copied'
-    } catch {
-      state = 'failed'
-    }
+    const ok = await writeClipboard(copyText(target, mode))
+    const state: CopySnapshot['state'] = ok ? 'copied' : 'failed'
     const current = copyStore.get()
     if (sequence !== copySequence.current || current?.target !== target) return
     copyStore.set({ ...current, state })

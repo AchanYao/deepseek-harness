@@ -6,6 +6,35 @@ import type { TimelineStorage } from './storage.ts'
 
 const planningTools = ['timeline_tree', 'timeline_tasks', 'timeline_pull', 'timeline_read', 'timeline_reply']
 
+/** Whether the target scope can access Timeline's planning tools (directly or via PTC bindings). */
+export function hasPlanningTools(ctx: Context, target: ScopeKey | undefined): boolean {
+  if (target === undefined) return false
+  return ctx.tools.getRegistration('timeline_pull', target) !== undefined
+    || ctx.tools.getRegistration('timeline_tasks', target) !== undefined
+}
+
+/**
+ * Whether a delegated worker's loaded plan owner can use Timeline planning tools.
+ * Returns `true` when the plan owner is absent or unloaded, and `false` only when
+ * a live owner Agent exists without visible Timeline planning tools.
+ */
+export function workerPlanOwnerHasPlanningTools(ctx: Context, agent: Agent): boolean {
+  const parent = agent.session.header.parentSession
+  if (parent === undefined) return true
+  const seen = new Set([agent.session.id])
+  let owner = ctx.sessions.get(parent)
+  while (owner?.header.origin === 'subagent') {
+    if (seen.has(owner.id)) return true
+    seen.add(owner.id)
+    const next = owner.header.parentSession
+    owner = next === undefined ? undefined : ctx.sessions.get(next)
+  }
+  if (owner === undefined) return true
+  const ownerAgent = ctx.agents.get(owner.id)
+  if (ownerAgent === undefined) return true
+  return hasPlanningTools(ctx, ownerAgent)
+}
+
 /**
  * Session ancestry alone also describes user forks; only origin identifies delegated work.
  * @param agent - the agent whose session or role is being checked.
@@ -77,6 +106,8 @@ export function delegationContext(ctx: Context, agent: Agent, storage: TimelineS
     const next = owner.header.parentSession
     owner = next === undefined ? undefined : ctx.sessions.get(next)
   }
+  const ownerAgent = owner === undefined ? undefined : ctx.agents.get(owner.id)
+  if (ownerAgent !== undefined && !hasPlanningTools(ctx, ownerAgent)) return ''
   const view = owner === undefined || !storage.available(owner) ? undefined : storage.stateOf(owner).view
   const tree = view?.trees.find(tree => tree.id === view.activeTreeId)
   return `Timeline delegation: parent ${parent}${owner === undefined ? '' : `; plan owner ${owner.id}`}${tree === undefined ? '' : `; current tree ${tree.id}: ${JSON.stringify(tree.title)}`}. These are references, not assignments. Use the tree/task IDs in the latest assignment message; report missing IDs to the parent.`

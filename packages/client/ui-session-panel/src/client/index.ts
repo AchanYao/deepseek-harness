@@ -17,6 +17,9 @@ import type { EnvironmentView } from '@deepseek-ai/dsh-api-workspace-controller/
 import type {} from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+// Type-only: pulls the `settings.section` slots and `settingsNavigation` service merge.
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings-general/client'
 // Type-only: pulls the `uiWorkspace` service merge.
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import { SessionPanelActivityHub, type SessionPanelActivities } from './activities.ts'
@@ -27,10 +30,11 @@ import { PanelFold } from './PanelFold.tsx'
 import { ProjectEnvironmentRow } from './ProjectEnvironmentRow.tsx'
 import { ProjectRow } from './ProjectRow.tsx'
 import { SessionPanel } from './SessionPanel.tsx'
+import { SESSION_PANEL_SETTINGS_ID, SessionPanelSettings, SessionPanelSettingsIcon } from './SessionPanelSettings.tsx'
 import { SessionPanelToggle } from './SessionPanelToggle.tsx'
 import { ENVIRONMENT_SECTION_ID, sectionSource } from './sections.ts'
 import type {
-  ProjectEnvironmentRowInjected, ProjectRowInjected, SessionPanelInjected, SessionPanelToggleInjected,
+  ProjectEnvironmentRowInjected, ProjectRowInjected, SessionPanelInjected, SessionPanelSettingsInjected, SessionPanelToggleInjected,
 } from './slots.ts'
 import { SessionPanelState } from './visibility.ts'
 import { de, en, es, fr, ja, NS, pt, ru, zh, type SessionPanelKey } from './locales.ts'
@@ -87,6 +91,17 @@ export function apply(ctx: ClientContext): void {
   const activities = new SessionPanelActivityHub()
   const sections = sectionSource(ctx, activities.registeredActivities)
   const island = islandSource(activities, sections)
+  let navigateToSettings: (() => void) | undefined
+  ctx.inject(['settingsNavigation'], (scope: ClientContext) => {
+    const nav = scope.settingsNavigation
+    navigateToSettings = () => { nav.open({ section: SESSION_PANEL_SETTINGS_ID }) }
+    scope.effect(() => () => { navigateToSettings = undefined }, 'ui-session-panel: settings navigation')
+  })
+  const openOrderSettings = (): boolean => {
+    if (navigateToSettings === undefined) return false
+    navigateToSettings()
+    return true
+  }
   const disposeActivities = ctx.reflect.provide('sessionPanelActivities', activities)
   ctx.effect(() => () => {
     void disposeActivities()
@@ -149,8 +164,30 @@ export function apply(ctx: ClientContext): void {
       createProbeRef: (sessionId, probe) => state.createProbeRef(sessionId, probe),
       closeOverlay: (sessionId) => { state.closeOverlay(sessionId) },
       moveSection: (id, target, placement) => { sections.move(id, target, placement) },
+      openOrderSettings,
+      resetSectionOrder: () => { sections.reset() },
+      isOrderCustomized: () => sections.hasCustomOrder.getSnapshot(),
     }),
   }, SessionPanel))
+
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: SESSION_PANEL_SETTINGS_ID,
+    order: 22,
+    locale: NS,
+    label: () => t('orderSettings.nav'),
+    inject: (): SessionPanelSettingsInjected => ({
+      hooks: { sections, hasCustomOrder: sections.hasCustomOrder },
+      moveSection: (id, target, placement) => { sections.move(id, target, placement) },
+      resetSectionOrder: () => { sections.reset() },
+    }),
+  }, SessionPanelSettings))
+
+  ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+    name: 'settings.section.icon',
+    id: SESSION_PANEL_SETTINGS_ID,
+    locale: NS,
+  }, SessionPanelSettingsIcon))
 
   ctx.slots.inject('conversation.session.panel.section', () => ctx.slots.register({
     name: 'conversation.session.panel.section',

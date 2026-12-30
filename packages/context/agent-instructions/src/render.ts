@@ -104,7 +104,7 @@ function truncateUtf8(value: string, maxBytes: number): string {
 }
 
 function escapeInstructionFrameBody(body: string): string {
-  return body.replaceAll(SYSTEM_REMINDER_CLOSE, '<\\/system-reminder>')
+  return body.replace(/<\/\s*system-reminder\s*>/gi, tag => `<\\${tag.slice(1)}`)
 }
 
 function sectionText(file: LoadedInstructionFile, path: string): string {

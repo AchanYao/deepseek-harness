@@ -47,9 +47,30 @@ export function buildSessionEventSearchDocuments(
   events: readonly SessionEvent[],
 ): SessionEventSearchDocument[] {
   const surfaceBySeq = classifySurface(events)
+  const indexedAssistantToolCalls = new Map<string, { name: string; arguments: string }>()
   const documents: SessionEventSearchDocument[] = []
   for (const event of events) {
-    const text = extractSessionEventText(event)
+    if (event.type === 'assistant/message') {
+      for (const block of event.data.message.content) {
+        if (block.type === 'tool-call') {
+          indexedAssistantToolCalls.set(block.id, { name: block.name, arguments: block.arguments })
+        }
+      }
+    }
+    let text: string
+    if (event.type === 'tool/call') {
+      const prior = indexedAssistantToolCalls.get(event.data.callId)
+      if (prior !== undefined && prior.name === event.data.name && prior.arguments === event.data.arguments) {
+        // Avoid verbatim duplication of large tool arguments already indexed on
+        // the preceding assistant/message while keeping the tool/call event
+        // searchable by tool name.
+        text = event.data.name.trim()
+      } else {
+        text = extractSessionEventText(event)
+      }
+    } else {
+      text = extractSessionEventText(event)
+    }
     if (text.length === 0) continue
     documents.push({
       sessionId,

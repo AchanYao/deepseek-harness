@@ -6,7 +6,47 @@
 export { CredentialsStore, resolveAuthDataDir } from './credentials-store.ts'
 export type { StoredTotpConfig, StoredUserRecord, UserStatusSummary } from './credentials-store.ts'
 export { SessionStore, hashSessionToken } from './session-store.ts'
-export type { ActiveSessionRecord, IssueSessionInput, IssuedSession } from './session-store.ts'
+export type {
+  ActiveSessionRecord,
+  IssueSessionInput,
+  IssuedSession,
+  RegisterPasskeyInput,
+  StoredPasskeyRecord,
+} from './session-store.ts'
+export { AuthEpochController } from './auth-epoch.ts'
+export type { AuthEpochBackingStore, AuthEpochTicketValidationResult } from './auth-epoch.ts'
+export {
+  COSE_ALG_EDDSA,
+  COSE_ALG_ES256,
+  DEFAULT_PASSKEY_CHALLENGE_TTL_MS,
+  DEFAULT_PASSKEY_MAX_CHALLENGES,
+  PasskeyChallengeStore,
+  WEBAUTHN_FLAGS,
+  buildPasskeyLoginOptions,
+  buildPasskeyRegistrationOptions,
+  decodeBase64Url,
+  parseAuthenticatorData,
+  parseClientDataJson,
+  parseCosePasskeyPublicKey,
+  parseSpkiPasskeyPublicKey,
+  sanitizePasskeyLabel,
+  sanitizePasskeyTransports,
+  verifyPasskeyAssertion,
+  verifyPasskeyRegistration,
+  verifyRpIdHash,
+} from './webauthn.ts'
+export type {
+  NormalizedPasskeyPublicKey,
+  ParsedAttestedCredentialData,
+  ParsedAuthenticatorData,
+  ParsedClientData,
+  PasskeyChallengePurpose,
+  PendingPasskeyChallenge,
+  VerifyPasskeyAssertionInput,
+  VerifyPasskeyAssertionResult,
+  VerifyPasskeyRegistrationInput,
+  VerifyPasskeyRegistrationResult,
+} from './webauthn.ts'
 export {
   buildOtpAuthUri,
   computeTotpAtStep,

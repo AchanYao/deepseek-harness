@@ -5,6 +5,7 @@ import {
 } from 'react'
 import {
   IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconDragHandleOutlineRegular,
+  IconSettingsOutlineRegular, Modal, Tooltip,
   isBehindModal, observeComposition, useRowDragPreview,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 // Type-only: the `useMediaQuery` standard prop merge.
@@ -13,6 +14,7 @@ import type { SessionPanelActivityItem } from './activities.ts'
 import { ActivitySection, selectAutoCollapsedSections } from './ActivitySection.tsx'
 import { panelElementId, toggleElementId } from './element-ids.ts'
 import { ENVIRONMENT_SECTION_ID } from './sections.ts'
+import { SessionPanelOrderList } from './SessionPanelSettings.tsx'
 import type { SessionPanelPresentation, SessionPanelProps, SessionPanelSectionOwnerProps } from './slots.ts'
 import { presentationOf } from './visibility.ts'
 import css from './SessionPanel.module.css'
@@ -267,9 +269,21 @@ function useSectionReorder(moveSection: (id: string, target: string, placement: 
  */
 export function SessionPanel({
   sessionId, useVisibility, useSections, useProbes, useActivityItems, watchActivityItems,
-  createProbeRef, closeOverlay, moveSection, renderSlot, useContextMenu, useMediaQuery, t,
+  createProbeRef, closeOverlay, moveSection, openOrderSettings, resetSectionOrder, isOrderCustomized,
+  renderSlot, useContextMenu, useMediaQuery, t,
 }: SessionPanelProps): ReactNode {
   const probe = useId()
+  const [fallbackSettingsOpen, setFallbackSettingsOpen] = useState(false)
+  const [, setFallbackRevision] = useState(0)
+  const closeFallbackSettings = useCallback((): void => { setFallbackSettingsOpen(false) }, [])
+  const moveFallbackSection = useCallback((id: string, target: string, placement: DropTarget['placement']): void => {
+    moveSection(id, target, placement)
+    setFallbackRevision(value => value + 1)
+  }, [moveSection])
+  const resetFallbackOrder = useCallback((): void => {
+    resetSectionOrder?.()
+    setFallbackRevision(value => value + 1)
+  }, [resetSectionOrder])
   // One ref lifecycle for this mounted panel: the entry remounts with its Session, so the Session is fixed.
   const [probeRef] = useState(() => createProbeRef(sessionId, probe))
   const fits = useProbes(probes => probes.get(probe) === true)
@@ -338,6 +352,25 @@ export function SessionPanel({
           data-session-panel={owner.presentation}
           data-session-panel-motion={motion.phase}
         >
+          {openOrderSettings !== undefined && (
+            <div className={css.panelHeader} data-session-panel-header="">
+              <span className={css.panelTitle}>{t('panel.name')}</span>
+              <Tooltip label={t('orderSettings.open')} side="left" portal>
+                <button
+                  type="button"
+                  className={css.settingsButton}
+                  aria-label={t('orderSettings.open')}
+                  data-session-panel-settings=""
+                  onClick={() => {
+                    dismissOverlay()
+                    if (!openOrderSettings()) setFallbackSettingsOpen(true)
+                  }}
+                >
+                  <IconSettingsOutlineRegular size={14} aria-hidden="true" />
+                </button>
+              </Tooltip>
+            </div>
+          )}
           {sections.map((section) => {
             const titleId = `${panelElementId(sessionId)}-${section.id}`
             const items = section.kind === 'activity' ? (itemsByActivity?.get(section.id) ?? EMPTY_ITEMS) : EMPTY_ITEMS
@@ -411,6 +444,24 @@ export function SessionPanel({
             )
           })}
         </aside>
+      )}
+      {fallbackSettingsOpen && (
+        <Modal
+          open={fallbackSettingsOpen}
+          onClose={closeFallbackSettings}
+          title={t('orderSettings.title')}
+          description={t('orderSettings.description')}
+          closeLabel={t('orderSettings.close')}
+        >
+          <SessionPanelOrderList
+            sections={sections}
+            hasCustomOrder={isOrderCustomized?.() ?? true}
+            moveSection={moveFallbackSection}
+            resetSectionOrder={resetFallbackOrder}
+            t={t}
+            compact
+          />
+        </Modal>
       )}
     </>
   )

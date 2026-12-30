@@ -15,6 +15,8 @@ export interface PendingTotpChallenge {
   readonly username: string
   readonly ipAddress: string
   readonly userAgent: string
+  readonly passwordChangedAt?: number
+  readonly authEpoch?: number
   readonly expiresAt: number
   attempts: number
 }
@@ -197,24 +199,30 @@ export class LoginRateLimiter {
  */
 export class TotpFlowStore {
   private readonly challenges = new Map<string, PendingTotpChallenge>()
+  private readonly verifyingChallenges = new Set<string>()
   private readonly pendingSetups = new Map<string, PendingTotpSetup>()
 
   /**
    * Mint a short-lived challenge token after password verification succeeded.
-   * @param input - Verified user and transport metadata.
+   * @param input - Verified user, credential generation metadata, and transport metadata.
    * @returns Opaque challenge token and expiration timestamp.
    */
   createChallenge(input: {
     readonly username: string
     readonly ipAddress: string
     readonly userAgent: string
+    readonly passwordChangedAt?: number
+    readonly authEpoch?: number
     readonly nowMs?: number
   }): { readonly token: string; readonly expiresAt: number } {
     const now = input.nowMs ?? Date.now()
     this.prune(now)
     if (this.challenges.size >= MAX_PENDING_CHALLENGES) {
       const oldest = this.challenges.keys().next().value
-      if (oldest !== undefined) this.challenges.delete(oldest)
+      if (oldest !== undefined) {
+        this.challenges.delete(oldest)
+        this.verifyingChallenges.delete(oldest)
+      }
     }
     const token = randomBytes(32).toString('base64url')
     const expiresAt = now + CHALLENGE_TTL_MS
@@ -222,6 +230,8 @@ export class TotpFlowStore {
       username: input.username,
       ipAddress: input.ipAddress,
       userAgent: input.userAgent,
+      ...(input.passwordChangedAt === undefined ? {} : { passwordChangedAt: input.passwordChangedAt }),
+      ...(input.authEpoch === undefined ? {} : { authEpoch: input.authEpoch }),
       expiresAt,
       attempts: 0,
     })
@@ -240,10 +250,56 @@ export class TotpFlowStore {
     const entry = this.challenges.get(key)
     if (entry === undefined) return undefined
     if (entry.expiresAt <= nowMs || entry.ipAddress !== ipAddress) {
-      if (entry.expiresAt <= nowMs) this.challenges.delete(key)
+      if (entry.expiresAt <= nowMs) {
+        this.challenges.delete(key)
+        this.verifyingChallenges.delete(key)
+      }
       return undefined
     }
     return entry
+  }
+
+  /**
+   * Exclusively claim a valid pending challenge for one in-flight 2FA verification attempt.
+   * Prevents concurrent requests sharing a challenge token from bypassing single-use semantics
+   * or burning secondary factors in parallel.
+   * @param token - Candidate challenge token.
+   * @param ipAddress - Caller IP address that must match challenge creation.
+   * @param nowMs - Reference timestamp.
+   * @returns Claimed challenge record, or undefined if absent, expired, IP-mismatched, or already verifying.
+   */
+  beginChallengeVerification(
+    token: string,
+    ipAddress: string,
+    nowMs = Date.now(),
+  ): PendingTotpChallenge | undefined {
+    const key = hashChallengeToken(token)
+    const entry = this.challenges.get(key)
+    if (entry === undefined) return undefined
+    if (entry.expiresAt <= nowMs) {
+      this.challenges.delete(key)
+      this.verifyingChallenges.delete(key)
+      return undefined
+    }
+    if (entry.ipAddress !== ipAddress || this.verifyingChallenges.has(key)) {
+      return undefined
+    }
+    this.verifyingChallenges.add(key)
+    return entry
+  }
+
+  /**
+   * Release an in-flight verification claim so a failed attempt below the retry cap may retry sequentially.
+   * @param token - Pending challenge token.
+   * @param expectedEntry - Optional entry reference to avoid clearing an unrelated token record.
+   */
+  endChallengeVerification(token: string, expectedEntry?: PendingTotpChallenge): void {
+    const key = hashChallengeToken(token)
+    if (expectedEntry !== undefined) {
+      const current = this.challenges.get(key)
+      if (current !== undefined && current !== expectedEntry) return
+    }
+    this.verifyingChallenges.delete(key)
   }
 
   /**
@@ -258,17 +314,64 @@ export class TotpFlowStore {
     entry.attempts += 1
     if (entry.attempts >= CHALLENGE_MAX_ATTEMPTS) {
       this.challenges.delete(key)
+      this.verifyingChallenges.delete(key)
       return true
     }
     return false
   }
 
   /**
-   * Consume a challenge token immediately upon successful 2FA verification.
+   * Atomically consume a pending challenge token at most once upon successful 2FA verification.
    * @param token - Pending challenge token.
+   * @param ipAddress - Optional caller IP address that must match challenge creation.
+   * @param nowMs - Reference timestamp.
+   * @param expectedEntry - Optional exact challenge entry reference expected to still be active.
+   * @returns True if this call consumed a valid active challenge; false if absent, expired, or already invalidated.
    */
-  consumeChallenge(token: string): void {
-    this.challenges.delete(hashChallengeToken(token))
+  consumeChallenge(
+    token: string,
+    ipAddress?: string,
+    nowMs = Date.now(),
+    expectedEntry?: PendingTotpChallenge,
+  ): boolean {
+    const key = hashChallengeToken(token)
+    const entry = this.challenges.get(key)
+    if (entry === undefined) {
+      this.verifyingChallenges.delete(key)
+      return false
+    }
+    if (entry.expiresAt <= nowMs) {
+      this.challenges.delete(key)
+      this.verifyingChallenges.delete(key)
+      return false
+    }
+    if (ipAddress !== undefined && entry.ipAddress !== ipAddress) {
+      return false
+    }
+    if (expectedEntry !== undefined && entry !== expectedEntry) {
+      return false
+    }
+    this.challenges.delete(key)
+    this.verifyingChallenges.delete(key)
+    return true
+  }
+
+  /**
+   * Invalidate all pending step-2 TOTP login challenges belonging to a user account.
+   * Called on password rotation, mass session revocation, and TOTP disablement.
+   * @param username - Normalized account username.
+   * @returns Number of invalidated pending challenges.
+   */
+  clearChallengesForUser(username: string): number {
+    let cleared = 0
+    for (const [key, entry] of this.challenges) {
+      if (entry.username === username) {
+        this.challenges.delete(key)
+        this.verifyingChallenges.delete(key)
+        cleared += 1
+      }
+    }
+    return cleared
   }
 
   /**
@@ -327,12 +430,31 @@ export class TotpFlowStore {
   }
 
   /**
+   * Clear all pending TOTP setups belonging to a user account.
+   * @param username - Normalized account username.
+   * @returns Number of invalidated pending setups.
+   */
+  clearPendingSetupsForUser(username: string): number {
+    let cleared = 0
+    for (const [key, entry] of this.pendingSetups) {
+      if (entry.username === username) {
+        this.pendingSetups.delete(key)
+        cleared += 1
+      }
+    }
+    return cleared
+  }
+
+  /**
    * Purge expired login challenges and pending TOTP setups.
    * @param nowMs - Reference timestamp.
    */
   prune(nowMs = Date.now()): void {
     for (const [key, entry] of this.challenges) {
-      if (entry.expiresAt <= nowMs) this.challenges.delete(key)
+      if (entry.expiresAt <= nowMs) {
+        this.challenges.delete(key)
+        this.verifyingChallenges.delete(key)
+      }
     }
     for (const [key, entry] of this.pendingSetups) {
       if (entry.expiresAt <= nowMs) this.pendingSetups.delete(key)
@@ -342,6 +464,7 @@ export class TotpFlowStore {
   /** Clear all in-memory challenges and setups on plugin unload. */
   clearAll(): void {
     this.challenges.clear()
+    this.verifyingChallenges.clear()
     this.pendingSetups.clear()
   }
 }

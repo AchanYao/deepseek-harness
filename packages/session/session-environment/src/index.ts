@@ -19,8 +19,27 @@ import type {} from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-workspace'
 import { physicalDirectory, usableDirectories } from './directories.ts'
-import { otherDirectories } from './follow.ts'
+import { otherDirectories, remoteDirectories } from './follow.ts'
 import type { EnvironmentSource } from './follow.ts'
+import {
+  getOptionalDaemonRegistry,
+  resolveRemoteDaemonBinding,
+  type RemoteDaemonBinding,
+  type RemoteDaemonEnvironmentResource,
+} from './remote.ts'
+
+export {
+  getOptionalDaemonRegistry,
+  isRemoteDaemonResource,
+  resolveRemoteDaemonBinding,
+} from './remote.ts'
+export type {
+  OptionalDaemonRegistry,
+  RemoteDaemonBinding,
+  RemoteDaemonDirResource,
+  RemoteDaemonEnvironmentResource,
+  RemoteEphemeralSandboxResource,
+} from './remote.ts'
 
 declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
@@ -58,8 +77,12 @@ interface Registered {
    * turn keeps them. Undefined until the Agent's first read.
    */
   listed: readonly string[] | undefined
+  /** Remote `daemon_dir` / `ephemeral_sandbox` resources listed on the followed environment. */
+  listedRemote: readonly RemoteDaemonEnvironmentResource[] | undefined
   /** The granted directories, in the environment's order; the model context names exactly these. */
   directories: readonly string[]
+  /** Resolved remote daemon bindings (never inspected with Hub-local `fs.stat`/`fs.mkdir`). */
+  remoteBindings: readonly RemoteDaemonBinding[]
   /** Release every grant of {@link directories} and clear the list. */
   dispose: () => void
 }
@@ -103,7 +126,14 @@ export async function apply(ctx: Context): Promise<void> {
     const known = registered.get(agent.session)
     if (known?.agent === agent) return known
     known?.dispose()
-    const state: Registered = { agent, listed: undefined, directories: [], dispose: () => {} }
+    const state: Registered = {
+      agent,
+      listed: undefined,
+      listedRemote: undefined,
+      directories: [],
+      remoteBindings: [],
+      dispose: () => {},
+    }
     registered.set(agent.session, state)
     return state
   }
@@ -192,15 +222,27 @@ export async function apply(ctx: Context): Promise<void> {
     if (state === undefined || cancelled()) return
     if (turnStart || state.listed === undefined) {
       const id = turnStart ? followedAtTurnStart(session) : followed.stateOf(session)?.id
-      state.listed = id === undefined ? [] : otherDirectories(ctx.get('workspaceRegistry'), id, session.header.cwd)
+      const registry = ctx.get('workspaceRegistry')
+      state.listed = id === undefined ? [] : otherDirectories(registry, id, session.header.cwd)
+      state.listedRemote = id === undefined ? [] : remoteDirectories(registry, id)
     }
     const { listed } = state
+    const listedRemote = state.listedRemote ?? []
     let directories: readonly string[] = []
     if (listed.length > 0) {
       const main = await mainFolder(session, signal)
       directories = await usableDirectories(path => inspect(session, path, signal), main, listed)
     }
+    // Remote daemon directories bypass Hub-local `fs.stat`/`fs.mkdir` completely and resolve via optional `ctx.daemonRegistry`.
+    let remoteBindings: readonly RemoteDaemonBinding[] = []
+    if (listedRemote.length > 0) {
+      const daemonRegistry = getOptionalDaemonRegistry(ctx)
+      remoteBindings = await Promise.all(
+        listedRemote.map(resource => resolveRemoteDaemonBinding(daemonRegistry, resource, signal)),
+      )
+    }
     if (cancelled() || registered.get(session) !== state) return
+    state.remoteBindings = remoteBindings
     if (!sameOrder(state.directories, directories)) register(state, directories)
   }
 
@@ -226,9 +268,23 @@ export async function apply(ctx: Context): Promise<void> {
     required: true,
     interpolate: false,
     text: ({ agent }) => {
-      const directories = agent === undefined ? undefined : registered.get(agent.session)?.directories
-      if (directories === undefined || directories.length === 0) return ''
-      return `Other directories of this session: ${JSON.stringify(directories)}.`
+      const state = agent === undefined ? undefined : registered.get(agent.session)
+      const directories = state?.directories ?? []
+      const remoteBindings = state?.remoteBindings ?? []
+      const lines: string[] = []
+      if (directories.length > 0) {
+        lines.push(`Other directories of this session: ${JSON.stringify(directories)}.`)
+      }
+      if (remoteBindings.length > 0) {
+        const rendered = remoteBindings.map(binding => ({
+          kind: binding.kind,
+          machineId: binding.machineId,
+          cwd: binding.cwd,
+          online: binding.online,
+        }))
+        lines.push(`Remote daemon directories of this session: ${JSON.stringify(rendered)}.`)
+      }
+      return lines.join('\n')
     },
   })
 

@@ -3,7 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type { Config } from './config.ts'
-import { delegationContext, isWorker } from './delegation.ts'
+import { delegationContext, hasPlanningTools, isWorker, workerPlanOwnerHasPlanningTools } from './delegation.ts'
 import type { OwnsAgent } from './delegation.ts'
 import { outputLanguage, taskLanguageInstruction } from './policy.ts'
 import type { TimelineStorage } from './storage.ts'
@@ -39,8 +39,12 @@ export function installGuidance(ctx: Context, config: Config, storage: TimelineS
   ctx.systemPrompt.section({
     name: 'timeline:planning',
     order: 120,
-    text: ({ agent }) => {
-      if (isWorker(agent)) return workerInstructions
+    text: ({ agent, scope }) => {
+      if (isWorker(agent)) {
+        return agent !== undefined && !workerPlanOwnerHasPlanningTools(ctx, agent) ? '' : workerInstructions
+      }
+      const target = agent ?? scope
+      if (target !== undefined && !hasPlanningTools(ctx, target)) return ''
       const language = outputLanguage(config.language, config.uiLanguage)
       return language === undefined ? instructions : `${instructions}\n\n${taskLanguageInstruction(language)}`
     },
@@ -59,6 +63,10 @@ export function installGuidance(ctx: Context, config: Config, storage: TimelineS
         const text = delegationContext(ctx, agent, storage)
         if (signal !== undefined) snapshots.set(signal, text)
         return text
+      }
+      if (!hasPlanningTools(ctx, agent)) {
+        if (signal !== undefined) snapshots.set(signal, '')
+        return ''
       }
       if (!storage.available(agent.session)) {
         const text =

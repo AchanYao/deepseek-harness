@@ -96,6 +96,8 @@ const appPackageFiles: Readonly<Record<string, readonly string[]>> = {
   // The worker-preview surface (dist/preview.html and dist/preview/) backs
   // opt-in experimental packages and is not published.
   '@deepseek-ai/dsh-web-frontend': ['dist', '!dist/preview.html', '!dist/preview', 'src'],
+  '@deepseek-ai/dsh-dshd': ['lib/**/*.js', 'lib/**/*.js.map', 'lib/types/**/*.d.ts', 'lib/types/**/*.d.ts.map', 'src'],
+  '@deepseek-ai/dsh-relay': ['lib/**/*.js', 'lib/**/*.js.map', 'lib/types/**/*.d.ts', 'lib/types/**/*.d.ts.map', 'src'],
 }
 
 /** The subset of package.json fields this constraint check cares about. */
@@ -202,6 +204,8 @@ const loaderRows = new Map([
 ])
 
 const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
+  // Authentication session ships separate CLI and standalone core entries alongside its Cordis plugin entry.
+  '@deepseek-ai/dsh-host-authentication-session': ['lib/cli.js', 'lib/core.js'],
   // Tools entry points share error classes and invocation stages through runtime chunks.
   '@deepseek-ai/dsh-tools': ['lib/pipeline.js', 'lib/shared-*.js'],
   // The embedded OAR implementation retains its upstream license.

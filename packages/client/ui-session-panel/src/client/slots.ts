@@ -13,6 +13,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-context-menu/client'
 // Type-only: pulls the `useRemoteAccess` standard-hook merge.
 import type {} from '@deepseek-ai/dsh-api-remote-access/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { SessionPanelActivityItem, SessionPanelActivityItemStatus } from './activities.ts'
 import type { NS } from './locales.ts'
 
@@ -331,6 +332,33 @@ export interface SessionPanelInjected {
    * @param placement - the side of the target it lands on.
    */
   readonly moveSection: (id: string, target: string, placement: 'before' | 'after') => void
+  /**
+   * Open the standalone Session panel order settings page in Host Settings.
+   * Returns `true` when navigated to the Host Settings dialog, or `false` when
+   * Host Settings is unavailable so the panel can open its local modal fallback.
+   */
+  readonly openOrderSettings?: () => boolean
+  /**
+   * Reset the host-persisted custom section order back to the registered defaults.
+   */
+  readonly resetSectionOrder?: () => void
+  /**
+   * Read whether a host-persisted custom section order is currently saved.
+   */
+  readonly isOrderCustomized?: () => boolean
+}
+
+/** Business face of the standalone Session panel Settings section. */
+export interface SessionPanelSettingsInjected {
+  /** Projected section roster and custom-order flag; bound as `useSections` and `useHasCustomOrder`. */
+  readonly hooks: {
+    readonly sections: ObservableSnapshot<readonly SessionPanelSection[]>
+    readonly hasCustomOrder: ObservableSnapshot<boolean>
+  }
+  /** Move one section beside another and persist the full live roster on the host. */
+  readonly moveSection: (id: string, target: string, placement: 'before' | 'after') => void
+  /** Clear the host-persisted custom section order. */
+  readonly resetSectionOrder: () => void
 }
 
 /** Business face of the project row. */
@@ -382,6 +410,12 @@ export type SessionPanelProps =
     | 'conversation.session.panel.activity.item.actions'
   >
   & InjectFace<SessionPanelInjected>
+  & PropsLocale<typeof NS>
+
+/** Full props of the standalone Session panel Settings section. */
+export type SessionPanelSettingsProps =
+  PropsRuntime<'settings.section'>
+  & InjectFace<SessionPanelSettingsInjected>
   & PropsLocale<typeof NS>
 
 /** Full props of the built-in Environment section. */

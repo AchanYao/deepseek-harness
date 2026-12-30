@@ -253,7 +253,7 @@ input:-webkit-autofill:focus{-webkit-text-fill-color:var(--text);box-shadow:0 0 
     <button type="button" id="copy-cmd" class="copy-btn">${escapeHtml(t.copyCmd)}</button>
   </div>
   <div id="error-box" class="alert alert-error" role="alert" hidden></div>
-  <form id="login-form" autocomplete="on" ${options.initialized ? '' : 'hidden'}>
+  <form id="login-form" method="post" autocomplete="on" ${options.initialized ? '' : 'hidden'}>
     <div class="field">
       <label id="label-username" for="username">${escapeHtml(t.username)}</label>
       <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" placeholder="${escapeHtml(t.usernamePlaceholder)}" required>
@@ -270,7 +270,7 @@ input:-webkit-autofill:focus{-webkit-text-fill-color:var(--text);box-shadow:0 0 
     </div>
     <button id="login-submit" class="btn" type="submit">${escapeHtml(t.signIn)}</button>
   </form>
-  <form id="totp-form" autocomplete="one-time-code" hidden>
+  <form id="totp-form" method="post" autocomplete="one-time-code" hidden>
     <div class="field">
       <label id="label-totp" for="totp-code">${escapeHtml(t.totpCode)}</label>
       <input id="totp-code" name="code" type="text" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder="${escapeHtml(t.totpPlaceholder)}" required>
@@ -448,6 +448,19 @@ input:-webkit-autofill:focus{-webkit-text-fill-color:var(--text);box-shadow:0 0 
     focusSafely(passwordInput);
   });
 
+  function resolveMountPrefix(){
+    var p = window.location.pathname || '/';
+    if(/\\/auth\\/login\\/?$/.test(p)){
+      p = p.replace(/\\/auth\\/login\\/?$/, '') || '/';
+    } else if(/\\/index\\.html$/.test(p)){
+      p = p.replace(/\\/index\\.html$/, '') || '/';
+    }
+    return p.endsWith('/') ? p : (p + '/');
+  }
+  var mountPrefix = resolveMountPrefix();
+  var loginEndpoint = mountPrefix + 'auth/login';
+  var totpEndpoint = mountPrefix + 'auth/login/totp';
+
   loginForm.addEventListener('submit', async function(ev){
     ev.preventDefault();
     const c = state.copy[lang];
@@ -455,7 +468,7 @@ input:-webkit-autofill:focus{-webkit-text-fill-color:var(--text);box-shadow:0 0 
     loginSubmit.disabled = true;
     loginSubmit.textContent = c.signingIn;
     try{
-      const res = await fetch('/auth/login', {
+      const res = await fetch(loginEndpoint, {
         method: 'POST',
         credentials: 'same-origin',
         headers: {'content-type': 'application/json'},
@@ -466,7 +479,7 @@ input:-webkit-autofill:focus{-webkit-text-fill-color:var(--text);box-shadow:0 0 
       });
       const data = await res.json().catch(function(){return {};});
       if(res.ok && data.status === 'authenticated'){
-        window.location.replace('/');
+        window.location.replace(mountPrefix);
         return;
       }
       if(res.ok && data.status === 'totp_required' && typeof data.challengeToken === 'string'){
@@ -500,7 +513,7 @@ input:-webkit-autofill:focus{-webkit-text-fill-color:var(--text);box-shadow:0 0 
     totpSubmit.disabled = true;
     totpSubmit.textContent = c.verifying;
     try{
-      const res = await fetch('/auth/login/totp', {
+      const res = await fetch(totpEndpoint, {
         method: 'POST',
         credentials: 'same-origin',
         headers: {'content-type': 'application/json'},
@@ -511,7 +524,7 @@ input:-webkit-autofill:focus{-webkit-text-fill-color:var(--text);box-shadow:0 0 
       });
       const data = await res.json().catch(function(){return {};});
       if(res.ok && data.status === 'authenticated'){
-        window.location.replace('/');
+        window.location.replace(mountPrefix);
         return;
       }
       if(data.code === 'CHALLENGE_INVALID'){

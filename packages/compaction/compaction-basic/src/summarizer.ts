@@ -271,14 +271,20 @@ export function frameSummary(
   let head = CHECKPOINT_PREAMBLE
   let tail = SUMMARY_CLOSE_TAG
   if (recentMessages !== undefined) {
-    const recent = `\n\n${RECENT_OPEN_TAG}\n${recentMessages}\n${RECENT_CLOSE_TAG}`
+    const escapedRecent = recentMessages.replace(/<\/recent-messages\s*>/gi, tag => `<\\${tag.slice(1)}`)
+    const recent = `\n\n${RECENT_OPEN_TAG}\n${escapedRecent}\n${RECENT_CLOSE_TAG}`
     head = `${CHECKPOINT_PREAMBLE} ${recentMessagesNote(quote.includeFailedToolCalls === true)}`
     if (quote.quoteBeforeSummary === true) head += recent
     else tail += recent
   }
+  const escapedSummary = summary.map((block) => {
+    if (block.type !== 'text') return block
+    const escaped = block.text.replace(/<\/compacted-summary\s*>/gi, tag => `<\\${tag.slice(1)}`)
+    return escaped === block.text ? block : { ...block, text: escaped }
+  })
   return [
     { type: 'text', text: `${head}\n\n${SUMMARY_OPEN_TAG}` },
-    ...summary,
+    ...escapedSummary,
     { type: 'text', text: tail },
   ]
 }

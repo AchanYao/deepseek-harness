@@ -80,6 +80,7 @@ export class ConnectionController {
   private current: AbortController | null = null
   private retryDelay: AbortController | null = null
   private running = false
+  private loopEpoch = 0
   private immediateRetry = false
   private networkAvailable = true
   private lastState: ConnectionState | undefined
@@ -102,12 +103,14 @@ export class ConnectionController {
   start(): void {
     if (this.running) return
     this.running = true
-    void this.loop()
+    const epoch = ++this.loopEpoch
+    void this.loop(epoch)
   }
 
   /** Stop the loop and abort the current generation source. */
   stop(): void {
     this.running = false
+    this.loopEpoch += 1
     this.current?.abort()
     this.current = null
     this.retryDelay?.abort()
@@ -117,10 +120,11 @@ export class ConnectionController {
   /** Reset the retry sequence and replace the current generation or retry delay immediately. */
   reconnect(): void {
     if (!this.running) return
+    const epoch = this.loopEpoch
     this.attempt = 0
     this.immediateRetry = true
     this.emitState('connecting')
-    if (!this.isRunning()) return
+    if (!this.isLoopActive(epoch)) return
     this.current?.abort(MANUAL_RECONNECT)
     this.retryDelay?.abort(MANUAL_RECONNECT)
   }
@@ -135,8 +139,9 @@ export class ConnectionController {
     this.attempt = 0
     this.immediateRetry = false
     if (!this.running) return
+    const epoch = this.loopEpoch
     this.emitState(available ? 'connecting' : 'disconnected')
-    if (!this.isRunning()) return
+    if (!this.isLoopActive(epoch)) return
     this.current?.abort(NETWORK_STATE_CHANGED)
     this.retryDelay?.abort(NETWORK_STATE_CHANGED)
   }
@@ -156,26 +161,30 @@ export class ConnectionController {
     return this.immediateRetry || (!this.networkAvailable && !immediate)
   }
 
-  /** Read through a method: stop() flips the flag across awaits, so narrowing from the loop condition must not stick. */
-  private isRunning(): boolean {
-    return this.running
+  /**
+   * Read through a method: stop()/start() flip running and bump loopEpoch across awaits,
+   * so superseded loops exit without touching shared state.
+   */
+  private isLoopActive(epoch: number): boolean {
+    return this.running && this.loopEpoch === epoch
   }
 
   /** Re-read both mutable liveness guards after a potentially reentrant sink. */
-  private isGenerationActive(controller: AbortController): boolean {
-    return this.isRunning() && !controller.signal.aborted
+  private isGenerationActive(controller: AbortController, epoch: number): boolean {
+    return this.isLoopActive(epoch) && !controller.signal.aborted
   }
 
-  private async loop(): Promise<void> {
+  private async loop(epoch: number): Promise<void> {
     let retry = false
-    while (this.running) {
+    while (this.isLoopActive(epoch)) {
       if (!this.networkAvailable && !this.immediateRetry) {
         const retryDelay = new AbortController()
         this.retryDelay = retryDelay
         this.emitState('disconnected')
+        if (!this.isLoopActive(epoch)) return
         await waitForAbort(retryDelay.signal)
         if (this.retryDelay === retryDelay) this.retryDelay = null
-        if (!this.isRunning()) return
+        if (!this.isLoopActive(epoch)) return
         retry = true
         continue
       }
@@ -188,19 +197,19 @@ export class ConnectionController {
         manualAttempt = immediate
         const attempt = ++this.attempt
         this.emitState('connecting')
-        if (!this.isRunning()) return
+        if (!this.isLoopActive(epoch)) return
         if (this.isRetryInterrupted(immediate)) continue
         if (!immediate) {
           const retryDelay = new AbortController()
           this.retryDelay = retryDelay
           await sleep(this.backoffDelay(attempt), retryDelay.signal)
           if (this.retryDelay === retryDelay) this.retryDelay = null
-          if (!this.isRunning()) return
+          if (!this.isLoopActive(epoch)) return
           if (retryDelay.signal.aborted) continue
         }
         console.warn(`[connection] connection lost, retry #${String(attempt)}`)
         this.callSink(() => { this.sinks.onReconnectRequested?.() })
-        if (!this.isRunning()) return
+        if (!this.isLoopActive(epoch)) return
       }
 
       const gen = ++this.generation
@@ -219,7 +228,7 @@ export class ConnectionController {
         rejectSourceLost = reject
       })
       const reportReady = (host: ConnectionHostInfo): void => {
-        if (sourceReady || gen !== this.generation || !this.isGenerationActive(ac)) return
+        if (sourceReady || gen !== this.generation || !this.isGenerationActive(ac, epoch)) return
         sourceReady = true
         resolveReady(host)
       }
@@ -254,11 +263,11 @@ export class ConnectionController {
           waitForReady(ready, this.config, ac.signal),
           sourceLost,
         ])
-        if (ac.signal.aborted) throw new Error('generation aborted during readiness handshake')
+        if (!this.isGenerationActive(ac, epoch)) throw new Error('generation aborted during readiness handshake')
         this.attempt = 0
         this.emitState('connected')
         // A state sink may synchronously stop this controller.
-        if (this.isGenerationActive(ac)) {
+        if (this.isGenerationActive(ac, epoch)) {
           this.callSink(() => { this.sinks.onConnected?.(host) })
         }
       } catch (error) {
@@ -266,7 +275,8 @@ export class ConnectionController {
       }
 
       await failed
-      if (!this.isRunning()) return
+      if (this.current === ac) this.current = null
+      if (!this.isLoopActive(epoch)) return
       if (manualAttempt) this.attempt = 0
       retry = true
     }

@@ -39,7 +39,9 @@ import type {
 } from '@deepseek-ai/dsh-session-query'
 import {
   type JournalMode,
+  mergeFtsIndex,
   openSearchDatabase,
+  reclaimFreePages,
 } from './schema.ts'
 import {
   type NormalizedEventRequest,
@@ -192,16 +194,25 @@ interface SessionHeaderRow {
   agent_preset: string | null
 }
 
-interface SearchRow extends SessionHeaderRow {
+interface RankedRow extends SessionHeaderRow {
+  doc_rowid: number
   live: number
   persisted: number
   seq: number
   type: string
   time: number
   surface: string
-  marked_text: string
   match_count: number
   document_length: number
+}
+
+interface SearchRow extends RankedRow {
+  marked_text: string
+}
+
+interface FtsMatchStats {
+  readonly idf: number
+  readonly avgdl: number
 }
 
 interface CursorPayload {
@@ -249,6 +260,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
   private _globalGeneration = 0
   private _localGeneration = 0
   private readonly _unreadableRevisions = new Map<SessionId, SessionPersistenceRevision>()
+  private readonly _pendingPersistedRefreshIds = new Set<SessionId>()
   private _tail: Promise<void> = Promise.resolve()
   private _closed = false
   private _closePromise: Promise<void> | undefined
@@ -268,6 +280,9 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
         if (this._persistenceBinding !== binding) return
         this._persistenceBinding = { identity: Symbol() }
       }, 'sessionQuerySqlite.persistenceBinding')
+    })
+    ctx.on('session/disposed', (session: Session) => {
+      this._schedulePersistedRefresh(session.id)
     })
     ctx.effect(() => {
       return () => this._optionalPersistenceFiber.dispose()
@@ -501,15 +516,17 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       }
     })
 
+    const persistedDeleteIds = [
+      ...persistentDeletes,
+      ...persistentChanges.map(entry => entry.loaded.header.id).filter(id => persistedById.has(id)),
+    ]
+
     if (hasWrites) {
       let began = false
       try {
         db.exec('BEGIN IMMEDIATE')
         began = true
-        this._deleteSessions('persisted', [
-          ...persistentDeletes,
-          ...persistentChanges.map(entry => entry.loaded.header.id).filter(id => persistedById.has(id)),
-        ])
+        this._deleteSessions('persisted', persistedDeleteIds)
         for (const entry of persistentChanges) {
           this._insertPersistedSession(entry.loaded, entry.revision, nextMainGeneration)
         }
@@ -540,6 +557,9 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
           { cause: error },
         )
       }
+      if (persistedDeleteIds.length > 0) {
+        this._maintainAfterPersistedDeletes(db, persistedDeleteIds.length)
+      }
     }
 
     if (hasWrites || pointerChanged) this._globalGeneration += 1
@@ -557,11 +577,12 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     if (batch.length === 0) return
     const db = this._requireDb()
     const nextMainGeneration = this._mainGeneration() + 1
+    const deletedIds = batch.map(entry => entry.loaded.header.id).filter(id => persistedById.has(id))
     let began = false
     try {
       db.exec('BEGIN IMMEDIATE')
       began = true
-      this._deleteSessions('persisted', batch.map(entry => entry.loaded.header.id).filter(id => persistedById.has(id)))
+      this._deleteSessions('persisted', deletedIds)
       for (const entry of batch) {
         this._insertPersistedSession(entry.loaded, entry.revision, nextMainGeneration)
       }
@@ -582,6 +603,9 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
         'SESSION_QUERY_INDEX_FAILED',
         { cause: error },
       )
+    }
+    if (deletedIds.length > 0) {
+      this._maintainAfterPersistedDeletes(db, deletedIds.length)
     }
     for (const entry of batch) {
       const id = entry.loaded.header.id
@@ -623,6 +647,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
           const before = await persistence.list(listOptions)
           assertNotAborted(signal)
           persisted = materializePersistenceSnapshots(before)
+          let readAnyColdSession = false
           for (const entry of persisted.values()) {
             const id = entry.header.id
             const reusable = canReuseIndexed || indexedInBinding.has(id)
@@ -635,6 +660,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
             // live-preferred.
             if (initiallyLive.has(id) || this.ctx.sessions.get(id) !== undefined) continue
             assertNotAborted(signal)
+            readAnyColdSession = true
             let loaded: Awaited<ReturnType<typeof readColdSessionLog>>
             try {
               loaded = await readColdSessionLog(persistence, id, signal)
@@ -672,38 +698,40 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
             if (!madeProgressThisAttempt) noProgressAttempts += 1
             continue
           }
-          assertNotAborted(signal)
-          const afterSnapshots = await persistence.list(listOptions)
-          assertNotAborted(signal)
-          const after = materializePersistenceSnapshots(afterSnapshots)
-          if (!samePersistenceSnapshots(persisted, after, initiallyLive)) {
-            if (madeProgressThisAttempt && pendingPersisted.length > 0 && this._persistenceBinding === persistenceBinding) {
-              const stableTail = pendingPersisted.filter((item) => {
-                const id = item.loaded.header.id
-                if (initiallyLive.has(id) || this.ctx.sessions.get(id) !== undefined) return false
-                const current = after.get(id)
-                return current !== undefined
-                  && current.revision === item.revision
-                  && sameHeader(item.loaded.header, current.header)
-              })
-              if (stableTail.length > 0) {
-                this._commitPersistedBatch(stableTail, indexed, indexedInBinding)
+          if (readAnyColdSession) {
+            assertNotAborted(signal)
+            const afterSnapshots = await persistence.list(listOptions)
+            assertNotAborted(signal)
+            const after = materializePersistenceSnapshots(afterSnapshots)
+            if (!samePersistenceSnapshots(persisted, after, initiallyLive)) {
+              if (madeProgressThisAttempt && pendingPersisted.length > 0 && this._persistenceBinding === persistenceBinding) {
+                const stableTail = pendingPersisted.filter((item) => {
+                  const id = item.loaded.header.id
+                  if (initiallyLive.has(id) || this.ctx.sessions.get(id) !== undefined) return false
+                  const current = after.get(id)
+                  return current !== undefined
+                    && current.revision === item.revision
+                    && sameHeader(item.loaded.header, current.header)
+                })
+                if (stableTail.length > 0) {
+                  this._commitPersistedBatch(stableTail, indexed, indexedInBinding)
+                }
               }
+              if (!madeProgressThisAttempt) noProgressAttempts += 1
+              continue
             }
-            if (!madeProgressThisAttempt) noProgressAttempts += 1
-            continue
-          }
-          if (this._persistenceBinding !== persistenceBinding) {
-            if (!madeProgressThisAttempt) noProgressAttempts += 1
-            continue
-          }
-          // Live sessions are observed authoritatively in memory below; refresh
-          // their durable presence metadata from the post-scan snapshot so
-          // concurrent live writes during a cold scan do not fail stability.
-          for (const id of initiallyLive) {
-            const current = after.get(id)
-            if (current === undefined) persisted.delete(id)
-            else persisted.set(id, current)
+            if (this._persistenceBinding !== persistenceBinding) {
+              if (!madeProgressThisAttempt) noProgressAttempts += 1
+              continue
+            }
+            // Live sessions are observed authoritatively in memory below; refresh
+            // their durable presence metadata from the post-scan snapshot so
+            // concurrent live writes during a cold scan do not fail stability.
+            for (const id of initiallyLive) {
+              const current = after.get(id)
+              if (current === undefined) persisted.delete(id)
+              else persisted.set(id, current)
+            }
           }
         } catch (error: unknown) {
           if (isAbort(error) || signal?.aborted) {
@@ -748,6 +776,142 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     )
   }
 
+  private _schedulePersistedRefresh(sessionId: SessionId): void {
+    if (this._closed || this._db === undefined || this.config.openAt === 'never') return
+    if (this._persistenceBinding.service === undefined) return
+    if (this._pendingPersistedRefreshIds.has(sessionId)) return
+    this._pendingPersistedRefreshIds.add(sessionId)
+    void this._serialized(undefined, async () => {
+      this._pendingPersistedRefreshIds.delete(sessionId)
+      await this._refreshPersistedSession(sessionId)
+    }).catch((error: unknown) => {
+      this._pendingPersistedRefreshIds.delete(sessionId)
+      if (this._closed) return
+      this.ctx.logger.warn(
+        `session-search background persisted refresh for "${sessionId}" failed: ${errorMessage(error)}`,
+      )
+    })
+  }
+
+  private async _refreshPersistedSession(sessionId: SessionId): Promise<void> {
+    if (this._isClosed() || this._openDb() === undefined) return
+    const binding = this._persistenceBinding
+    const persistence = binding.service
+    if (persistence === undefined) return
+    // Defer to full reconciliation when the persistence binding itself changed.
+    if (this._lastPersistenceIdentity !== undefined && this._lastPersistenceIdentity !== binding.identity) return
+    if (this.ctx.sessions.get(sessionId) !== undefined) return
+
+    let snapshot: SessionPersistenceSnapshot | undefined
+    try {
+      snapshot = await persistence.stat(sessionId)
+    } catch (error: unknown) {
+      if (isSkippableColdReadError(error)) return
+      throw error
+    }
+    const dbAfterStat = this._openDb()
+    if (this._isClosed() || dbAfterStat === undefined || this._persistenceBinding !== binding) return
+    if (this.ctx.sessions.get(sessionId) !== undefined) return
+
+    const db = dbAfterStat
+    const existingPersisted = db.prepare(
+      'SELECT id, revision, generation FROM persisted_sessions WHERE id = ?',
+    ).get(sessionId) as IndexedPersistedRow | undefined
+    const hasLiveRow = db.prepare(
+      'SELECT 1 FROM temp.live_sessions WHERE id = ?',
+    ).get(sessionId) !== undefined
+
+    if (snapshot === undefined) {
+      if (!hasLiveRow) return
+      let began = false
+      try {
+        db.exec('BEGIN IMMEDIATE')
+        began = true
+        this._deleteSessions('live', [sessionId])
+        db.exec('COMMIT')
+      } catch (error: unknown) {
+        if (began) {
+          try { db.exec('ROLLBACK') } catch { /* ignore */ }
+        }
+        throw error
+      }
+      this._globalGeneration += 1
+      return
+    }
+
+    if (existingPersisted?.revision === snapshot.revision) {
+      if (!hasLiveRow) return
+      let began = false
+      try {
+        db.exec('BEGIN IMMEDIATE')
+        began = true
+        this._deleteSessions('live', [sessionId])
+        db.exec('COMMIT')
+      } catch (error: unknown) {
+        if (began) {
+          try { db.exec('ROLLBACK') } catch { /* ignore */ }
+        }
+        throw error
+      }
+      this._globalGeneration += 1
+      return
+    }
+
+    if (this._unreadableRevisions.get(sessionId) === snapshot.revision) return
+
+    let loaded: Awaited<ReturnType<typeof readColdSessionLog>>
+    try {
+      loaded = await readColdSessionLog(persistence, sessionId)
+    } catch (readError: unknown) {
+      if (this._persistenceBinding !== binding) return
+      if (isSkippableColdReadError(readError)) {
+        if (!hasErrorName(readError, 'SessionPersistenceNotFoundError')) {
+          this._unreadableRevisions.set(sessionId, snapshot.revision)
+          this.ctx.logger.warn(
+            `session-search skipping unreadable persisted session "${sessionId}": ${errorMessage(readError)}`,
+          )
+        }
+        return
+      }
+      throw readError
+    }
+    const dbAfterRead = this._openDb()
+    if (this._isClosed() || dbAfterRead === undefined || this._persistenceBinding !== binding) return
+    if (this.ctx.sessions.get(sessionId) !== undefined) return
+
+    assertSessionHeadersCompatible(snapshot.header, loaded.header)
+    const observed = observePersistedSession(loaded.header, loaded.inheritedEventCount, loaded.events)
+    const nextMainGeneration = this._mainGeneration() + 1
+    let began = false
+    try {
+      dbAfterRead.exec('BEGIN IMMEDIATE')
+      began = true
+      if (existingPersisted !== undefined) this._deleteSessions('persisted', [sessionId])
+      this._insertPersistedSession(observed, snapshot.revision, nextMainGeneration)
+      dbAfterRead.prepare('UPDATE search_state SET global_generation = ? WHERE singleton = 1').run(nextMainGeneration)
+      if (hasLiveRow) this._deleteSessions('live', [sessionId])
+      dbAfterRead.exec('COMMIT')
+    } catch (error: unknown) {
+      if (began) {
+        try { dbAfterRead.exec('ROLLBACK') } catch { /* ignore */ }
+      }
+      throw error
+    }
+    this._globalGeneration += 1
+    if (existingPersisted !== undefined) {
+      this._maintainAfterPersistedDeletes(dbAfterRead, 1)
+    }
+  }
+
+  private _maintainAfterPersistedDeletes(db: DatabaseSync, deletedSessions: number): void {
+    try {
+      if (deletedSessions >= 8) mergeFtsIndex(db)
+      reclaimFreePages(db)
+    } catch {
+      // Page reclamation and FTS5 segment merging are best-effort maintenance.
+    }
+  }
+
   private _mainGeneration(): number {
     const row = this._requireDb().prepare(
       'SELECT global_generation FROM search_state WHERE singleton = 1',
@@ -755,14 +919,23 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     return row.global_generation
   }
 
-  // FTS5 stores session_id UNINDEXED. Delete a whole batch per scan, not once per session.
+  // Delete session documents via the indexed `session_id` column on `*_doc_rows`
+  // and issue exact external-content FTS5 delete commands instead of scanning
+  // the full FTS5 table.
   private _deleteSessions(source: 'persisted' | 'live', ids: readonly string[]): void {
+    if (ids.length === 0) return
     const db = this._requireDb()
     const prefix = source === 'persisted' ? 'persisted' : 'temp.live'
+    const ftsCol = source === 'persisted' ? 'persisted_docs' : 'live_docs'
     for (let start = 0; start < ids.length; start += SQLITE_PORTABLE_VARIABLE_LIMIT) {
       const batch = ids.slice(start, start + SQLITE_PORTABLE_VARIABLE_LIMIT)
       const placeholders = batch.map(() => '?').join(', ')
-      db.prepare(`DELETE FROM ${prefix}_docs WHERE session_id IN (${placeholders})`).run(...batch)
+      const deleteFts = db.prepare(
+        `INSERT INTO ${prefix}_docs(${ftsCol}, rowid, text) SELECT 'delete', id, text FROM ${prefix}_doc_rows WHERE session_id IN (${placeholders})`,
+      )
+      deleteFts.setReadBigInts(true)
+      deleteFts.run(...batch)
+      db.prepare(`DELETE FROM ${prefix}_doc_rows WHERE session_id IN (${placeholders})`).run(...batch)
       db.prepare(`DELETE FROM ${prefix}_sessions WHERE id IN (${placeholders})`).run(...batch)
     }
   }
@@ -782,21 +955,30 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       revision,
       generation,
     )
-    const insert = db.prepare(`
-      INSERT INTO persisted_docs (text, session_id, seq, type, time, surface, codepoint_length)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+    const insertRow = db.prepare(`
+      INSERT INTO persisted_doc_rows (session_id, seq, type, time, surface, codepoint_length, token_count, text)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?)
     `)
+    const insertFts = db.prepare('INSERT INTO persisted_docs (rowid, text) VALUES (?, ?)')
+    insertFts.setReadBigInts(true)
+    const readDocsize = db.prepare('SELECT sz FROM persisted_docs_docsize WHERE id = ?')
+    const updateTokens = db.prepare('UPDATE persisted_doc_rows SET token_count = ? WHERE id = ?')
     for (const document of entry.documents) {
       const text = sanitizeFtsText(document.text)
-      insert.run(
-        text,
+      const inserted = insertRow.run(
         document.sessionId,
         document.seq,
         document.type,
         document.time,
         document.surface,
-        Array.from(text).length,
+        countCodePoints(text),
+        text,
       )
+      const rowid = inserted.lastInsertRowid
+      insertFts.run(rowid, text)
+      const szRow = readDocsize.get(rowid) as { sz: Uint8Array } | undefined
+      const tokenCount = szRow === undefined ? 0 : readSqliteVarint(szRow.sz, 0).value
+      if (tokenCount > 0) updateTokens.run(tokenCount, rowid)
     }
   }
 
@@ -812,22 +994,95 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       persisted ? 1 : 0,
       generation,
     )
-    const insert = db.prepare(`
-      INSERT INTO temp.live_docs (text, session_id, seq, type, time, surface, codepoint_length)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+    const insertRow = db.prepare(`
+      INSERT INTO temp.live_doc_rows (session_id, seq, type, time, surface, codepoint_length, token_count, text)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?)
     `)
+    const insertFts = db.prepare('INSERT INTO temp.live_docs (rowid, text) VALUES (?, ?)')
+    insertFts.setReadBigInts(true)
+    const readDocsize = db.prepare('SELECT sz FROM temp.live_docs_docsize WHERE id = ?')
+    const updateTokens = db.prepare('UPDATE temp.live_doc_rows SET token_count = ? WHERE id = ?')
     for (const document of entry.documents) {
       const text = sanitizeFtsText(document.text)
-      insert.run(
-        text,
+      const inserted = insertRow.run(
         document.sessionId,
         document.seq,
         document.type,
         document.time,
         document.surface,
-        Array.from(text).length,
+        countCodePoints(text),
+        text,
       )
+      const rowid = inserted.lastInsertRowid
+      insertFts.run(rowid, text)
+      const szRow = readDocsize.get(rowid) as { sz: Uint8Array } | undefined
+      const tokenCount = szRow === undefined ? 0 : readSqliteVarint(szRow.sz, 0).value
+      if (tokenCount > 0) updateTokens.run(tokenCount, rowid)
     }
+  }
+
+  private _ftsMatchStats(source: 'persisted' | 'live', expression: string): FtsMatchStats | undefined {
+    const db = this._requireDb()
+    const dataTable = source === 'persisted' ? 'persisted_docs_data' : 'temp.live_docs_data'
+    const avgRow = db.prepare(`SELECT block FROM ${dataTable} WHERE id = 1`).get() as { block: Uint8Array } | undefined
+    if (avgRow === undefined || avgRow.block.length === 0) return undefined
+    const first = readSqliteVarint(avgRow.block, 0)
+    const totalDocs = first.value
+    if (totalDocs <= 0) return undefined
+    const second = readSqliteVarint(avgRow.block, first.next)
+    const totalTokens = second.value
+    if (totalTokens <= 0) return undefined
+    const ftsTable = source === 'persisted' ? 'persisted_docs' : 'temp.live_docs'
+    const matchCol = source === 'persisted' ? 'persisted_docs' : 'live_docs'
+    const dfRow = db.prepare(
+      `SELECT COUNT(*) AS count FROM ${ftsTable} WHERE ${matchCol} MATCH ?`,
+    ).get(expression) as { count: number } | undefined
+    const df = dfRow?.count ?? 0
+    if (df <= 0) return undefined
+    const rawIdf = Math.log((totalDocs - df + 0.5) / (df + 0.5))
+    return {
+      idf: rawIdf <= 0 ? 1e-6 : rawIdf,
+      avgdl: totalTokens / totalDocs,
+    }
+  }
+
+  private _attachHighlights(rows: readonly RankedRow[], expression: string, limit: number): SearchRow[] {
+    const db = this._requireDb()
+    const highlightLimit = Math.min(rows.length, limit)
+    let persistedHl: ReturnType<DatabaseSync['prepare']> | undefined
+    let liveHl: ReturnType<DatabaseSync['prepare']> | undefined
+    const result: SearchRow[] = []
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i] as RankedRow
+      let markedText = ''
+      if (i < highlightLimit) {
+        if (row.live === 1) {
+          liveHl ??= db.prepare(
+            'SELECT highlight(live_docs, 0, ?, ?) AS marked_text FROM temp.live_docs WHERE live_docs MATCH ? AND rowid = ?',
+          )
+          const hl = liveHl.get(
+            FTS_HIGHLIGHT_START,
+            FTS_HIGHLIGHT_END,
+            expression,
+            row.doc_rowid,
+          ) as { marked_text: string } | undefined
+          markedText = hl?.marked_text ?? ''
+        } else {
+          persistedHl ??= db.prepare(
+            'SELECT highlight(persisted_docs, 0, ?, ?) AS marked_text FROM persisted_docs WHERE persisted_docs MATCH ? AND rowid = ?',
+          )
+          const hl = persistedHl.get(
+            FTS_HIGHLIGHT_START,
+            FTS_HIGHLIGHT_END,
+            expression,
+            row.doc_rowid,
+          ) as { marked_text: string } | undefined
+          markedText = hl?.marked_text ?? ''
+        }
+      }
+      result.push({ ...row, marked_text: markedText })
+    }
+    return result
   }
 
   private _querySessions(
@@ -835,20 +1090,30 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     offset: number,
     persistenceBinding: PersistenceBinding,
   ): SearchRow[] {
-    const selected = selectedDocumentsSql()
     const sessionWhere = buildSessionWhere(request.sessionFilters)
     const eventWhere = buildEventWhere(request.eventFilters)
     assertFts5OuterPredicateCount(sessionWhere.predicateCount + eventWhere.predicateCount)
+    // Reserve budget for fixed query bindings before short-circuiting empty tables
+    // so oversized filter requests fail deterministically regardless of index size.
+    assertPortableBindingCount(sessionWhere.params.length + eventWhere.params.length + 12)
+
+    const expression = quoteFtsData(request.query)
+    const persistenceVisible = persistenceBinding.service !== undefined
+    const persistedStats = persistenceVisible ? this._ftsMatchStats('persisted', expression) : undefined
+    const liveStats = this._ftsMatchStats('live', expression)
+    if (persistedStats === undefined && liveStats === undefined) return []
+
+    const selected = selectedDocumentsSql(persistedStats, liveStats, persistenceVisible, expression)
     const where = [sessionWhere.sql, eventWhere.sql].filter(Boolean).join(' AND ')
     const bindings = [
-      ...selectedDocumentsParams(request.query, persistenceBinding.service !== undefined),
+      ...selected.params,
       ...sessionWhere.params,
       ...eventWhere.params,
       request.limit + 1,
       offset,
     ]
     assertPortableBindingCount(bindings.length)
-    return this._requireDb().prepare(`
+    const ranked = this._requireDb().prepare(`
       ${selected.sql},
       filtered AS (
         SELECT * FROM matched ${where.length === 0 ? '' : `WHERE ${where}`}
@@ -864,7 +1129,8 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       WHERE event_rank = 1
       ORDER BY match_count DESC, document_length ASC, time DESC, session_id ASC, seq DESC
       LIMIT ? OFFSET ?
-    `).all(...bindings) as unknown as SearchRow[]
+    `).all(...bindings) as unknown as RankedRow[]
+    return this._attachHighlights(ranked, expression, request.limit)
   }
 
   private _queryEvents(
@@ -872,25 +1138,40 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     offset: number,
     persistenceBinding: PersistenceBinding,
   ): SearchRow[] {
-    const selected = selectedDocumentsSql()
     const eventWhere = buildEventWhere(request.filters)
     assertFts5OuterPredicateCount(1 + eventWhere.predicateCount)
+    assertPortableBindingCount(1 + eventWhere.params.length + 12)
+
+    const db = this._requireDb()
+    const expression = quoteFtsData(request.query)
+    const persistenceVisible = persistenceBinding.service !== undefined
+    const isLiveTarget = db.prepare('SELECT 1 FROM temp.live_sessions WHERE id = ?').get(request.sessionId) !== undefined
+    const persistedStats = !isLiveTarget && persistenceVisible
+      ? this._ftsMatchStats('persisted', expression)
+      : undefined
+    const liveStats = isLiveTarget
+      ? this._ftsMatchStats('live', expression)
+      : undefined
+    if (persistedStats === undefined && liveStats === undefined) return []
+
+    const selected = selectedDocumentsSql(persistedStats, liveStats, persistenceVisible, expression)
     const where = ['session_id = ?', eventWhere.sql].filter(Boolean).join(' AND ')
     const bindings = [
-      ...selectedDocumentsParams(request.query, persistenceBinding.service !== undefined),
+      ...selected.params,
       request.sessionId,
       ...eventWhere.params,
       request.limit + 1,
       offset,
     ]
     assertPortableBindingCount(bindings.length)
-    return this._requireDb().prepare(`
+    const ranked = db.prepare(`
       ${selected.sql}
       SELECT * FROM matched
       WHERE ${where}
       ORDER BY match_count DESC, document_length ASC, time DESC, seq DESC
       LIMIT ? OFFSET ?
-    `).all(...bindings) as unknown as SearchRow[]
+    `).all(...bindings) as unknown as RankedRow[]
+    return this._attachHighlights(ranked, expression, request.limit)
   }
 
   private _targetObservation(
@@ -953,6 +1234,10 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     return this._db
   }
 
+  private _openDb(): DatabaseSync | undefined {
+    return this._db
+  }
+
   private _isClosed(): boolean {
     return this._closed
   }
@@ -980,11 +1265,19 @@ function headerBindings(
   ]
 }
 
-function selectedDocumentsSql(): { sql: string } {
-  return {
-    sql: `WITH candidates AS (
+function selectedDocumentsSql(
+  persistedStats: FtsMatchStats | undefined,
+  liveStats: FtsMatchStats | undefined,
+  persistenceVisible: boolean,
+  expression: string,
+): { sql: string; params: Array<string | number> } {
+  const branches: string[] = []
+  const params: Array<string | number> = []
+  if (persistedStats !== undefined) {
+    branches.push(`
       SELECT
-        pd.session_id AS session_id,
+        dr.id AS doc_rowid,
+        dr.session_id AS session_id,
         ps.version AS version,
         ps.created_at AS created_at,
         ps.cwd AS cwd,
@@ -994,20 +1287,28 @@ function selectedDocumentsSql(): { sql: string } {
         ps.agent_preset AS agent_preset,
         0 AS live,
         1 AS persisted,
-        CAST(pd.seq AS INTEGER) AS seq,
-        pd.type AS type,
-        CAST(pd.time AS INTEGER) AS time,
-        pd.surface AS surface,
-        highlight(persisted_docs, 0, ?, ?) AS marked_text,
-        CAST(pd.codepoint_length AS INTEGER) AS document_length
+        dr.seq AS seq,
+        dr.type AS type,
+        dr.time AS time,
+        dr.surface AS surface,
+        dr.codepoint_length AS document_length,
+        CAST(ROUND(
+          ((-bm25(persisted_docs) / ?) * (1.2 * (0.25 + 0.75 * (dr.token_count / ?))))
+          / MAX(1e-12, 2.2 - (-bm25(persisted_docs) / ?))
+        ) AS INTEGER) AS match_count
       FROM persisted_docs AS pd
-      JOIN persisted_sessions AS ps ON ps.id = pd.session_id
+      JOIN persisted_doc_rows AS dr ON dr.id = pd.rowid
+      JOIN persisted_sessions AS ps ON ps.id = dr.session_id
       WHERE persisted_docs MATCH ?
-        AND ? = 1
-        AND NOT EXISTS (SELECT 1 FROM temp.live_sessions AS ls WHERE ls.id = pd.session_id)
-      UNION ALL
+        AND NOT EXISTS (SELECT 1 FROM temp.live_sessions AS ls WHERE ls.id = dr.session_id)
+    `)
+    params.push(persistedStats.idf, persistedStats.avgdl, persistedStats.idf, expression)
+  }
+  if (liveStats !== undefined) {
+    branches.push(`
       SELECT
-        ld.session_id AS session_id,
+        ld_row.id AS doc_rowid,
+        ld_row.session_id AS session_id,
         ls.version AS version,
         ls.created_at AS created_at,
         ls.cwd AS cwd,
@@ -1017,41 +1318,56 @@ function selectedDocumentsSql(): { sql: string } {
         ls.agent_preset AS agent_preset,
         1 AS live,
         CASE WHEN ? = 1 THEN ls.persisted ELSE 0 END AS persisted,
-        CAST(ld.seq AS INTEGER) AS seq,
-        ld.type AS type,
-        CAST(ld.time AS INTEGER) AS time,
-        ld.surface AS surface,
-        highlight(live_docs, 0, ?, ?) AS marked_text,
-        CAST(ld.codepoint_length AS INTEGER) AS document_length
+        ld_row.seq AS seq,
+        ld_row.type AS type,
+        ld_row.time AS time,
+        ld_row.surface AS surface,
+        ld_row.codepoint_length AS document_length,
+        CAST(ROUND(
+          ((-bm25(live_docs) / ?) * (1.2 * (0.25 + 0.75 * (ld_row.token_count / ?))))
+          / MAX(1e-12, 2.2 - (-bm25(live_docs) / ?))
+        ) AS INTEGER) AS match_count
       FROM temp.live_docs AS ld
-      JOIN temp.live_sessions AS ls ON ls.id = ld.session_id
+      JOIN temp.live_doc_rows AS ld_row ON ld_row.id = ld.rowid
+      JOIN temp.live_sessions AS ls ON ls.id = ld_row.session_id
       WHERE live_docs MATCH ?
-    ), matched AS (
-      SELECT *,
-        (
-          length(CAST(marked_text AS BLOB))
-          - length(CAST(replace(marked_text, ?, '') AS BLOB))
-        ) / ? AS match_count
-      FROM candidates
-    )`,
+    `)
+    params.push(persistenceVisible ? 1 : 0, liveStats.idf, liveStats.avgdl, liveStats.idf, expression)
+  }
+  return {
+    sql: `WITH matched AS (${branches.join(' UNION ALL ')})`,
+    params,
   }
 }
 
-function selectedDocumentsParams(query: string, persistenceVisible: boolean): Array<string | number> {
-  const expression = quoteFtsData(query)
-  const visible = persistenceVisible ? 1 : 0
-  return [
-    FTS_HIGHLIGHT_START,
-    FTS_HIGHLIGHT_END,
-    expression,
-    visible,
-    visible,
-    FTS_HIGHLIGHT_START,
-    FTS_HIGHLIGHT_END,
-    expression,
-    FTS_HIGHLIGHT_START,
-    Buffer.byteLength(FTS_HIGHLIGHT_START, 'utf8'),
-  ]
+/**
+ * Count Unicode code points (scalar values / unpaired surrogates) matching
+ * `Array.from(text).length` without allocating an intermediate array.
+ */
+function countCodePoints(text: string): number {
+  const len = text.length
+  let count = 0
+  for (let i = 0; i < len; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xD800 && code <= 0xDBFF && i + 1 < len) {
+      const next = text.charCodeAt(i + 1)
+      if (next >= 0xDC00 && next <= 0xDFFF) i += 1
+    }
+    count += 1
+  }
+  return count
+}
+
+/** Decode one big-endian SQLite varint (used by FTS5 `_docsize` and `_data` averages records). */
+function readSqliteVarint(buf: Uint8Array, offset: number): { value: number; next: number } {
+  let value = 0
+  for (let i = offset; i < buf.length; i += 1) {
+    const byte = buf[i] as number
+    if (i - offset === 8) return { value: value * 256 + byte, next: i + 1 }
+    value = value * 128 + (byte & 0x7F)
+    if ((byte & 0x80) === 0) return { value, next: i + 1 }
+  }
+  return { value, next: buf.length }
 }
 
 function observePersistedSession(

@@ -51,6 +51,15 @@ export interface KvTable<K extends string, V> {
   entries(): IterableIterator<[K, V]>
 
   /**
+   * Async snapshot iterator over `[key, record]` pairs. On bounded-cache tables
+   * backed by asynchronous point reads (`KvUnit.readRecord`), uncached records
+   * are streamed asynchronously without blocking the event loop or evicting
+   * hot LRU entries.
+   * @returns an async pair iterator.
+   */
+  iterateEntries(): AsyncIterableIterator<[K, V]>
+
+  /**
    * Snapshot iterator over keys.
    * @returns the key iterator.
    */
@@ -66,6 +75,15 @@ export interface KvTable<K extends string, V> {
    * @returns resolution after durability and event emission.
    */
   put(key: K, value: V): Promise<void>
+
+  /**
+   * Insert or overwrite several records durably in one write slot.
+   * Uses the backend's batched write when available and otherwise applies
+   * entries sequentially within the same write-chain slot.
+   * @param entries - Key/value pairs to upsert; when a key appears more than once, the last value wins.
+   * @returns resolution after durability and event emission.
+   */
+  putMany(entries: ReadonlyArray<readonly [K, V]>): Promise<void>
 
   /**
    * Delete one record durably.
@@ -262,9 +280,12 @@ export class DomainImpl {
     // Chain links never reject (each is settled via then(noop, noop)), so
     // this await is a pure drain barrier.
     await this.chain
-    await this.unit.close()
-    this.closed = true
-    this.onClosed()
+    try {
+      await this.unit.close()
+    } finally {
+      this.closed = true
+      this.onClosed()
+    }
   }
 
   /**
@@ -338,10 +359,43 @@ class KvTableImpl<K extends string, V> implements KvTable<K, V> {
     }
     const snapshot: [K, V][] = []
     for (const key of this.bounded.presentKeys) {
-      const value = this.readCurrent(key as K)
+      const value = this.readCurrent(key as K, false)
       if (value !== undefined) snapshot.push([key as K, value])
     }
     return snapshot[Symbol.iterator]()
+  }
+
+  async *iterateEntries(): AsyncIterableIterator<[K, V]> {
+    this.host.assertReadable()
+    if (this.bounded === undefined) {
+      const snapshot = [...this.records.entries()] as [K, V][]
+      for (const entry of snapshot) yield entry
+      return
+    }
+    const bounded = this.bounded
+    const keys = [...bounded.presentKeys] as K[]
+    for (const key of keys) {
+      this.host.assertReadable()
+      if (!bounded.presentKeys.has(key)) continue
+      if (this.records.has(key)) {
+        yield [key, this.records.get(key) as V]
+        continue
+      }
+      if (this.host.unit.readRecord !== undefined) {
+        const raw = await this.host.unit.readRecord(this.tableName, key)
+        if (raw === undefined) continue
+        let parsed: V
+        try {
+          parsed = bounded.parseValue(raw) as V
+        } catch {
+          continue
+        }
+        yield [key, parsed]
+      } else {
+        const value = this.readCurrent(key, false)
+        if (value !== undefined) yield [key, value]
+      }
+    }
   }
 
   keys(): IterableIterator<K> {
@@ -360,6 +414,26 @@ class KvTableImpl<K extends string, V> implements KvTable<K, V> {
       await this.host.unit.putRecord(this.tableName, key, value)
       this.writeCache(key, value)
       this.emitPut(key, value)
+    })
+  }
+
+  putMany(entries: ReadonlyArray<readonly [K, V]>): Promise<void> {
+    return this.host.enqueue(async () => {
+      if (entries.length === 0) return
+      const deduped = new Map<K, V>()
+      for (const [key, value] of entries) deduped.set(key, value)
+      const batch = [...deduped.entries()]
+      if (this.host.unit.putRecords !== undefined) {
+        await this.host.unit.putRecords(this.tableName, batch)
+        for (const [key, value] of batch) this.writeCache(key, value)
+        for (const [key, value] of batch) this.emitPut(key, value)
+        return
+      }
+      for (const [key, value] of batch) {
+        await this.host.unit.putRecord(this.tableName, key, value)
+        this.writeCache(key, value)
+        this.emitPut(key, value)
+      }
     })
   }
 
@@ -417,14 +491,16 @@ class KvTableImpl<K extends string, V> implements KvTable<K, V> {
     return this.bounded === undefined ? this.records.has(key) : this.bounded.presentKeys.has(key)
   }
 
-  private readCurrent(key: K): V | undefined {
+  private readCurrent(key: K, updateCache = true): V | undefined {
     const bounded = this.bounded
     if (bounded === undefined) return this.records.get(key) as V | undefined
     if (!bounded.presentKeys.has(key)) return undefined
     if (this.records.has(key)) {
       const cached = this.records.get(key) as V
-      this.records.delete(key)
-      this.records.set(key, cached)
+      if (updateCache) {
+        this.records.delete(key)
+        this.records.set(key, cached)
+      }
       return cached
     }
     const raw = this.host.unit.readRecordSync?.(this.tableName, key)
@@ -435,7 +511,9 @@ class KvTableImpl<K extends string, V> implements KvTable<K, V> {
     } catch {
       return undefined
     }
-    this.cacheLru(key, parsed, bounded.maxCachedRecords)
+    if (updateCache) {
+      this.cacheLru(key, parsed, bounded.maxCachedRecords)
+    }
     return parsed
   }
 

@@ -22,7 +22,8 @@ Standard operating checklist for syncing `seefs001/deepseek-harness` with upstre
 
 ### Zero Telemetry and Third-Party Data Egress
 
-- [ ] Keep deleted (resolve all `DU` conflicts cleanly) and remove any new upstream equivalents: `packages/telemetry/otel`, `packages/identity/anonymous-user-id`, `packages/feedback/{command-feedback,message-feedback}`, `packages/session/{session-telemetry,session-telemetry-otel,session-log-deepseek}`, `packages/host/product-telemetry-otel`, `packages/client/{product-analytics,ui-settings-session-log,ui-message-feedback,ui-account-notifications}`, and `packages/llm/{deepseek-llm-api-extensions,plugin-package-inventory-deepseek}`.
+- [ ] Run `pnpm run verify-fork` (and `pnpm run verify-fork --include-docs` after documentation merges) to automatically verify deleted telemetry/auth directories, forbidden headers/wire identifiers/endpoints/env vars, and exact `auth: 'anonymous'` route allowlists.
+- [ ] Keep deleted (resolve all `DU` conflicts cleanly) and remove any new upstream equivalents: `packages/telemetry/{otel,host-environment}`, `packages/identity/anonymous-user-id`, `packages/feedback/{command-feedback,message-feedback}`, `packages/session/{session-telemetry,session-telemetry-otel,session-log-deepseek}`, `packages/host/product-telemetry-otel`, `packages/client/{product-analytics,ui-settings-session-log,ui-message-feedback,ui-account-notifications}`, and `packages/llm/{deepseek-llm-api-extensions,plugin-package-inventory-deepseek}`.
 - [ ] Remove references from bundle `cordis.patch.yml`, `package.json` (including `python/sdk-runtime/package.json`), `tsconfig*.json`, `apps/{cli,desktop,web}`, client UI packages, `api/remotes`, `liveshare`, `scripts/`, and tests; regenerate catalogs.
 - [ ] Grep `packages/` and `apps/` for forbidden headers, wire identifiers, endpoints, and environment variables:
   - `x-deepseek-harness-user-id`, `x-deepseek-harness-session-id`
@@ -34,7 +35,7 @@ Standard operating checklist for syncing `seefs001/deepseek-harness` with upstre
 
 ### Session-Based Authentication
 
-- [ ] Run `pnpm run verify-fork-auth`.
+- [ ] Run `pnpm run verify-fork` (subsumes `verify-fork-auth`, zero-telemetry scanning, and the exact production `auth: 'anonymous'` allowlist: `packages/host/authentication-session/src/index.ts` login routes and HMAC-signed `packages/experimental/webhook-github/src/index.ts`).
 - [ ] Keep deleted: `packages/host/authentication-token`, `packages/client/remote-connection`, `CONNECT_PATH` (`/connect`), launch-token `?token=` URL exchange, `POST /?login=qr` QR login, anonymous `/pairing/*` routes, legacy `dsh-auth-*` / `dsh-remote-*` verification, and any new upstream equivalents.
 - [ ] Preserve fork auth components: `packages/host/authentication-session` as the sole Web `AuthenticationProvider` in `packages/bundle/web-app/{cordis.patch.yml,package.json}`, `dsh auth` CLI dispatch in `apps/cli/src/{args,bin}.ts`, `security-sessions` navigation icon in `packages/client/ui-settings-general/src/client/SettingsRoot.tsx`, and HTTP 401 login redirection in `packages/client/connection/src/client/rpc.ts`.
 - [ ] Manually inspect every merged diff touching `webserver`, `frontend-static`, `client-modules`, `client-connection`, `web-app`, `apps/cli`, or `ui-settings-general` for silent auth regressions:
@@ -45,8 +46,8 @@ Standard operating checklist for syncing `seefs001/deepseek-harness` with upstre
 
 ### Fork Extensions and Host Restraint
 
-- [ ] Verify fork-specific integrations remain intact across the merge (cross-check `FORK_CHANGELOG.md` and recent fork commits): custom plugin slots (`markdownInline`, `sidebarSearching`, etc.), queue one-click combine, turn-bound steering, linked-worktree isolation in `workspace-changes`, Timeline input budget, `StateDot` single-arc 2s rotation, sidebar `panel-pins` persistence, non-Web (`headless`/`acp`) agent presets and MCP manager support, and hot-path performance fixes.
-- [ ] Keep host changes small and sharply bounded; implement larger workflows as external plugins to minimize recurring merge friction.
+- [ ] Verify fork-specific integrations remain intact across the merge by running `pnpm run report-fork-diff` (`tsx scripts/report-fork-diff.ts`, replacing retired manual `FORK_CHANGELOG.md`) to audit active non-generated divergence against `upstream/master..HEAD`: custom plugin slots (`markdownInline`, `sidebarSearching`, etc.), queue one-click combine, turn-bound steering, linked-worktree isolation in `workspace-changes`, Timeline input budget, `StateDot` single-arc 2s rotation, sidebar `panel-pins` persistence, non-Web (`headless`/`acp`) agent presets and MCP manager support, and hot-path performance fixes.
+- [ ] Keep fork changes strictly bounded to security, zero telemetry, non-pluggable host seams, and upstreamable fixes; do not add standalone workflows to the fork, and audit `pnpm run report-fork-diff` quarterly so net non-generated fork code does not grow.
 
 ## Phase 3. Companion Plugin Audit (`dsh-plugins`) and Third-Party Plugins
 
@@ -62,9 +63,11 @@ Standard operating checklist for syncing `seefs001/deepseek-harness` with upstre
 ## Phase 4. Regeneration, Verification Gates, Build, and Local Runtime
 
 - [ ] Regenerate all affected catalogs and path mappings (`gen-tsconfig-paths`, `gen-cordis-catalog`, `gen-client-catalog`, `gen-config-catalog`, `gen-plugin-packages`, and when touched: `gen-cordis-api`, `gen-cordis-inspect-catalog`, `gen-tool-catalog`, `gen-doc-graphs`).
-- [ ] Run repository static, fork, and build gates:
+- [ ] Run repository static, fork, and build gates (note: GitHub Actions stay disabled on the fork; `lefthook.yml` `pre-push` enforces `pnpm run verify-fork` and `pnpm run typecheck` locally):
+  - `pnpm run verify-fork` (plus `pnpm run verify-fork --include-docs` when docs changed)
+  - `pnpm run report-fork-diff`
+  - `pnpm run check:formal-drift` (identify host runtime TLA+ models affected by upstream changes; run `pnpm run check:formal-drift -- --strict` after syncing specs and refreshing `.agents/skills/verify-host-runtime-formal/spec/manifest.json`)
   - `pnpm run typecheck`
-  - `pnpm run verify-fork-auth`
   - `pnpm run verify-cordis-config`
   - `pnpm run verify-tsconfig-paths`
   - `pnpm run verify-client-ui-i18n`

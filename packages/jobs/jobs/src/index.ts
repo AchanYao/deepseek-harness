@@ -16,6 +16,8 @@ import type { JobEvents, JobId, JobOutputRead, JobRead, JobSpec, JobView } from 
 
 export { JobId } from './brand.ts'
 export { JOB_ERROR_CODES, JobError, type JobErrorCode } from './error.ts'
+export { tryGetDaemonJobsDispatcher } from './daemon-dispatch.ts'
+export type { DaemonJobsRegistryLookup, RemoteDaemonJobsDispatcher } from './daemon-dispatch.ts'
 export type {
   JobAppendOptions,
   JobChannel,

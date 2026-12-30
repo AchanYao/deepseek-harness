@@ -46,7 +46,7 @@
   cursor: default;
 }
 
-/* The composer hides both kinds of text when the controls no longer fit. */
+/* The composer hides the effort caption first, then both text spans when controls no longer fit. */
 .triggerLabel,
 .triggerCaption {
   display: var(--dsh-composer-model-text-display, block);
@@ -54,6 +54,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.triggerCaption {
+  display: var(--dsh-composer-model-caption-display, var(--dsh-composer-model-text-display, block));
 }
 
 /* Shorten the effort before the model name. */

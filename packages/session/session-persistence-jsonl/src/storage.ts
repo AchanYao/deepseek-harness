@@ -94,6 +94,8 @@ export class JsonlSessionHandle implements SessionHandle {
   /** Set when a drain failed; the automatic timer stays quiet until the next drain. */
   private drainPaused = false
   private draining: Promise<void> | undefined
+  /** Set once `close()` exits its drain loop and stops accepting routed live writes. */
+  private liveClosed = false
 
   constructor(
     private readonly storage: JsonlHandleStorage,
@@ -243,6 +245,10 @@ export class JsonlSessionHandle implements SessionHandle {
         await this.chain
         if (this.buffered.length === 0) break
       }
+      // Stop accepting routed live writes and cancel any armed timer before
+      // awaiting final chain settlement and releasing the kernel write lock.
+      this.liveClosed = true
+      this.clearBatchTimer()
       // After a drain failure the chain may still hold in-flight mutations.
       await this.chain
       // Free the in-process claim no matter how the kernel-lock release
@@ -252,8 +258,10 @@ export class JsonlSessionHandle implements SessionHandle {
       if (drainFailure !== undefined) {
         failures.push(drainFailure instanceof Error ? drainFailure : new Error(errorChain(drainFailure)))
       }
+      const lease = this.lease
+      this.lease = undefined
       try {
-        await this.lease?.release()
+        await lease?.release()
       } catch (releaseFailure: unknown) {
         /* v8 ignore next -- lock releases reject with Error */
         failures.push(releaseFailure instanceof Error ? releaseFailure : new Error(errorChain(releaseFailure)))
@@ -277,10 +285,12 @@ export class JsonlSessionHandle implements SessionHandle {
    *   (the events stay buffered; the next {@link drainLive} retries loudly).
    */
   enqueueLive(event: SessionEvent, reportBackgroundFailure: (error: unknown) => void): void {
+    if (this.liveClosed) return
     this.buffered.push(structuredClone(event))
-    if (this.batchTimer !== undefined || this.drainPaused) return
+    if (this.closing !== undefined || this.batchTimer !== undefined || this.drainPaused) return
     this.batchTimer = setTimeout(() => {
       this.batchTimer = undefined
+      if (this.liveClosed) return
       this.drainLive().catch(reportBackgroundFailure)
     }, LIVE_WRITE_BATCH_MAX_DELAY_MS)
   }
@@ -296,16 +306,25 @@ export class JsonlSessionHandle implements SessionHandle {
     })
   }
 
+  private isLiveClosed(): boolean {
+    return this.liveClosed
+  }
+
+  private clearBatchTimer(): void {
+    if (this.batchTimer === undefined) return
+    clearTimeout(this.batchTimer)
+    this.batchTimer = undefined
+  }
+
   private async drainBuffered(): Promise<void> {
-    if (this.batchTimer !== undefined) {
-      clearTimeout(this.batchTimer)
-      this.batchTimer = undefined
-    }
+    this.clearBatchTimer()
+    if (this.isLiveClosed()) return
     this.drainPaused = false
-    while (this.buffered.length > 0) {
+    while (!this.isLiveClosed() && this.buffered.length > 0) {
       // Capture inside the chained turn so events landing while an earlier
       // batch writes coalesce into the next one, in order.
       await this.enqueueChain(async () => {
+        if (this.isLiveClosed()) return
         // Only this single-flight drain splices the buffer, so the batch the
         // while-guard saw is still here when the chained turn runs.
         const batch = this.buffered.splice(0)
@@ -355,7 +374,14 @@ export class JsonlSessionHandle implements SessionHandle {
    * materializing session stays exclusively owned across retries.
    */
   private async ensureLease(): Promise<void> {
-    this.lease ??= await this.storage.acquireWriteLease(this.header)
+    if (this.isLiveClosed()) throw new SessionHandleClosedError(this.id, 'append')
+    if (this.lease !== undefined) return
+    const acquired = await this.storage.acquireWriteLease(this.header)
+    if (this.isLiveClosed()) {
+      await acquired.release()
+      throw new SessionHandleClosedError(this.id, 'append')
+    }
+    this.lease = acquired
   }
 
   /** Serialize one operation onto the chain without the closed-handle refusal (drain-from-close). */

@@ -386,7 +386,33 @@ export class ToolExecutionPipeline {
     try {
       const tool = this.capturedDefinition(exec)
       state.bodyInvoked = true
-      const returned = await tool.execute(exec.arguments, exec)
+      const middlewares = this.tools.getMiddlewares(exec)
+      let returned: unknown
+      if (middlewares.length === 0) {
+        returned = await tool.execute(exec.arguments, exec)
+      } else {
+        const mwContext = {
+          sessionId: exec.agent?.session.header.id ?? '',
+          toolName: exec.name,
+          ...(exec.host !== undefined ? { machineId: String(exec.host.id) } : {}),
+          execution: exec,
+        }
+        const invokeAt = async (index: number): Promise<unknown> => {
+          const mw = middlewares[index]
+          if (mw === undefined) {
+            return tool.execute(exec.arguments, exec)
+          }
+          let nextCalled = false
+          return mw(mwContext, async () => {
+            if (nextCalled) {
+              throw new Error(`Tool middleware for "${exec.name}" invoked next() more than once`)
+            }
+            nextCalled = true
+            return invokeAt(index + 1)
+          })
+        }
+        returned = await invokeAt(0)
+      }
       const result = this.createSuccessResult(exec, tool, returned)
       return isAborted(signal)
         ? toolAbortedResult(result)

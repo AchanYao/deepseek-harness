@@ -257,6 +257,31 @@ function retainedProgram(agent: ProgramOwner, name: string, initiallyPending: bo
 }
 
 /**
+ * Whether a resumed or forked session had live state for `toolName` before its
+ * live boundary. Root `run_code` keeps the unconditional cold-resume contract;
+ * secondary PTC tools (such as `cua_run_code`) require an earlier invocation
+ * after any prior reset reminder for the same tool.
+ */
+async function hadRetainedStateBeforeLive(session: Agent['session'], toolName: string): Promise<boolean> {
+  if (session.firstLiveSeq <= 0) return false
+  if (toolName === RUN_CODE_NAME) return true
+  const resetMarker = `fresh persistent PTC environment for \`${toolName}\``
+  const events = await session.readEvents(undefined, session.firstLiveSeq)
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event === undefined) continue
+    if ((event.type === 'tool/call' || event.type === 'tool/ptc-dispatch-start' || event.type === 'tool/ptc-dispatch')
+      && event.data.name === toolName) {
+      return true
+    }
+    if (event.type === 'user/message' && event.data.source.kind === 'ptc-mode') {
+      if (extractTextContent(event.data.content).includes(resetMarker)) return false
+    }
+  }
+  return false
+}
+
+/**
  * Recovery instructions shared by startup, host reset, and runtime invalidation.
  * @param agent - Agent whose environment is empty.
  * @param name - Model-facing program entry.
@@ -365,9 +390,13 @@ export function createRunCodeTransport(
   ctx.on('agent/pre-step', async ({ agent }, next) => {
     const decision = await next()
     if (decision.kind !== 'enter') return decision
-    const state = (agent as ProgramOwner)[retainedPrograms]?.get(toolName)
+    let state = (agent as ProgramOwner)[retainedPrograms]?.get(toolName)
+    if (state === undefined && agent.session.firstLiveSeq > 0) {
+      const hadState = await hadRetainedStateBeforeLive(agent.session, toolName)
+      state = retainedProgram(agent, toolName, hadState)
+    }
     await state?.releasing
-    const pending = state?.pending ?? agent.session.firstLiveSeq > 0
+    const pending = state?.pending ?? false
     if (!pending || !entry.visible(agent) || !getRuntime().retainsState) return decision
     const message = stateResetMessage(agent, toolName)
     retainedProgram(agent, toolName, true).proposed = message.id

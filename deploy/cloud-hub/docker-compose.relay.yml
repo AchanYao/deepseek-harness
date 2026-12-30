@@ -1,0 +1,58 @@
+# Optional Docker Compose overlay adding the standalone zero-DB blind `dsh-relay` service.
+#
+# Combine with the base Cloud Hub stack:
+#   docker compose -f docker-compose.yml -f docker-compose.relay.yml up -d
+# Or run standalone on a dedicated edge VPS (zero database, zero volumes, zero Noise keys):
+#   docker compose -f docker-compose.relay.yml up -d
+
+services:
+  dsh-relay:
+    image: ${DSH_RELAY_IMAGE:-ghcr.io/example/dsh-relay:stable}
+    build:
+      context: ../..
+      dockerfile: deploy/cloud-hub/Dockerfile.relay
+    restart: unless-stopped
+    init: true
+    user: "${DSH_UID:-1000}:${DSH_GID:-1000}"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16M,mode=1777
+    mem_limit: ${DSH_RELAY_MEM_LIMIT:-512m}
+    mem_reservation: ${DSH_RELAY_MEM_RESERVATION:-128m}
+    cpus: ${DSH_RELAY_CPUS:-1.0}
+    pids_limit: 256
+    environment:
+      NODE_ENV: production
+      MALLOC_ARENA_MAX: "2"
+      DSH_RELAY_HOST: ${DSH_RELAY_HOST:-0.0.0.0}
+      DSH_RELAY_PORT: ${DSH_RELAY_PORT:-8443}
+      DSH_RELAY_HIGH_WATER_BYTES: ${DSH_RELAY_HIGH_WATER_BYTES:-262144}
+      DSH_RELAY_LOW_WATER_BYTES: ${DSH_RELAY_LOW_WATER_BYTES:-65536}
+      DSH_RELAY_EVICT_HIGH_RATIO: ${DSH_RELAY_EVICT_HIGH_RATIO:-0.85}
+      DSH_RELAY_RECOVER_LOW_RATIO: ${DSH_RELAY_RECOVER_LOW_RATIO:-0.70}
+    ports:
+      - "${DSH_RELAY_PUBLISH_PORT:-8443}:${DSH_RELAY_PORT:-8443}"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          const port = process.env.DSH_RELAY_PORT || '8443';
+          fetch('http://127.0.0.1:' + port + '/healthz')
+            .then((r) => process.exit(r.status === 200 ? 0 : 1))
+            .catch(() => process.exit(1));
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - dsh_net
+
+networks:
+  dsh_net:
+    driver: bridge
