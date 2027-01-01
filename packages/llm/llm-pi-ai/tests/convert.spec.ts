@@ -779,6 +779,100 @@ describe('toStreamChunks', () => {
     ])
   })
 
+  it.each([
+    {
+      name: 'drops one summary part separator omitted by the authoritative block',
+      deltas: ['first', '\n\n'],
+      content: 'first',
+      expectedDeltas: ['first'],
+    },
+    {
+      name: 'keeps the separator between summary parts',
+      deltas: ['first', '\n\n', 'second', '\n\n'],
+      content: 'first\n\nsecond',
+      expectedDeltas: ['first', '\n\nsecond'],
+    },
+    {
+      name: 'keeps separators split across deltas without flushing on empty delta',
+      deltas: ['first', '\n', '', '\n', 'second', '', '\n\n'],
+      content: 'first\n\nsecond',
+      expectedDeltas: ['first', '\n\nsecond'],
+    },
+    {
+      name: 'flushes trailing newlines retained by the authoritative block',
+      deltas: ['first', '\n\n'],
+      content: 'first\n\n',
+      expectedDeltas: ['first', '\n\n'],
+    },
+    {
+      name: 'flushes only the trailing newline prefix matching the authoritative block',
+      deltas: ['first', '\n\n'],
+      content: 'first\n',
+      expectedDeltas: ['first', '\n'],
+    },
+    {
+      name: 'does not flush trailing newlines before an empty delta or mismatched block-end',
+      deltas: ['first', '\n\n', ''],
+      content: 'other',
+      expectedDeltas: ['first'],
+    },
+  ])('aligns buffered reasoning summary newlines: $name', async ({ deltas, content, expectedDeltas }) => {
+    const chunks = await collect(toStreamChunks(feed(
+      { type: 'thinking_start', contentIndex: 0, partial: assistant() },
+      ...deltas.map(delta => ({ type: 'thinking_delta' as const, contentIndex: 0, delta, partial: assistant() })),
+      { type: 'thinking_end', contentIndex: 0, content, partial: assistant() },
+      { type: 'done', reason: 'stop', message: assistant({ content: [{ type: 'thinking', thinking: content }] }) },
+    )))
+    expect(chunks.filter(chunk => chunk.type === 'reasoning-delta').map(chunk => chunk.text)).toEqual(expectedDeltas)
+    expect(chunks.find(chunk => chunk.type === 'block-end')).toEqual({
+      type: 'block-end', index: 0, block: { type: 'reasoning', text: content },
+    })
+  })
+
+  it.each(['error', 'aborted'] as const)('does not flush pending reasoning newlines on %s before thinking_end', async (stopReason) => {
+    const chunks = await collect(toStreamChunks(feed(
+      { type: 'thinking_start', contentIndex: 0, partial: assistant() },
+      { type: 'thinking_delta', contentIndex: 0, delta: 'first', partial: assistant() },
+      { type: 'thinking_delta', contentIndex: 0, delta: '\n\n', partial: assistant() },
+      { type: 'error', reason: stopReason, error: assistant({ stopReason, errorMessage: 'interrupted' }) },
+    )))
+    expect(chunks.filter(chunk => chunk.type === 'reasoning-delta').map(chunk => chunk.text)).toEqual(['first'])
+    expect(chunks.find(chunk => chunk.type === 'block-end')).toBeUndefined()
+  })
+
+  it('isolates buffered reasoning newlines across interleaved contentIndex values', async () => {
+    const chunks = await collect(toStreamChunks(feed(
+      { type: 'thinking_start', contentIndex: 0, partial: assistant() },
+      { type: 'thinking_start', contentIndex: 1, partial: assistant() },
+      { type: 'thinking_delta', contentIndex: 0, delta: 'a', partial: assistant() },
+      { type: 'thinking_delta', contentIndex: 0, delta: '\n\n', partial: assistant() },
+      { type: 'thinking_delta', contentIndex: 1, delta: 'b', partial: assistant() },
+      { type: 'thinking_delta', contentIndex: 1, delta: '\n\n', partial: assistant() },
+      { type: 'thinking_delta', contentIndex: 0, delta: 'c', partial: assistant() },
+      { type: 'thinking_end', contentIndex: 0, content: 'a\n\nc', partial: assistant() },
+      { type: 'thinking_end', contentIndex: 1, content: 'b\n\n', partial: assistant() },
+      { type: 'done', reason: 'stop', message: assistant() },
+    )))
+    const deltasFor = (index: number) => chunks
+      .filter(chunk => chunk.type === 'reasoning-delta')
+      .filter(chunk => chunk.index === index)
+      .map(chunk => chunk.text)
+    expect(deltasFor(0)).toEqual(['a', '\n\nc'])
+    expect(deltasFor(1)).toEqual(['b', '\n\n'])
+  })
+
+  it('handles long leading newline runs without regex backtracking', async () => {
+    const text = `${'\n'.repeat(20_000)}tail`
+    const chunks = await collect(toStreamChunks(feed(
+      { type: 'thinking_start', contentIndex: 0, partial: assistant() },
+      { type: 'thinking_delta', contentIndex: 0, delta: text, partial: assistant() },
+      { type: 'thinking_delta', contentIndex: 0, delta: '\n\n', partial: assistant() },
+      { type: 'thinking_end', contentIndex: 0, content: text, partial: assistant() },
+      { type: 'done', reason: 'stop', message: assistant({ content: [{ type: 'thinking', thinking: text }] }) },
+    )))
+    expect(chunks.filter(chunk => chunk.type === 'reasoning-delta').map(chunk => chunk.text)).toEqual([text])
+  })
+
   it('maps tool-call events, re-stringifying parsed arguments', async () => {
     const chunks = await collect(toStreamChunks(feed(
       { type: 'toolcall_start', contentIndex: 0, partial: partialWithToolCall },

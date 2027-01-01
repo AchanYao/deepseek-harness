@@ -259,6 +259,10 @@ export async function* toStreamChunks(
   // pi-ai contentIndex ↔ our block index map 1:1 (both count blocks from 0
   // in stream order), but we track ids per index for tool calls.
   const toolIds = new Map<number, { id: string; name: string }>()
+  // OpenAI Responses emits a separator after every reasoning summary part,
+  // including the final part. Hold trailing newlines per block until a later
+  // delta or the authoritative block-end confirms they belong to the content.
+  const reasoningState = new Map<number, { emitted: string; pending: string }>()
   let argumentsError: string | undefined
 
   for await (const event of events) {
@@ -275,14 +279,46 @@ export async function* toStreamChunks(
         yield { type: 'block-end', index: event.contentIndex, block: { type: 'text', text: event.content } }
         break
       case 'thinking_start':
+        reasoningState.set(event.contentIndex, { emitted: '', pending: '' })
         yield { type: 'block-start', index: event.contentIndex, blockType: 'reasoning' }
         break
-      case 'thinking_delta':
-        yield { type: 'reasoning-delta', index: event.contentIndex, text: event.delta }
+      case 'thinking_delta': {
+        const delta = event.delta
+        if (delta === '') break
+        let state = reasoningState.get(event.contentIndex)
+        if (state === undefined) {
+          state = { emitted: '', pending: '' }
+          reasoningState.set(event.contentIndex, state)
+        }
+        let end = delta.length
+        while (end > 0 && delta.charCodeAt(end - 1) === 10) end--
+        if (end === 0) {
+          state.pending += delta
+          break
+        }
+        const visible = state.pending + (end === delta.length ? delta : delta.slice(0, end))
+        state.pending = end === delta.length ? '' : delta.slice(end)
+        state.emitted += visible
+        yield { type: 'reasoning-delta', index: event.contentIndex, text: visible }
         break
-      case 'thinking_end':
+      }
+      case 'thinking_end': {
+        const state = reasoningState.get(event.contentIndex)
+        reasoningState.delete(event.contentIndex)
+        if (state !== undefined && state.pending.length > 0 && event.content.startsWith(state.emitted)) {
+          const remaining = event.content.slice(state.emitted.length)
+          const maxLen = Math.min(state.pending.length, remaining.length)
+          let flushLen = 0
+          while (flushLen < maxLen && state.pending.charCodeAt(flushLen) === remaining.charCodeAt(flushLen)) {
+            flushLen++
+          }
+          if (flushLen > 0) {
+            yield { type: 'reasoning-delta', index: event.contentIndex, text: state.pending.slice(0, flushLen) }
+          }
+        }
         yield { type: 'block-end', index: event.contentIndex, block: { type: 'reasoning', text: event.content } }
         break
+      }
       case 'toolcall_start': {
         // The id/name live on the partial's content at this index.
         const partial = event.partial.content[event.contentIndex]

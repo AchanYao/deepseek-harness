@@ -41,6 +41,47 @@ async function collect(events: AsyncIterable<AssistantMessageEvent>): Promise<{ 
 const context = normalizeContext({ messages: [{ role: 'user', content: 'hi', timestamp: 0 }] })
 
 describe('streamed tool-call arguments', () => {
+  it.each([
+    {
+      name: 'single part',
+      parts: ['first'],
+      expectedDeltas: ['first'],
+      expectedFinal: 'first',
+    },
+    {
+      name: 'multiple parts',
+      parts: ['first', 'second'],
+      expectedDeltas: ['first', '\n\nsecond'],
+      expectedFinal: 'first\n\nsecond',
+    },
+  ])('aligns Responses reasoning summary separators: $name', async ({ parts, expectedDeltas, expectedFinal }) => {
+    const reasoning = {
+      type: 'reasoning', id: 'reason_1', summary: parts.map(text => ({ type: 'summary_text', text })),
+    }
+    const server = await mockServer([{ events: [
+      JSON.stringify({ type: 'response.created', response: { id: 'resp_reasoning' } }),
+      JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'reason_1', summary: [] } }),
+      ...parts.flatMap((text, summary_index) => [
+        JSON.stringify({ type: 'response.reasoning_summary_text.delta', output_index: 0, summary_index, delta: text }),
+        JSON.stringify({ type: 'response.reasoning_summary_part.done', output_index: 0, summary_index }),
+      ]),
+      JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: reasoning }),
+      JSON.stringify({ type: 'response.completed', response: {
+        id: 'resp_reasoning', status: 'completed', output: [reasoning], usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+      } }),
+    ] }])
+    const chunks = toStreamChunks(streamResponses(model('openai-responses', server.url), context, { apiKey: 'test-key' }))
+    const reasoningDeltas: string[] = []
+    let final: string | undefined
+    for await (const chunk of chunks) {
+      if (chunk.type === 'reasoning-delta') reasoningDeltas.push(chunk.text)
+      if (chunk.type === 'block-end' && chunk.block.type === 'reasoning') final = chunk.block.text
+    }
+    expect(reasoningDeltas).toEqual(expectedDeltas)
+    expect(final).toBe(expectedFinal)
+    expect(final?.startsWith(reasoningDeltas.join(''))).toBe(true)
+  })
+
   it('preserves an empty Responses message after parallel tool calls with its replay metadata', async () => {
     const calls = [0, 1, 2].map(index => ({ type: 'function_call', call_id: `call_${index}`, id: `item_${index}`, name: 'read', arguments: '{}' }))
     const empty = { type: 'message', id: 'message_empty', role: 'assistant', content: [{ type: 'output_text', text: '', annotations: [] }] }
