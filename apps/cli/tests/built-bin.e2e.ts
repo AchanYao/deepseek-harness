@@ -660,7 +660,7 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
           PATH: process.env.PATH,
           SystemRoot: process.env.SystemRoot,
           HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home,
-          DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1', DSH_PERMISSION_MODE: 'danger-full-access',
+          DSH_HOME: home, DSH_PERMISSION_MODE: 'danger-full-access',
           DEEPSEEK_API_KEY: 'built-stream-fixture-key', DEEPSEEK_BASE_URL: `http://127.0.0.1:${address.port}`,
         },
       })
@@ -736,7 +736,7 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
     }
   }, SPAWN_TIMEOUT_MS + 30_000)
 
-  it('runs the headless profile through its app-owned task positional', async () => {
+  it.each(['default', 'native'] as const)('runs the built headless profile with %s tools', async (mode) => {
     const apiKey = 'built-dsh-headless-key'
     const server = await startMockLlmServer({
       sequence: ['reasoning_success'],
@@ -746,7 +746,8 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
     })
     const home = mkdtempSync(join(tmpdir(), 'dsh-built-headless-'))
     try {
-      const result = await runBuiltBin(['--profile', 'headless', 'answer', 'from', 'the', 'published', 'entry'], {
+      const patches = mode === 'native' ? ['--patch', join(repoRoot, 'apps/cli/config/examples/native.patch.yml')] : []
+      const result = await runBuiltBin(['--profile', 'headless', ...patches, 'answer', 'from', 'the', 'published', 'entry'], {
         DSH_HOME: home,
         DSH_TELEMETRY_DISABLED: '1',
         DEEPSEEK_API_KEY: apiKey,
@@ -755,9 +756,18 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
       expect(result.code, result.stderr).toBe(0)
       expect(result.stdout).toBe('published headless profile reached the mock')
       expect(result.stderr).toBe('dsh: reasoning:\nInspecting the published entry.')
-      expect(server.requests.length).toBeGreaterThan(0)
       expect(server.requests.every(request => request.path === '/v1/messages')).toBe(true)
-      expect(JSON.stringify(server.requests.map(request => request.body))).toContain('answer from the published entry')
+      // The background title request has no tools and may arrive before the task.
+      const task = server.requests.find(({ body }) => typeof body === 'object' && body !== null
+        && 'tools' in body && Array.isArray(body.tools) && body.tools.length > 0)?.body
+      expect(JSON.stringify(task)).toContain('answer from the published entry')
+      if (mode === 'default') {
+        expect(task).toMatchObject({ tools: [{ name: 'run_code' }] })
+        expect(JSON.stringify(task)).toContain('tools.read')
+      } else {
+        expect(task).toHaveProperty('tools', expect.arrayContaining([expect.objectContaining({ name: 'read' })]))
+        expect(task).not.toHaveProperty('tools', expect.arrayContaining([expect.objectContaining({ name: 'run_code' })]))
+      }
     } finally {
       await server.close()
       rmSync(home, { recursive: true, force: true })

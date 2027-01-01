@@ -157,10 +157,11 @@ export class RecentSessionViews {
   }
 }
 
-/** Whether a left Session may be kept: it is listed, not blank, and not archived. */
+/** Whether a left Session may be kept: it is listed, not blank, not archived, and not being deleted. */
 function isEligible(sessionId: SessionId, byId: SessionListState['byId'], workspaces: WorkspaceSnapshot): boolean {
   const row = byId[sessionId]
   return row !== undefined && !row.blank && !workspaces.archivedSessionIds.includes(sessionId)
+    && !workspaces.deletingSessionIds.includes(sessionId)
 }
 
 /** Whether a Session actively runs or awaits immediate user input. */

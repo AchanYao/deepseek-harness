@@ -7,8 +7,7 @@ import { watch as nativeWatch } from 'node:fs'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { PassThrough } from 'node:stream'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -16,8 +15,7 @@ import TypertGateway from '@deepseek-ai/dsh-api-gateway'
 import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
 import { ConnectionAuthentication, HostConnectionService, Peer } from '@deepseek-ai/dsh-client-connection'
 import { createWebConnectionRpc } from '@deepseek-ai/dsh-client-connection/src/client/rpc.ts'
-import ExecHostRegistry, { type ExecHostTransport } from '@deepseek-ai/dsh-exec-host'
-import { serveConnection } from '@deepseek-ai/dsh-exec-host/src/daemon.ts'
+import ExecHostRegistry from '@deepseek-ai/dsh-exec-host'
 import { LocalFileSystem } from '@deepseek-ai/dsh-fs-local'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import SessionStore from '@deepseek-ai/dsh-session-store'
@@ -35,6 +33,7 @@ import WorkspaceFiles, {
   type WorkspaceFileWatchFrame,
   type WorkspaceLocation,
 } from '../src/index.ts'
+import { inProcessTransport } from './harness.ts'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface PrincipalMap {
@@ -44,30 +43,6 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
 }
 
 const GUEST_PRINCIPAL: Principal = { kind: 'dual-host-guest', id: 'outsider' }
-
-/** In-process exec-host daemon serving real filesystem and ripgrep commands over a pair of pipes. */
-function inProcessTransport(ripgrep?: string): ExecHostTransport {
-  return {
-    open() {
-      const toDaemon = new PassThrough()
-      const toHost = new PassThrough()
-      const ended = serveConnection({
-        input: toDaemon,
-        output: toHost,
-        mechanisms: ['transport'],
-        authTimeoutMs: 5000,
-        ...(ripgrep === undefined ? {} : { ripgrep }),
-      })
-      return Promise.resolve({
-        input: toHost,
-        output: toDaemon,
-        security: { kind: 'authenticated-transport' },
-        ended,
-        close: () => { toDaemon.end() },
-      })
-    },
-  }
-}
 
 describe('single Session with dual host (local + dev-01) and multi-dir roots through real Gateway and daemon', () => {
   let root: string
@@ -114,22 +89,22 @@ describe('single Session with dual host (local + dev-01) and multi-dir roots thr
     await writeFile(join(forbiddenRoot, 'secret.txt'), 'TOP SECRET\n', 'utf8')
 
     ctx = new Context()
-    await ctx.plugin(LocalFileSystem, { cwd: localRoot })
+    await ctx.use(LocalFileSystem, { cwd: localRoot })
     ctx.provide('sandboxPolicy', {
       workspaceRoot: localRoot,
       resolve: () => ({ mode: 'workspace-write', workspaceRoot: localRoot }),
     } as never)
-    await ctx.plugin(SessionStore)
-    await ctx.plugin(MemorySessionDataService)
-    await ctx.plugin(TypertRegistry)
-    await ctx.plugin(RemoteAccessService)
-    await ctx.plugin(TypertGateway)
-    await ctx.plugin((scope) => {
+    await ctx.use(SessionStore)
+    await ctx.use(MemorySessionDataService)
+    await ctx.use(TypertRegistry)
+    await ctx.use(RemoteAccessService)
+    await ctx.use(TypertGateway)
+    await ctx.use((scope) => {
       new ConnectionAuthentication(scope)
       new HostConnectionService(scope, [])
     })
     const rgPath = await resolveRgPath().catch(() => undefined)
-    await ctx.plugin(ExecHostRegistry, {
+    await ctx.use(ExecHostRegistry, {
       maxFrameBytes: 64 * 1024,
       maxMessageBytes: 1024 * 1024,
       maxPending: 8,
@@ -149,7 +124,7 @@ describe('single Session with dual host (local + dev-01) and multi-dir roots thr
       { handle: ctx.execHosts.handle('local'), displayName: 'exec-local' },
       inProcessTransport(rgPath),
     ))
-    await ctx.plugin(WorkspaceFiles, {
+    await ctx.use(WorkspaceFiles, {
       maxBytes: 1024 * 1024,
       maxFileBytes: 1024 * 1024,
       maxLines: 5000,
@@ -276,6 +251,32 @@ describe('single Session with dual host (local + dev-01) and multi-dir roots thr
     await mkdir(join(ordersRoot, 'nested'))
     await expect(files.list(scope, { hostId: 'dev-01', path: join(ordersRoot, 'nested') }, signal))
       .resolves.toMatchObject({ path: 'nested' })
+  })
+
+  it('writes on the addressed host only, and refuses stale versions and unauthorized hosts', async () => {
+    const scope: WorkspaceFileScope = { sessionId, roots: [
+      { host: { kind: 'local' }, rootDir: localRoot },
+      { host: { kind: 'exec-host', id: 'dev-01' }, rootDir: ordersRoot },
+    ] }
+    const file = { hostId: 'dev-01', path: join(ordersRoot, 'write.txt') }
+    const files = ctx.workspaceFiles
+    const signal = new AbortController().signal
+    const localWrite = vi.spyOn(ctx.fs, 'writeBytes')
+    try {
+      await writeFile(file.path, 'previous')
+      const { version: baseVersion } = await files.stat(scope, file, signal)
+      const data = Uint8Array.from([0, 0xff, 0x80, 0x0a])
+      const encoded = Buffer.from(data).toString('base64')
+      const written = await files.writeBytes(scope, file, encoded, { kind: 'replace', baseVersion }, signal)
+      await expect(files.readBytes(scope, file, {}, signal)).resolves.toMatchObject({ data, version: written.version })
+      await expect(files.writeBytes(scope, file, '', { kind: 'replace', baseVersion }, signal))
+        .rejects.toMatchObject({ code: 'workspace-file/conflict' })
+      await expect(files.writeBytes(scope, { ...file, hostId: 'unknown' }, '', { kind: 'create' }, signal))
+        .rejects.toMatchObject({ code: 'workspace-file/host-not-authorized' })
+      expect(localWrite).not.toHaveBeenCalled()
+    } finally {
+      localWrite.mockRestore()
+    }
   })
 
   it('serves parallel read/stat on local and dev-01 under one sessionId and refuses relative paths, unauthorized hosts, and guests', async () => {

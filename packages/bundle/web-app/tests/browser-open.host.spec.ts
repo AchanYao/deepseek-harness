@@ -72,7 +72,7 @@ it('opens its clean non-tokenized URL and renders the authenticated page only af
   const config = join(root, 'cordis.yml')
   await writeFile(config, rows.map(row => `- ${JSON.stringify({ ...row, name: `cordis:${row.name}` })}`).join('\n') + '\n')
   ctx.baseUrl = pathToFileURL(root).href + '/'
-  await ctx.plugin(Loader)
+  await ctx.use(Loader)
   Object.assign(ctx.loader.builtins, {
     include: Include, webserver: WebServer, credentials: LocalCredentials,
     connection: Connection, 'session-auth': SessionAuth, frontend: FrontendStatic,

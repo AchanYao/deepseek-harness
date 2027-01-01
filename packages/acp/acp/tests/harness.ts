@@ -220,9 +220,9 @@ export interface BridgeHarness {
   closeClientTransport: () => Promise<void>
   abortClientTransport: () => Promise<void>
   sendClientLine: (line: string) => Promise<void>
-  acpFiber: Awaited<ReturnType<Context['plugin']>>
+  acpFiber: ReturnType<Context['use']>
   /** The AgentLoop fiber, so a test can reload the loop out from under the bridge. */
-  loopFiber: Awaited<ReturnType<Context['plugin']>>
+  loopFiber: ReturnType<Context['use']>
   dispose: () => Promise<void>
 }
 
@@ -246,12 +246,13 @@ export async function makeBridgeHarness(options: {
   const ownsPersistenceRoot = options.persistenceRoot === undefined
   const persistenceRoot = options.persistenceRoot ?? await mkdtemp(join(tmpdir(), 'dsh-acp-test-'))
   await mountAgentLoopTestDependencies(ctx, { systemPrompt: { personaPrefix: options.persona ?? '' } })
-  await ctx.plugin(JsonlSessionPersistence, { root: persistenceRoot, compression: 'none' })
-  await ctx.plugin(TokenMeter)
-  if (options.attachments !== false) await ctx.plugin(MemoryAttachmentStore)
-  const loopFiber = await ctx.plugin(AgentLoop, {})
+  await ctx.use(JsonlSessionPersistence, { root: persistenceRoot, compression: 'none' })
+  await ctx.use(TokenMeter)
+  if (options.attachments !== false) await ctx.use(MemoryAttachmentStore)
+  const loopFiber = ctx.use(AgentLoop, {})
+  await loopFiber
   if (options.permissions === true) {
-    await ctx.plugin(ApprovalService, { policy: 'ask' })
+    await ctx.use(ApprovalService, { policy: 'ask' })
     // Policy enforcement only reads the executor's mode; the fixtures never run a command.
     ctx.provide('shell', {
       sandboxMode: 'workspace-write',
@@ -259,7 +260,7 @@ export async function makeBridgeHarness(options: {
       run() { throw new Error('ACP mode fixtures do not run shell commands') },
       start() { throw new Error('ACP mode fixtures do not start shell commands') },
     })
-    await ctx.plugin(PermissionPresetService, {
+    await ctx.use(PermissionPresetService, {
       presets: {
         'read-only': { sandbox: 'read-only', approval: 'ask' },
         'workspace-write': { sandbox: 'workspace-write', approval: 'ask' },
@@ -333,11 +334,12 @@ export async function makeBridgeHarness(options: {
   const config = { stream: agentStream, ...options.config } as AcpConfig
   if (!(options.config && 'provider' in options.config)) config.provider = 'mock'
   if (!(options.config && 'model' in options.config)) config.model = 'mock'
-  harness.acpFiber = await ctx.plugin({
+  harness.acpFiber = ctx.use({
     name: 'acp-test',
     inject: [...AcpPlugin.inject],
     apply: (inner: Context) => { AcpPlugin.apply(inner, config) },
   })
+  await harness.acpFiber
   const clientConnection = clientApp.connect(clientStream)
   const client = clientConnection.agent
   harness.client = {

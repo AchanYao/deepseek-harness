@@ -34,15 +34,15 @@ declare module '@deepseek-ai/dsh-llm/types' {
 
 async function harness(adapter: MockAdapter, maxParallelToolCalls?: number) {
   const ctx = new Context()
-  await ctx.plugin(LlmRuntime)
-  await ctx.plugin(SessionStore)
-  await ctx.plugin(PersistedSessionDataService)
-  await ctx.plugin(SessionProjectionRegistry)
-  await ctx.plugin(SystemPrompt, { personaPrefix: '' })
-  await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolRegistry)
-  await ctx.plugin(AgentRegistry)
-  await ctx.plugin(AgentLoop, {
+  await ctx.use(LlmRuntime)
+  await ctx.use(SessionStore)
+  await ctx.use(PersistedSessionDataService)
+  await ctx.use(SessionProjectionRegistry)
+  await ctx.use(SystemPrompt, { personaPrefix: '' })
+  await ctx.use(ToolRuntime)
+  await ctx.use(NativeToolRegistry)
+  await ctx.use(AgentRegistry)
+  await ctx.use(AgentLoop, {
     ...maxParallelToolCalls === undefined ? {} : { maxParallelToolCalls },
   })
   ctx.llm.registerAdapter(['mock'], adapter)
@@ -387,15 +387,15 @@ describe('tool-call scheduler: rolling pool honors maxParallelToolCalls', () => 
       textResponse('done'),
     ])
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
-    await ctx.plugin(SessionStore)
-    await ctx.plugin(PersistedSessionDataService)
-    await ctx.plugin(SessionProjectionRegistry)
-    await ctx.plugin(SystemPrompt, { personaPrefix: '' })
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolRegistry)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(AgentLoop, { maxParallelToolCalls: 1 })
+    await ctx.use(LlmRuntime)
+    await ctx.use(SessionStore)
+    await ctx.use(PersistedSessionDataService)
+    await ctx.use(SessionProjectionRegistry)
+    await ctx.use(SystemPrompt, { personaPrefix: '' })
+    await ctx.use(ToolRuntime)
+    await ctx.use(NativeToolRegistry)
+    await ctx.use(AgentRegistry)
+    await ctx.use(AgentLoop, { maxParallelToolCalls: 1 })
     ctx.llm.registerAdapter(['mock'], adapter)
     const gated = gatedParallelTool('p')
     ctx.tools.register(gated.tool)
@@ -787,8 +787,8 @@ describe('tool-call scheduler: failure quiescence', () => {
     const recoveryFailure = new Error('recovery result rejected')
     restoreStagesAfterTest()
     vi.spyOn(pipelineStages, 'prepare').mockImplementation(() => { throw failure })
-    ctx.on('internal/dispatch', (_mode, name, args) => {
-      if (name === 'session/event' && (args[1] as SessionEvent).type === 'tool/result') throw recoveryFailure
+    ctx.on('session/before-append', (_session, event) => {
+      if (event.type === 'tool/result') return recoveryFailure
     })
     const errors: unknown[] = []
     ctx.on('agent/error', ({ error }) => { errors.push(error) })
@@ -801,9 +801,7 @@ describe('tool-call scheduler: failure quiescence', () => {
     expect(errors[0]).toBeInstanceOf(AggregateError)
     const schedulerError = errors[0] as AggregateError
     expect(schedulerError).toMatchObject({ cause: failure })
-    expect(schedulerError.errors[0]).toBe(failure)
-    expect(schedulerError.errors[1]).toBeInstanceOf(AggregateError)
-    expect((schedulerError.errors[1] as AggregateError).errors).toEqual([recoveryFailure])
+    expect(schedulerError.errors).toEqual([failure, recoveryFailure])
     expect(events(agent).filter(event => event.type === 'tool/result')).toEqual([])
     expect(events(agent).at(-1)).toMatchObject({ data: { reason: { kind: 'error', error: { code: 'UNKNOWN' } } } })
   })
@@ -954,17 +952,18 @@ describe('PTC mode native-tool denial through the agent loop', () => {
 
   async function ptcModeHarness(adapter: MockAdapter) {
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
-    await ctx.plugin(SessionStore)
-    await ctx.plugin(PersistedSessionDataService)
-    await ctx.plugin(SessionProjectionRegistry)
-    await ctx.plugin(SystemPrompt, { personaPrefix: '' })
-    await ctx.plugin(ToolRuntime)
-    await ctx.plugin(PtcToolRegistry)
+    await ctx.use(LlmRuntime)
+    await ctx.use(SessionStore)
+    await ctx.use(PersistedSessionDataService)
+    await ctx.use(SessionProjectionRegistry)
+    await ctx.use(SystemPrompt, { personaPrefix: '' })
+    await ctx.use(ToolRuntime)
+    const ptcRegistry = ctx.use(PtcToolRegistry)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- FakePtcRuntime is an internal test helper with an opaque type shape
-    await ctx.plugin(FakePtcRuntime as any)
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(AgentLoop, {})
+    await ctx.use(FakePtcRuntime as any)
+    await ptcRegistry
+    await ctx.use(AgentRegistry)
+    await ctx.use(AgentLoop, {})
     ctx.llm.registerAdapter(['mock'], adapter)
     return ctx
   }

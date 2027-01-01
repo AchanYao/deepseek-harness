@@ -1639,11 +1639,12 @@ describe('plugin registration and config', () => {
   it('registers the deepseek provider and unregisters on dispose (HMR safety)', async () => {
     const server = await mockServer([])
     const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
-    await ctx.plugin(DeepSeekAuth)
-    const fiber = await ctx.plugin(LlmDeepSeek, {
+    await ctx.use(LlmRuntime)
+    await ctx.use(DeepSeekAuth)
+    const fiber = ctx.use(LlmDeepSeek, {
       baseURL: server.url,
     })
+    await fiber
     expect(ctx.llm.listProviders()).toEqual([{ id: 'deepseek-official', name: 'DeepSeek API' }])
     expect(ctx.llm.listConfigurableProviders()).toEqual([{
       provider: 'deepseek-official',

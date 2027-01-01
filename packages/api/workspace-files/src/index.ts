@@ -1,5 +1,5 @@
 /**
- * Exposes read-only workspace previews, listings, searches and changes over local or remote
+ * Exposes workspace previews, conditional file writes, listings, searches and changes over local or remote
  * execution hosts. Every RPC resolves the Session's authorized `(host, rootDir)` bindings through
  * the single `workspaceFileScope` lookup and addresses files or directories via `WorkspaceLocation`.
  * Single-file operations require an authorized host and absolute path (except `readBytes` with an
@@ -8,13 +8,14 @@
  * @see [Addressing and paths](../README.md#addressing-and-paths)
  */
 
+import { Buffer } from 'node:buffer'
 import { posix, win32 } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { ExecHostHandle, ExecHostRegistry } from '@deepseek-ai/dsh-exec-host'
 import type {} from '@deepseek-ai/dsh-fs'
-import type { FileSystem, FsDirEntry, FsInfo, FsTarget } from '@deepseek-ai/dsh-fs'
-import { ExecHostFiles } from '@deepseek-ai/dsh-fs-exec-host'
+import type { FileSystem, FsDirEntry, FsInfo, FsTarget, FsVersion, FsWriteIntent } from '@deepseek-ai/dsh-fs'
+import { ExecHostFiles, type ExecHostFileOperations } from '@deepseek-ai/dsh-fs-exec-host'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import type {} from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -23,7 +24,7 @@ import { WorkspaceChangeFeed } from './changes.ts'
 import { DesktopFiles } from './desktop-files.ts'
 import {
   authorizeLocation, NUL, resolveWorkspaceFileScope,
-  type WorkspaceFileHost, type WorkspaceFileScope,
+  type WorkspaceFileHost, type WorkspaceFileScope, type WorkspaceRootBinding,
 } from './scope-auth.ts'
 import {
   execHostSearchResultSchema, execHostWorkspaceSearch, searchWorkspace, searchWorkspaceRemote,
@@ -32,6 +33,7 @@ import {
 import type {
   WorkspaceByteRange,
   WorkspaceByteReadOptions,
+  WorkspaceByteWriteOptions,
   WorkspaceDirectoryEntry,
   WorkspaceDirectoryListing,
   WorkspaceFileBytes,
@@ -73,7 +75,7 @@ export interface Config {
    * way. The file itself has no size cap: a caller pages through it.
    */
   readonly maxBytes: number
-  /** Inclusive byte cap on a complete-file read; larger files are refused, never truncated. */
+  /** Inclusive byte cap on a complete-file read or write; larger files are refused, never truncated. */
   readonly maxFileBytes: number
   /** Default and largest page size in lines; a request asking for more is refused. */
   readonly maxLines: number
@@ -83,17 +85,21 @@ export interface Config {
   readonly search: SearchLimits
 }
 
-/** Narrow read-only file operations shared by local `ctx.fs` and `ExecHostFiles.files(handle)`. */
-type ReadOnlyFileOperations = Pick<
+/** File operations shared by local `ctx.fs` and `ExecHostFiles.files(handle)`. */
+type WorkspaceFileOperations = Pick<
   FileSystem,
-  'resolve' | 'processPath' | 'stat' | 'lstat' | 'streamText' | 'readBytes' | 'readByteRange' | 'listDir'
+  'resolve' | 'processPath' | 'stat' | 'lstat' | 'streamText' | 'readBytes' | 'readByteRange' | 'writeBytes' | 'listDir'
 >
 
 /** Resolved filesystem access for one authorized host: local `ctx.fs` or a remote execution host. */
 interface HostAccess {
-  readonly fs: ReadOnlyFileOperations
-  /** The execution host's message limit and listing runner; absent for the local filesystem. */
-  readonly remote?: { readonly maxMessageBytes: number; readonly search: RunRemoteListing }
+  readonly fs: WorkspaceFileOperations
+  /** The execution host's file operations, message limit, and listing runner; absent for the local filesystem. */
+  readonly remote?: {
+    readonly files: ExecHostFileOperations
+    readonly maxMessageBytes: number
+    readonly search: RunRemoteListing
+  }
 }
 
 /** One page cut from a decoded text stream. */
@@ -177,7 +183,7 @@ function directoryEntry(child: FsDirEntry): WorkspaceDirectoryEntry {
   }
 }
 
-/** Host Remote file reads and workspace directory observations over local or remote execution hosts. */
+/** Host Remote file reads, conditional writes, and workspace directory observations over local or remote execution hosts. */
 export class WorkspaceFiles extends TypertRemoteService {
   static inject = ['fs', 'sandboxPolicy', 'sessions', 'typert']
 
@@ -209,7 +215,7 @@ export class WorkspaceFiles extends TypertRemoteService {
    */
   constructor(ctx: Context, private readonly config: Config) {
     super(ctx, 'workspaceFiles')
-    ctx.plugin(DesktopFiles, config)
+    ctx.use(DesktopFiles, config)
     this.feed = new WorkspaceChangeFeed(ctx)
     ctx.inject(['execHosts'], (scope) => {
       this.execHost = {
@@ -322,6 +328,128 @@ export class WorkspaceFiles extends TypertRemoteService {
       })
       return { ...this.statOf(access, target, info), offset: 0, data, eof: true }
     }, pathField)
+  }
+
+  /**
+   * Read one regular file's complete bytes on the host authorized for `location.hostId`, chunking
+   * remote reads to fit the exec-host message limit and rejecting mid-read changes with
+   * `workspace-file/changed`. Host services such as Office conversion use this instead of the
+   * Remote methods, whose wire caps bound a single response.
+   * @param workspaceFileScope - authorized Session roots resolved at the lookup gate.
+   * @param location - target host and absolute file path.
+   * @param maxBytes - inclusive byte cap; exceeding it rejects with `workspace-file/too-large`.
+   * @param signal - cancels the active read and prevents subsequent range requests.
+   * @returns the file's absolute path, version at the preceding stat, and complete bytes.
+   */
+  async readFileBytes(
+    workspaceFileScope: WorkspaceFileScope,
+    location: WorkspaceLocation,
+    maxBytes: number,
+    signal: AbortSignal,
+  ): Promise<{ readonly absolutePath: string; readonly version: string; readonly data: Uint8Array }> {
+    return this.withAuthorizedFile(workspaceFileScope, location, async (access) => {
+      const { target, info } = await this.locateFile(access, location.path, signal)
+      const absolutePath = access.fs.processPath(target)
+      const tooLarge = (cause?: unknown): RemoteError => new RemoteError(
+        'workspace-file/too-large', `"${location.path}" exceeds the ${maxBytes} byte cap`, { path: location.path, limit: maxBytes }, { cause },
+      )
+      if (info.size !== undefined && info.size > maxBytes) throw tooLarge()
+      const refuseTooLarge = (cause: unknown): never => { throw hasErrorCode(cause, 'FS_TOO_LARGE') ? tooLarge(cause) : cause }
+      const { remote } = access
+      if (remote === undefined) {
+        const data = await access.fs.readBytes(target, signal, maxBytes).catch(refuseTooLarge)
+        return { absolutePath, version: info.version, data }
+      }
+      const chunks: Uint8Array[] = []
+      let offset = 0
+      let ended = false
+      while (!ended) {
+        // Reading one byte past the cap detects an oversized file whose stat omits its size.
+        const length = effectiveCap(maxBytes - offset + 1, access)
+        const part = await remote.files.readByteRange(target, { offset, length }, signal).catch(refuseTooLarge)
+        signal.throwIfAborted()
+        offset += part.length
+        if (offset > maxBytes) throw tooLarge()
+        chunks.push(part)
+        ended = part.length < length
+      }
+      const changed = (cause?: unknown): RemoteError => new RemoteError(
+        'workspace-file/changed', `"${location.path}" changed while reading`, { path: location.path }, { cause },
+      )
+      let after: { target: FsTarget; info: FsInfo }
+      try {
+        after = await this.locateFile(access, location.path, signal)
+      } catch (cause: unknown) {
+        if (cause instanceof RemoteError && (cause.code === 'workspace-file/not-found' || cause.code === 'workspace-file/not-regular-file')) {
+          throw changed(cause)
+        }
+        throw cause
+      }
+      if (access.fs.processPath(after.target) !== absolutePath
+        || after.info.version !== info.version
+        || (info.size !== undefined && offset !== info.size)) {
+        throw changed()
+      }
+      const [first] = chunks
+      const data = first !== undefined && chunks.length === 1 ? first : Buffer.concat(chunks, offset)
+      return { absolutePath, version: info.version, data }
+    })
+  }
+
+  /**
+   * Atomically create or replace one regular file with exact bytes. A `create` write takes place only while nothing
+   * exists at the path, and a `replace` write only while the file still has `options.baseVersion`; otherwise it fails
+   * with `workspace-file/conflict` and leaves the disk unchanged. Directories, symlinks, and content above
+   * `maxFileBytes` are refused. The Session's sandbox mode confines its Agent, not the user, so it does not apply here.
+   * @param workspaceFileScope - authorized Session roots resolved at the lookup gate.
+   * @param location - target host and absolute file path.
+   * @param data - canonical base64 encoding of the complete new content.
+   * @param options - whether to create a missing file or replace `baseVersion`.
+   * @param signal - caller cancellation.
+   * @returns the written file's absolute path, version, and byte size.
+   */
+  @Remote
+  async writeBytes(
+    workspaceFileScope: WorkspaceFileScope,
+    location: WorkspaceLocation,
+    data: string,
+    options: WorkspaceByteWriteOptions,
+    signal: AbortSignal,
+  ): Promise<WorkspaceFileStat> {
+    const { path } = location
+    const host = authorizeLocation(workspaceFileScope, location)
+    const { rootDir } = workspaceFileScope.roots.find(root => root.host === host) as WorkspaceRootBinding
+    const bytes = Buffer.from(data, 'base64')
+    // `Buffer.from` skips characters outside the alphabet, which would store other bytes than the caller sent.
+    if (bytes.toString('base64') !== data) {
+      throw new RemoteError('gateway/bad-request', 'data must be canonical base64', {})
+    }
+    return this.withHostAccess(host, async (access) => {
+      const limit = effectiveCap(this.config.maxFileBytes, access)
+      if (bytes.byteLength > limit) {
+        throw new RemoteError('workspace-file/too-large', `"${path}" exceeds the ${limit} byte limit`, { path, limit })
+      }
+      const entry = await access.fs.lstat(path, undefined, signal)
+      if (entry !== undefined && entry.type !== 'file') {
+        throw new RemoteError('workspace-file/not-regular-file', `"${path}" is a ${entry.type}`, { path, kind: entry.type })
+      }
+      const expected = writeIntentOf(options)
+      try {
+        const target = await access.fs.resolve(path, { signal })
+        const { version } = await access.fs.writeBytes(
+          target, bytes, { createMode: 0o600, expected }, signal, { mode: 'danger-full-access', workspaceRoot: rootDir },
+        )
+        return { absolutePath: access.fs.processPath(target), version, bytes: bytes.byteLength }
+      } catch (cause: unknown) {
+        if (hasErrorCode(cause, 'FS_STALE_VERSION') || hasErrorCode(cause, 'FS_NOT_OBSERVED')) {
+          throw new RemoteError('workspace-file/conflict', `"${path}" changed on disk`, { path }, { cause })
+        }
+        if (hasErrorCode(cause, 'FS_NOT_FOUND')) {
+          throw new RemoteError('workspace-file/not-found', `no entry at "${path}"`, { path }, { cause })
+        }
+        throw cause
+      }
+    })
   }
 
   /**
@@ -507,9 +635,11 @@ export class WorkspaceFiles extends TypertRemoteService {
     }
     const handle = host.id as ExecHostHandle
     try {
+      const files = execHost.files.files(handle)
       return await run({
-        fs: execHost.files.files(handle),
+        fs: files,
         remote: {
+          files,
           maxMessageBytes: execHost.execHosts.limits.maxMessageBytes,
           search: (request, runSignal) => execHost.search(handle, request, { signal: runSignal }),
         },
@@ -624,7 +754,19 @@ export class WorkspaceFiles extends TypertRemoteService {
   }
 }
 
-/** Effective byte cap for one read, bounded by the exec-host connection's message limit when remote. */
+function writeIntentOf(options: WorkspaceByteWriteOptions): FsWriteIntent {
+  switch (options.kind) {
+    case 'create':
+      return { kind: 'createIfAbsent' }
+    case 'replace':
+      return { kind: 'replaceIfVersion', version: options.baseVersion as FsVersion }
+    /* v8 ignore next 2 -- exhaustive WorkspaceByteWriteOptions discriminant */
+    default:
+      throw new RemoteError('gateway/bad-request', `Unexpected workspace byte write option: ${JSON.stringify(options satisfies never)}`, {})
+  }
+}
+
+/** Effective byte cap for one read or write, bounded by the exec-host connection's message limit when remote. */
 function effectiveCap(configured: number, { remote }: HostAccess): number {
   if (remote === undefined) return configured
   const messageCap = Math.max(1, remote.maxMessageBytes - 4096)

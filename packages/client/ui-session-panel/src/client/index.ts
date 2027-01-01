@@ -8,7 +8,7 @@
  * Session's main folder row and, while the Workspace UI is loaded, the
  * environment row whose button opens the Edit workspace dialog.
  */
-import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import { Context as ClientContext } from '@deepseek-ai/cordis'
 import { createSnapshotStore, type ObservableSnapshot, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
@@ -102,7 +102,7 @@ export function apply(ctx: ClientContext): void {
     navigateToSettings()
     return true
   }
-  const disposeActivities = ctx.reflect.provide('sessionPanelActivities', activities)
+  const disposeActivities = ctx[ClientContext.services].provide('sessionPanelActivities', activities)
   ctx.effect(() => () => {
     void disposeActivities()
     activities.dispose()

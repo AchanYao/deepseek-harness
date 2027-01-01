@@ -117,7 +117,7 @@ it.each([
   }
 })
 
-it('keeps successful authorization, account, bonus and logout requests silent', async () => {
+it('keeps successful authorization, account and logout requests silent', async () => {
   const output = ['log', 'info', 'error'] as const
   const spies = output.map(method => vi.spyOn(console, method).mockImplementation(() => undefined))
   const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({

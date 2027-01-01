@@ -22,7 +22,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
-import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
+import type {} from '@deepseek-ai/dsh-client-connection/client'
 import type {
   ChatFlowDataInjected, ChatFlowInjected, ChatNodeInjected, ChatScrollPosition, ChatViewInjected,
   QuotaNoticeInjected, QuotaNoticeState,
@@ -228,7 +228,7 @@ export function apply(ctx: Context): void {
     }),
   }, TranscriptViewRow))
 
-  const connectionState = (ctx.get('connection') as ConnectionHandle).state
+  const connectionState = ctx.connection.state
   const inlineRegistry = 'markdownInline' in ctx.uiConversation ? ctx.uiConversation.markdownInline : undefined
   const markdownInline: ChatViewInjected['markdownInline'] = inlineRegistry === undefined ? undefined : {
     subscribe: listener => inlineRegistry.subscribe(listener),

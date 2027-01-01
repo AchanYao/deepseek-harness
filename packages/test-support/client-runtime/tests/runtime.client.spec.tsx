@@ -564,10 +564,10 @@ describe('stores', () => {
     await runtime.sessions.remove('s2')
     expect(runtime.sessions.binding('s1')).toBe(reference.binding)
     await runtime.sessions.remove('s1')
-    expect(scope.fiber.uid).not.toBeNull()
+    expect(scope.fiber.isDisposed).toBe(false)
     expect(runtime.sessions.binding('s1')).toBe(reference.binding)
     await act(async () => { reference.release(); await runtime.flush() })
-    expect(scope.fiber.uid).toBeNull()
+    expect(scope.fiber.isDisposed).toBe(true)
     expect(runtime.sessions.binding('s1')).toBeUndefined()
     await runtime.dispose()
   })
@@ -659,7 +659,7 @@ describe('feature mount and disposal', () => {
 
     await runtime.dispose()
     expect(view.container.innerHTML).toBe('')
-    expect(feature.fiber.uid).toBeNull()
+    expect(feature.fiber.isDisposed).toBe(true)
     expect(localStorage.getItem('trt.leftover')).toBeNull()
     await runtime.dispose() // idempotent
     await expect(runtime.dispose()).resolves.toBeUndefined()
@@ -951,6 +951,19 @@ describe('workspaces action face', () => {
     await runtime.dispose()
   })
 
+  it('deletes a Session by default without changing the list and honors a stub', async () => {
+    const runtime = await SlotTestRuntime.create()
+    const ws = runtime.workspaces
+    const before = ws.list.getSnapshot()
+    expect(before.capabilities).toEqual({ sessionDelete: true })
+    await expect(ws.deleteSession('s1' as SessionId)).resolves.toEqual(['s1'])
+    expect(ws.list.getSnapshot()).toBe(before)
+    ws.stub('deleteSession', () => Promise.reject(new Error('delete refused')))
+    await expect(ws.deleteSession('s1' as SessionId)).rejects.toThrow('delete refused')
+    expect(ws.calls).toEqual([{ method: 'deleteSession', args: ['s1'] }, { method: 'deleteSession', args: ['s1'] }])
+    await runtime.dispose()
+  })
+
   const EPOCH = new Date(0).toISOString()
   const environmentRow = (id: string, paths: readonly string[]): EnvironmentView => ({
     environmentId: id as EnvironmentId, resources: dirs(...paths), createdAt: EPOCH, updatedAt: EPOCH,
@@ -1000,6 +1013,24 @@ describe('workspaces action face', () => {
       expect(updateEnvironment).toHaveBeenCalledExactlyOnceWith('env-missing', dirs('/late'))
       expect(ws.environments.getSnapshot()).toEqual([environment])
       expect(ws.calls).toEqual([{ method: 'updateEnvironment', args: ['env-missing', dirs('/late')] }])
+    } finally {
+      await runtime.dispose()
+    }
+  })
+
+  it('answers that no folder is inside the installation directory until a test stubs the question', async () => {
+    const runtime = await SlotTestRuntime.create()
+    try {
+      const ws = runtime.workspaces
+      await expect(ws.insideInstallationDirectory('/shop')).resolves.toBe(false)
+      const inside = vi.fn(async () => true)
+      ws.stub('insideInstallationDirectory', inside)
+      await expect(ws.insideInstallationDirectory('/installed/data')).resolves.toBe(true)
+      expect(inside).toHaveBeenCalledExactlyOnceWith('/installed/data')
+      expect(ws.calls).toEqual([
+        { method: 'insideInstallationDirectory', args: ['/shop'] },
+        { method: 'insideInstallationDirectory', args: ['/installed/data'] },
+      ])
     } finally {
       await runtime.dispose()
     }

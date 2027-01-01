@@ -45,9 +45,9 @@ kind: "package-reference"
 | `push`（默认） | 面板宽度：会话区让出空间 | 在轨道内；它的左缘与会话区的右缘沿框架自己的曲线一起移动 |
 | `fullscreen` | 保留宽屏普通轨道；窄屏自动全屏不占轨道 | 覆盖整个窗口 |
 
-在 Windows Electron 中，`html[data-windows-titlebar]` 让全屏面板保持在顶栏下方及展开侧栏的右侧。框架的 `--dsh-windows-sidebar-width` 提供该缩进及最大宽度；`--dsh-windows-content-radius` 提供左上圆角。仅全屏面板为该圆角裁剪溢出内容。
+在 Windows Electron 中，`html[data-windows-titlebar]` 让全屏面板保持在顶栏下方及展开侧栏的右侧。右栏将 `--dsh-windows-sidebar-width` 传给面板外层以计算缩进及最大宽度，不传给面板内容；`--dsh-windows-content-radius` 提供左上圆角。仅全屏面板为该圆角裁剪溢出内容。
 
-席位通过 `ctx.layout.openRightbar(track, fullscreen)` / `closeRightbar()` 报告呈现，框架不注入本包。屏幕上的会话变化时，注册逻辑在 React 渲染该变化之前，以 `instant` 报告新会话已记录的呈现；没有会话时报告无面板。因此在显示该会话的那次提交里，框架已经是它的列布局，会话界面在这次提交中恢复阅读位置，框架也不播放轨道过渡。只有屏幕上那个会话的席位的报告会到达框架，所以随会话离开的席位不改变任何状态。席位在它的会话仍在屏幕上时卸载（例如崩溃之后）会报告无面板；席位的注册因崩溃退役期间，注册逻辑对之后的会话也报告无面板。宽屏切换全屏不改变中栏宽度；宽度拖拽区只在普通展开态显示。面板展开后，拖动只更新面板宽度，不向标签页内容传递滑动距离。即使分栏，收起时每个停靠项也按整个面板的宽度滑动。滑动距离在分栏处停止传递，因此收起后调整窗口宽度不会把它传给标签页内容。独立浮窗及 `float`/`dock` 操作保持可用。
+席位通过 `ctx.layout.openRightbar(track, fullscreen)` / `closeRightbar()` 报告呈现，框架不注入本包。屏幕上的会话变化时，注册逻辑在 React 渲染该变化之前，以 `instant` 报告新会话已记录的呈现；没有会话时报告无面板。因此在显示该会话的那次提交里，框架已经是它的列布局，会话界面在这次提交中恢复阅读位置，框架也不播放轨道过渡。只有屏幕上那个会话的席位的报告会到达框架，所以随会话离开的席位不改变任何状态。席位在它的会话仍在屏幕上时卸载（例如崩溃之后）会报告无面板；席位的注册因崩溃退役期间，注册逻辑对之后的会话也报告无面板。宽屏切换全屏不改变中栏宽度；宽度拖拽区只在普通展开态显示。面板展开后，拖动只更新面板宽度，不向标签页内容传递滑动距离。单栏按自身宽度的 100% 滑动，收起后调整窗口宽度不会重新触发过渡。分栏时，两栏和分隔条都按整个面板的宽度滑动。滑动距离在分栏处停止传递，因此收起后调整窗口宽度不会把它传给标签页内容。独立浮窗及 `float`/`dock` 操作保持可用。
 
 面板没有标题行。它的两个控件——形态切换与折叠按钮——搭在套件 chrome 席位上，位于右上格 tab 条的最末端，因此 tab 条就是面板的整条上边。每条 tab 条从左到右读作：在允许时带关闭按钮的 tab 胶囊，添加控件（只在该格没有引导 tab 时绘制；它通过 `ctx.sidebarRight.openTab` 在该格打开引导页），该格的分栏控件，以及右上格里的两个面板控件。窄格里只有 chip 让位；其后的控件从不收缩或被裁切。
 
@@ -122,16 +122,18 @@ tab 类型分两阶段注册，随包发布的引导类型走的正是别的包�
 
 Tab 域按（Session，Tab id）保留品牌化 occurrence id、导航、中止信号与绑定动作。私有装配回调采用各 Session 的 store，立即对齐恢复的记录，再跟随其提交。同一 Session 的 store 重建会替换其 `adopt` 注册，同时释放旧订阅与清理引用。记录消失或插件卸载才中止 signal，收起和切会话不销毁记录；undo 恢复的是新 occurrence。`useTabInfo()` 组合框架绑定的 store 与导航 hook，不在组件中手写订阅或在渲染时创建记录。`tab.actions` 始终作用于自己的会话；`tab.visible` 区分正文与标题，并排除后台 Session；前台浮窗不受整栏收起影响。`adopt` 不在公开控制器上。
 
-`tab.navigation.openMode` 记录实际生效的打开方式。切换到其他 Session 时，不保留正文的标签页从 `background-eager` 转为 `background-lazy`，导航版本号不变。正文显示后，切换标签页或 Session 会卸载正文，除非该类型声明了 `keepMounted: true`。每个 View 通过 owner props 提供自身稳定的持有回调，因此 Session injection binding 重建不会释放正文。
+`tab.navigation.openMode` 记录实际生效的打开方式。切换到其他 Session 时，不保留正文的标签页从 `background-eager` 转为 `background-lazy`，导航版本号不变。正文显示后，切换标签页或 Session 会卸载正文，除非该类型声明了 `keepMounted: true`，或该标签页自身被保留。`TabOccurrence.retain()` 让该标签页已初始化的正文及其 Session View 保持挂载，直到调用返回的幂等 disposer 或该 occurrence 结束；`TabOccurrence.keepMounted` 发布当前是否仍有持有。标签页隐藏时释放最后一个持有，会立即卸载正文。每个 View 通过 owner props 提供自身稳定的持有回调，因此 Session injection binding 重建不会释放正文。
 
-标签页所有者通过 effect 注册 `registerCloseHandler(kind, handler)`。handler 在允许显式关闭或替换前同步保存后台清理任务。资源所有者跟踪完成和重试，侧栏不等待清理。handler 抛错时保留标签页。折叠、展示方式改变和插件卸载不调用关闭 handler；tab abort signal 标识 occurrence 卸载，不代表显式关闭。
+`TabOccurrence.markDirty()` 以同样的持有方式标记未保存的改动：在返回的 disposer 全部调用或该 occurrence 结束之前，`TabOccurrence.dirty` 为 `true`，其间该标签页的 chip 或浮窗头部显示[圆点](../ui-dockkit/README.zh.md#embedding-it)。标记不阻止任何操作；关闭前是否询问由关闭 handler 决定。
+
+标签页所有者通过 effect 注册 `registerCloseHandler(kind, handler)`。handler 在允许显式关闭或替换前同步保存后台清理任务。资源所有者跟踪完成和重试，侧栏不等待清理。handler 抛错或返回 `false` 时保留标签页；后者可用于先询问未保存的改动。原请求随之作废，包括原本要替换该标签页的内容，因此由所有者自行关闭标签页或重新发起打开。折叠、展示方式改变和插件卸载不调用关闭 handler；tab abort signal 标识 occurrence 卸载，不代表显式关闭。
 
 关闭与刷新命令解析聚焦 pane 和 tab occurrence。页面通过 `tab.actions.bindCommands()` 绑定刷新操作，并在卸载时释放；已结束的 occurrence 不能重新获得能力。内嵌视图解除绑定后，刷新交给最近绑定且仍挂载的视图。刷新不会重载应用。通过快捷键打开页面、展开侧栏或执行分栏操作后，焦点在 DOM 提交后移至选中的停靠或浮动分栏，包括显示已有单例页面和替换引导页。展开侧栏时聚焦活动停靠分栏；收起时保留浮动分栏内的焦点。分栏获得焦点时保留现有文本选区。聚焦的页面输入框或 iframe 被替换时，仅在没有其他元素持有焦点的情况下将焦点交还其可见分栏；外部指针操作或显式失焦会取消此次恢复。关闭会再次检查捕获的身份并执行资源清理。通过快捷键或原生菜单关闭后，焦点移至同一 Session 中仍可见的分栏，让连续关闭继续作用于右栏。过期目标和清理失败均不会回退为关窗。模态限制遵循[快捷键服务](../shortcuts/README.zh.md)。关闭命令优先请求前台弹窗的关闭操作；弹窗拒绝关闭、菜单或未注册的对话框都会阻止关闭后方侧栏或窗口。通过快捷键或原生菜单关闭唯一的停靠引导页时，收起右栏并保留引导页。Desktop 仅在没有弹窗且焦点没有所属的右栏页面时，或前台弹窗为 Desktop Platform 页面层（`platform`）时，通过快捷键服务请求关闭窗口；Web 保留浏览器窗口。
 
 <a id="the-guide"></a>
 ## 引导页
 
-每个 `guide` 入口具有 provider 内唯一的 `id`。开始页按当前生效的定义 id 渲染 `sidebar.right.tab.guide.entry`，传入入口 id、解析后的标题、可选描述，以及框架提供的 `useTabInfo` hook。provider 可按自己的定义 id 注册自定义卡片；未注册时使用默认图标与标题按钮。自定义卡片打开的页可能已在引导页所在格中时，需在 `openTab` 之后调用 `tab.actions.close()`，因为揭示不会关闭引导页。揭示与显式关闭可能记录为两条历史；新内容的原位替换仍为一条。侧栏负责宽度和排列，自定义组件负责内部结构和交互。引导卡片统一使用 R20，包含悬停底色与提供方自有的分体按钮。排序或其他注册变化不会改变入口身份。无背景的快捷键文字右对齐。终端 Shell 菜单位于入口标题旁。
+每个 `guide` 入口具有 provider 内唯一的 `id`。开始页按当前生效的定义 id 渲染 `sidebar.right.tab.guide.entry`，传入入口 id、解析后的标题、可选描述，以及框架提供的 `useTabInfo` hook。provider 可按自己的定义 id 注册自定义卡片；未注册时使用默认图标与标题按钮。自定义卡片打开的页可能已在引导页所在格中时，需在 `openTab` 之后调用 `tab.actions.close()`，因为揭示不会关闭引导页。揭示与显式关闭可能记录为两条历史；新内容的原位替换仍为一条。侧栏负责宽度和排列，自定义组件负责内部结构和交互。引导卡片统一使用 R14，包含悬停底色与提供方自有的分体按钮。排序或其他注册变化不会改变入口身份。无背景的快捷键文字右对齐。终端 Shell 菜单位于入口标题旁。
 
 root 作用域的 `sidebar.right.tab.guide.actions` list 有注册项时，引导卡片之后显示**更多工具**卡片。它的菜单与卡片末端对齐，不窄于卡片，并随菜单行增宽，最大为 480px 与视口宽度减 24px 中的较小值。菜单行为该 list 的注册项。每个注册项接收 `entries`（按注册表顺序的卡片，含 `id`、`label` 与 `pinned`；不含 kind 为 `files` 的卡片）、在引导页位置打开卡片标签类型的 `onOpen(id)`、`onPinnedChange(id, pinned)`，以及关闭菜单的 `onDismiss()`。引导页在内存中保存已收起卡片 id 列表，每个 id 为 `kind:入口 id`。插件重新加载时 Pin 选择重置，不读取旧 localStorage 值。默认更多菜单只提供插件浏览和创建；其他注册项仍可使用 Pin 回调。卡片由 kind 而不是提供方 id 标识，因此扩展接管某个 kind 且保持入口 id 时，Pin 选择仍然有效。kind 为 `files` 的卡片始终显示。收起只隐藏卡片，不关闭标签，也不改变标签类型注册或默认页。描述的显示密度按可见卡片数计算。未注册卡片的 id 保留在内存中，直到插件重新加载。
 

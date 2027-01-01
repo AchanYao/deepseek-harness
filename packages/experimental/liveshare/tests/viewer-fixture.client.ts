@@ -545,6 +545,7 @@ type WorkspaceFollowFrame =
       readonly environments: readonly []
       readonly archivedSessionIds: readonly SessionId[]
       readonly pinnedSessionIds: readonly SessionId[]
+      readonly capabilities: { readonly sessionDelete: boolean }
     }
   }
   | { readonly type: 'upsert'; readonly workspace: WorkspaceView }
@@ -2222,6 +2223,7 @@ function createFixtureWorld(options: FixtureOptions): FixtureWorld {
       environments: [],
       archivedSessionIds: [...archivedSessionIds],
       pinnedSessionIds: [...pinnedSessionIds],
+      capabilities: { sessionDelete: false },
     },
   })
 

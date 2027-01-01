@@ -1,5 +1,5 @@
 ---
-description: "Offer plugin browsing and a Creator draft in three navigation regions."
+description: "Offer plugin browsing and an Agent Mode draft in three navigation regions."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-Browse plugins and prepare a reviewable Creator draft from the More menus of the left sidebar, Conversation View tabs, and right-sidebar guide. The Web app loads this package by default. Each region draws its own More button; this package stores nothing.
+Browse plugins and prepare a reviewable Agent Mode draft from the More menus of the left sidebar, Conversation View tabs, and right-sidebar guide. The Web app loads this package by default. Each region draws its own More button; this package stores nothing.
 
 ## Table of Contents
 
@@ -28,7 +28,7 @@ The `@deepseek-ai/dsh-web-app` bundle loads this package by default; it needs no
 
 Open **More** beneath the left navigation entries, **More conversation views** after the Conversation View tabs, or **More tools** after the right-sidebar guide cards. All three menus offer **Browse other plugins** (when available) and **Create your plugin**. The left-sidebar menu lists only unpinned sidebar entries, each with its registered panel icon, before those actions: opening an entry does not pin it, while its separate pin icon returns it to the sidebar and dismisses the menu. Plugins stays fixed in the sidebar. Sidebar and menu entries retain the same registration order; pinning does not reorder them. The current sidebar entry shows a right-aligned check that is replaced in place by the pin action on row hover or keyboard focus. Hovering the pin changes only its color and keeps the whole row highlighted; non-hover devices show the pin action directly. Its tooltip says “Pin to left sidebar”. The Conversation menu also lists folded Views before those actions and marks the active View with a check on the right. Guide and Conversation menus provide no pin controls; none of the menus provide sorting.
 
-**Browse other plugins** opens the Plugins main list without opening an installation dialog. **Create your plugin** opens a new or reusable blank Session with the Creator preset and adds a short localized request for a plugin in that region to its draft: an empty draft takes the request as its text, and an existing draft keeps its text, references, and attachments with the request appended as a new paragraph. It never sends a message. Review and send the draft yourself. Creation remains available regardless of the region’s entries; a separator appears only between unpinned sidebar entries or folded Views and the actions, before browsing when available or before creation otherwise.
+**Browse other plugins** opens the Plugins main list without opening an installation dialog. **Create your plugin** opens a new or reusable blank Session in Agent Mode and adds a short localized request for a plugin in that region to its draft: an empty draft takes the request as its text, and an existing draft keeps its text, references, and attachments with the request appended as a new paragraph. It never sends a message. Review and send the draft yourself. Creation remains available regardless of the region’s entries; a separator appears only between unpinned sidebar entries or folded Views and the actions, before browsing when available or before creation otherwise.
 
 The browse-plugins row appears only while the `pluginNavigation` service is present; the plugin starts without it. Its absence removes only browsing, not More buttons, unpinned sidebar entries, folded Views, or creation.
 
@@ -63,7 +63,7 @@ None; the package neither assembles nor sends model requests.
 
 - Only the left sidebar provides pin controls: its rows unpin, and its More menu pins. Pin choices remain in memory in the region owner; plugin reload restores defaults.
 - Legacy pin values in localStorage are neither read nor written.
-- **Create your plugin** does not check whether the Creator preset exists. Without it, Session creation fails, the Workspace shows its creation-failure notice, and no draft is prepared. Draft preparation also requires a resolvable Workspace; without one, the existing flow reports that a Workspace is required.
+- **Create your plugin** does not check whether Agent Mode is available. Without it, Session creation fails, the Workspace shows its creation-failure notice, and no draft is prepared. Draft preparation also requires a resolvable Workspace; without one, the existing flow reports that a Workspace is required.
 - Conversation owns the estimated tab split; these menus provide no sorting.
 - Conversation controls follow the existing nonblank-Session header and Coding Tools eligibility. Right-sidebar controls require a selected Session and appear on its guide page.
 - The menus do not list plugins; use the browsing action to open the Plugins page.
