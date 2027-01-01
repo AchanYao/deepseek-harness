@@ -22,8 +22,8 @@
       "view": ".agents/skills/verify-host-runtime-formal/spec/AgentLoopLifecycle.view.mjs",
       "coveredFiles": {
         "packages/core/agent-loop/src/agent.ts": "b9323acccbfacb55aa71d74d5c6d882f7a5512e9f763f3f34f0a693a17f38a7f",
-        "packages/core/agent-loop/src/index.ts": "8d10e0f32a3973e4a39925cc517762d976854c2b5c42dd939c8217edc213cd62",
-        "packages/core/agent-loop/src/inbox.ts": "f823e7f53eff283dbcd7b81c50a320265110face6f307cfd1ac4b564a0cf3ac5"
+        "packages/core/agent-loop/src/index.ts": "41f41a9643aa5f436359009481cf95c271f7e8984f1d0c217ccc22c19a54e56e",
+        "packages/core/agent-loop/src/inbox.ts": "b0ee7a127a2072787b9faac5fa8d570919e3da1a2c4d1a24b51379219665cbe4"
       }
     },
     "SessionControllerReaper": {
@@ -31,8 +31,8 @@
       "cfg": ".agents/skills/verify-host-runtime-formal/spec/SessionControllerReaper.cfg",
       "view": ".agents/skills/verify-host-runtime-formal/spec/SessionControllerReaper.view.mjs",
       "coveredFiles": {
-        "packages/api/session-controller/src/agent.ts": "01f93500862500e0fe7e810e9d0c621aea792137bbf0ec1169f0536c95fbae2e",
-        "packages/api/session-controller/src/commands.ts": "5800ba8d83b5543a67721fe249a31b3294fb9a2b6e8c90a4e1aaa4548f07e455",
+        "packages/api/session-controller/src/agent.ts": "bf93dd585ca4a3cf0089971fb6dc69afcd615c31042862ab1a04acd262a50f6b",
+        "packages/api/session-controller/src/commands.ts": "193805f038c057ab4bb260e40368118e5d2d7d3a9b0234907fbcf79b32b91b5d",
         "packages/core/agent-loop/src/agent.ts": "b9323acccbfacb55aa71d74d5c6d882f7a5512e9f763f3f34f0a693a17f38a7f"
       }
     },
@@ -41,9 +41,9 @@
       "cfg": ".agents/skills/verify-host-runtime-formal/spec/JsonlPersistenceLeaseAndClose.cfg",
       "view": ".agents/skills/verify-host-runtime-formal/spec/JsonlPersistenceLeaseAndClose.view.mjs",
       "coveredFiles": {
-        "packages/session/session-persistence-jsonl/src/storage.ts": "44c531416998f44edb06326618e406feb254dd66ca7f62ae222875c5e069f1b0",
-        "packages/session/session-persistence-jsonl/src/index.ts": "0efe0bfe81b977768f02261eb081396335d0ac3c8c5d9af0fd2991f95b148675",
-        "packages/session/session-persistence-jsonl/src/lease.ts": "be55348c19e5794691f4ef9a1f1ce6414f96843d00b1f60b4b80b3e8857ddc38"
+        "packages/session/session-persistence-jsonl/src/storage.ts": "f8c124b9064750f07ab7dee76a755629990c549e75c94126499dfab12c87366a",
+        "packages/session/session-persistence-jsonl/src/index.ts": "68d67fea9429ab1f184bb01546bb5cfa50d19aef0f21bf3e159638f522e6d663",
+        "packages/session/session-persistence-jsonl/src/lease.ts": "6c58ad1fa6d167849c55602c2a8fda840c0d4a74fbb5a9f2a18d99f715f6f8a2"
       }
     },
     "SubagentTreeLifecycle": {
@@ -51,7 +51,7 @@
       "cfg": ".agents/skills/verify-host-runtime-formal/spec/SubagentTreeLifecycle.cfg",
       "view": ".agents/skills/verify-host-runtime-formal/spec/SubagentTreeLifecycle.view.mjs",
       "coveredFiles": {
-        "packages/subagent/subagent/src/manager.ts": "ac13545442ce873ce8ad37b410f5230b6fe5bd434ced6c1c19e8ebb42e073d7f",
+        "packages/subagent/subagent/src/manager.ts": "b0d8e32ba42efc0d4a53f2fa3d66d9968044e874c1e16eeb8f1ad22a09e33eb2",
         "packages/subagent/subagent/src/activation.ts": "6e4c46f178754b9107bf483203ed48751117b2a7b35beafd78aed1f1b353158a",
         "packages/subagent/tool-subagent-control/src/wait-agent.ts": "cdf317f554e53747287e3f8c0e9536e897ddf15597918997d737b3c17250244e"
       }

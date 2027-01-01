@@ -14,6 +14,8 @@
  *   - factory teardown() / handle.dispose() (index.ts:249-299)
  *
  * Faithful modeling rule: every guard reflects host source code.
+ * Synced with Cordis 4.x fiber.isLive/assertLive() guards, ownership.track()
+ * factory teardown, and the read-only admittingProjectionDefinition fold in inbox.ts.
  * No commit hashes or absolute host paths appear in this specification.
  *
  * Fixed production bugs modeled here:

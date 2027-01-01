@@ -11,6 +11,9 @@
  * (mirrors MAX_IDLE_AGENTS = 6 overflow rule at agent.ts:127, 665-685).
  *
  * Faithful modeling rule: every guard reflects host source code.
+ * Synced with retain() delegating to trackAgentHandle(), public inOrder() wrapping
+ * createMinted() and forkSession(), release() on workspace/session-stop, and prompt()
+ * returning admitted from inbox state.
  * No commit hashes or absolute host paths appear in this specification.
  *
  * Fixed production bugs modeled here:

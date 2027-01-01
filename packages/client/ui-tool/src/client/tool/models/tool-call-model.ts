@@ -483,6 +483,7 @@ export function toolRowModel(
     base = firstLine(block.args.text('id') ?? '')
   }
   if (!base && toolName === 'cordis_runtime_inspect') base = firstLine(block.args.text('what') ?? '')
+  if (!base && toolName === 'skill') base = firstLine(block.args.text('name') ?? '')
   if (!base && toolName !== 'apply_patch' && variant !== 'others' && argsRaw) {
     base = abbreviateHomePath(relativizeToCwd(deriveSummary(variant, argsRaw), cwd), home)
   }

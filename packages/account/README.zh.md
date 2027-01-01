@@ -1,5 +1,5 @@
 ---
-description: "DeepSeek 账号能力族的包映射：浏览器登录、已存账号授权、为每个 DeepSeek API 请求在账号登录与 API 密钥之间选择的请求鉴权，账号通知，以及 DeepSeek 官网会话的导入。"
+description: "DeepSeek 账号能力族的包映射：浏览器登录、已存账号授权、为每个 DeepSeek API 请求在账号登录与 API 密钥之间选择的请求鉴权，以及 DeepSeek 官网会话的导入。"
 kind: "package-group"
 ---
 
@@ -9,7 +9,7 @@ kind: "package-group"
 
 ## 概述
 
-`account/` 组通过系统浏览器让用户登录 DeepSeek，并把账号授权保存在 [`credentials/`](../credentials/README.zh.md) 拥有的本地凭据库中。对模型 API，账号服务把账号登录注册为 `ctx.deepseekAuth` 的凭据来源，后者在它和 API 密钥之间选择，并把请求头、失效操作以及登录被撤回时中止的信号交给每个消费方。对 Harness API，账号通知和会话导入向 `ctx.deepseekAccount.authorize()` 索取授权，并自己发送请求。客户端通过不携带凭据的 `account` Remote 命名空间获得账号状态。
+`account/` 组通过系统浏览器让用户登录 DeepSeek，并把账号授权保存在 [`credentials/`](../credentials/README.zh.md) 拥有的本地凭据库中。对模型 API，账号服务把账号登录注册为 `ctx.deepseekAuth` 的凭据来源，后者在它和 API 密钥之间选择，并把请求头、失效操作以及登录被撤回时中止的信号交给每个消费方。对 Harness API，会话导入向 `ctx.deepseekAccount.authorize()` 索取授权，并自己发送请求。客户端通过不携带凭据的 `account` Remote 命名空间获得账号状态。
 
 ## 目录
 
@@ -22,7 +22,7 @@ kind: "package-group"
 <a id="packages"></a>
 ## 包
 
-两个包提供账号功能和 DeepSeek 请求鉴权，第三个包提供账号通知，第四个包导入用户从 DeepSeek 官网导出的会话；它们的 README 覆盖日常使用，全部约定以子系统参考为准。
+两个包提供账号功能和 DeepSeek 请求鉴权，第三个包导入用户从 DeepSeek 官网导出的会话；它们的 README 覆盖日常使用，全部约定以子系统参考为准。
 
 | 包 | 角色 | ctx 键 |
 |---|---|---|

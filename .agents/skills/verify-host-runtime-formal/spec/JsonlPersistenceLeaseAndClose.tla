@@ -12,6 +12,8 @@
  * process or reopened handle) contending for the kernel write lock.
  *
  * Faithful modeling rule: every guard reflects current host source code.
+ * Synced with Cordis 4.x ctx.use(), @deepseek-ai/dsh-file-lock delegation in lease.ts,
+ * and session/flush routing through JsonlBackendTracker.settleWriter() in storage.ts.
  * No commit hashes or absolute host paths appear in this specification.
  *
  * Fixed production bugs verified by this model:

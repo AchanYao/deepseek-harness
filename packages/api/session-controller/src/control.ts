@@ -2,6 +2,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { Deque } from '@deepseek-ai/dsh-deque'
+import type { SessionProjectionMap } from '@deepseek-ai/dsh-session-projection'
 import type {
   Session, SessionId,
 } from '@deepseek-ai/dsh-session'
@@ -17,6 +18,17 @@ import type {
 /** Maximum uncoalesced projection frames buffered for one slow control stream before coalescing by (sessionId, key). */
 const COALESCE_HIGH_WATER_MARK = 64
 
+/** Transient non-summary projection keys required on the global control stream for instant inbox echo reconciliation. */
+const CONTROL_ALWAYS_KEYS: ReadonlySet<keyof SessionProjectionMap> = new Set(['admitting'])
+
+function controlStreamKeys(
+  summaryKeys: ReadonlySet<keyof SessionProjectionMap>,
+): Set<keyof SessionProjectionMap> {
+  const keys = new Set(summaryKeys)
+  for (const key of CONTROL_ALWAYS_KEYS) keys.add(key)
+  return keys
+}
+
 /** Owns the Host-wide Session control stream. */
 export class SessionControlController {
   private readonly streams = new Set<ControlQueue>()
@@ -25,9 +37,9 @@ export class SessionControlController {
   constructor(private readonly ctx: Context) {
     ctx.sessionProjections.onEventChanged((session, changes, seq) => {
       if (this.streams.size === 0) return
-      const summaryKeys = this.ctx.sessionProjections.summaryKeys()
-      const allSummary = changes.every(change => summaryKeys.has(change.key))
-      const summaryChanges = allSummary ? changes : changes.filter(change => summaryKeys.has(change.key))
+      const streamKeys = controlStreamKeys(this.ctx.sessionProjections.summaryKeys())
+      const allSummary = changes.every(change => streamKeys.has(change.key))
+      const summaryChanges = allSummary ? changes : changes.filter(change => streamKeys.has(change.key))
       const fullFrame: SessionControlFrame = {
         type: 'projection',
         sessionId: session.id,
@@ -91,10 +103,10 @@ export class SessionControlController {
   private projectionBaseline(
     sessions: readonly Session[],
   ): Readonly<Record<SessionId, SessionProjectionBaseline>> {
-    const summaryKeys = this.ctx.sessionProjections.summaryKeys()
+    const streamKeys = controlStreamKeys(this.ctx.sessionProjections.summaryKeys())
     const blocks = Object.create(null) as Record<SessionId, SessionProjectionBaseline>
     for (const session of sessions) {
-      const snapshot = this.ctx.sessionProjections.getProjections(session, summaryKeys)
+      const snapshot = this.ctx.sessionProjections.getProjections(session, streamKeys)
       // A unit stopped by a failed transition fails the baseline as its own fold did.
       if ('error' in snapshot) throw snapshot.error
       blocks[session.id] = {

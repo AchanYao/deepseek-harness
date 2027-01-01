@@ -20,8 +20,6 @@ PlatformSession 是 getPlatformSession 返回的仅限 Host 快照：origin 指�
 
 AccountDetails.balance 将充值钱包投影为 value、赠送钱包投影为 bonusWallets，分别保留币种和十进制余额字符串。查询失败不包含钱包数组。
 
-[dsh-deepseek-account-notifications](../../packages/account/deepseek-account-notifications/README.zh.md) 的通知服务把请求发往 Harness API，并提供 `accountNotifications` Remote 命名空间。它的查询返回 AccountNotificationBatch，包含服务端的 nextPollAfterSeconds 和按服务端顺序排列的通知。每条 AccountNotification 携带不透明 id、createdAt、可为 null 的 displayUntil、本地化的 title 与 body、有序 actions 以及可选的 JSON data，绝不包含凭证。getNotificationContent 按 id 读取一条通知，包括已消费的通知；reportNotificationEvent 为其上报 displayed、cta_clicked 或 dismissed。通知操作通过 x-client-locale 传递发起界面的语言，不使用语言查询参数。
-
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
 <a id="cordis-surface"></a>
@@ -204,7 +202,6 @@ Source: [`packages/account/deepseek-account/src/index.ts`](../../packages/accoun
 @Remote async reportNotificationEvent( id: AccountNotificationId, event: AccountNotificationEvent, client: AccountClientMetadata, ): Promise<boolean>
 ```
 
-Source: [`packages/account/deepseek-account-notifications/src/index.ts`](../../packages/account/deepseek-account-notifications/src/index.ts)
 
 <a id="ctxdeepseekauth--deepseekauth"></a>
 

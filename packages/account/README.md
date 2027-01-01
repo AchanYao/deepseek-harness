@@ -1,5 +1,5 @@
 ---
-description: "Package map for the DeepSeek account family: browser sign-in, the stored account grant, the request authentication that chooses between the account sign-in and the API key for every DeepSeek API request, account notifications, and the import of DeepSeek website chats."
+description: "Package map for the DeepSeek account family: browser sign-in, the stored account grant, the request authentication that chooses between the account sign-in and the API key for every DeepSeek API request, and the import of DeepSeek website chats."
 kind: "package-group"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-The `account/` group signs the user in to DeepSeek through the system browser and keeps the account grant in the local credential store that [`credentials/`](../credentials/README.md) owns. For the model API, the account service registers the sign-in as a credential source with `ctx.deepseekAuth`, which chooses between it and the API key and hands each consumer request headers, an invalidation, and a signal that aborts when the sign-in is withdrawn. For the Harness API, account notifications and the chat import ask `ctx.deepseekAccount.authorize()` and send their own requests. Clients receive account state through the `account` Remote namespace without credentials.
+The `account/` group signs the user in to DeepSeek through the system browser and keeps the account grant in the local credential store that [`credentials/`](../credentials/README.md) owns. For the model API, the account service registers the sign-in as a credential source with `ctx.deepseekAuth`, which chooses between it and the API key and hands each consumer request headers, an invalidation, and a signal that aborts when the sign-in is withdrawn. For the Harness API, the chat import asks `ctx.deepseekAccount.authorize()` and sends its own requests. Clients receive account state through the `account` Remote namespace without credentials.
 
 ## Table of Contents
 
@@ -22,7 +22,7 @@ The `account/` group signs the user in to DeepSeek through the system browser an
 <a id="packages"></a>
 ## Packages
 
-Two packages provide the account feature and DeepSeek request authentication, a third serves account notifications, and a fourth imports the chats a user exported from the DeepSeek website; their READMEs cover day-to-day use, and the subsystem reference owns the exhaustive contracts.
+Two packages provide the account feature and DeepSeek request authentication, and a third imports the chats a user exported from the DeepSeek website; their READMEs cover day-to-day use, and the subsystem reference owns the exhaustive contracts.
 
 | Package | Role | ctx key |
 |---|---|---|

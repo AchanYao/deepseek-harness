@@ -20,8 +20,6 @@ PlatformSession is a Host-only snapshot from getPlatformSession: origin names th
 
 AccountDetails.balance projects recharge wallets in value and promotional wallets in bonusWallets, with independent currency and decimal balance strings. Failed queries contain no wallet arrays.
 
-The notification service of [dsh-deepseek-account-notifications](../../packages/account/deepseek-account-notifications/README.md) sends its requests to the Harness API and serves the `accountNotifications` Remote namespace. Its queries return an AccountNotificationBatch with the server's nextPollAfterSeconds and its notifications in server order. Each AccountNotification carries an opaque id, createdAt, a nullable displayUntil, localized title and body, ordered actions, and optional JSON data, never credentials. getNotificationContent reads one notification by id, including consumed ones, and reportNotificationEvent reports displayed, cta_clicked, or dismissed for it. Notification operations use the initiating UI language through x-client-locale, without a language query parameter.
-
 <!-- BEGIN GENERATED cordis-surface (gen-cordis-catalog.ts) — do not edit between markers -->
 
 <a id="cordis-surface"></a>
@@ -204,7 +202,6 @@ Source: [`packages/account/deepseek-account/src/index.ts`](../../packages/accoun
 @Remote async reportNotificationEvent( id: AccountNotificationId, event: AccountNotificationEvent, client: AccountClientMetadata, ): Promise<boolean>
 ```
 
-Source: [`packages/account/deepseek-account-notifications/src/index.ts`](../../packages/account/deepseek-account-notifications/src/index.ts)
 
 <a id="ctxdeepseekauth--deepseekauth"></a>
 
