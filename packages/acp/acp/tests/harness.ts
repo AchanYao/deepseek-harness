@@ -201,6 +201,8 @@ interface BridgeClient {
   setSessionConfigOption: NonNullable<AcpAgent['setSessionConfigOption']>
   setSessionMode: (params: SetSessionModeRequest, options?: SendRequestOptions) => Promise<SetSessionModeResponse>
   prompt: (params: PromptRequest, options?: SendRequestOptions) => Promise<PromptResponse>
+  steer: (params: Record<string, unknown>, options?: SendRequestOptions) => Promise<{ accepted: true; messageId: string }>
+  rawRequest: <T = unknown>(method: string, params: unknown, options?: SendRequestOptions) => Promise<T>
   cancel: NonNullable<AcpAgent['cancel']>
 }
 
@@ -213,7 +215,7 @@ export interface BridgeHarness {
   sessionUpdates: { sessionId: string; update: CapturedUpdate }[]
   permissionRequests: RequestPermissionRequest[]
   persistenceRoot: string
-  onPermission: (request: RequestPermissionRequest) => RequestPermissionResponse
+  onPermission: (request: RequestPermissionRequest) => RequestPermissionResponse | Promise<RequestPermissionResponse>
   onSessionUpdateError: (() => void) | undefined
   registerCatalogProvider: (provider: string) => () => void
   replacePrimaryProviders: (providers: string[]) => void
@@ -353,6 +355,8 @@ export async function makeBridgeHarness(options: {
     setSessionConfigOption: params => client.request(methods.agent.session.setConfigOption, params),
     setSessionMode: (params, options) => client.request(methods.agent.session.setMode, params, options),
     prompt: (params, options) => client.request(methods.agent.session.prompt, params, options),
+    steer: (params, options) => client.request('_dsh/session/steer', params, options),
+    rawRequest: (method, params, options) => client.request(method, params, options),
     cancel: params => client.notify(methods.agent.session.cancel, params),
   }
   return harness

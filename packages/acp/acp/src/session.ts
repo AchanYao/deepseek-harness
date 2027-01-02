@@ -6,6 +6,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
 import {
   RequestError,
+  type ContentBlock as AcpContentBlock,
   type McpServer,
   type PromptRequest,
   type PromptResponse,
@@ -19,12 +20,13 @@ import {
 } from '@agentclientprotocol/sdk'
 import type { Agent, AgentHandle, AgentOptions, AgentStatus, AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, errorChain, type ContentBlock, type StreamChunk, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, errorChain, type ContentBlock, type MessageId, type StreamChunk, type ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { type Session, type SessionEvent, type SessionId, type TurnEndReason } from '@deepseek-ai/dsh-session'
 // Side-effect type import: declaration-merges the projection reader used for usage.
 import type {} from '@deepseek-ai/dsh-session-projection'
 // Side-effect type import: declaration-merges the prompt-section registry used below.
 import type {} from '@deepseek-ai/dsh-system-prompt'
+import type { PostToolDecision, PreToolDecision } from '@deepseek-ai/dsh-tools'
 import { AcpContentError, admitAcpPrompt, assistantBlockToAcp } from './content.ts'
 import { turnEndToStopReason } from './codec.ts'
 import { mountAcpMcpServers } from './mcp.ts'
@@ -32,12 +34,24 @@ import { AcpModelControl } from './model-control.ts'
 import { applyMode, currentMode, modeState } from './modes.ts'
 import { assistantUpdates, historyUpdates, toolCallUpdate, toolResultUpdate, usageUpdate } from './updates.ts'
 
-/** Subagent completion and teardown without depending on the subagent package. */
+/** Subagent completion, capacity, and teardown without depending on the subagent package. */
 interface SubagentLifecycle {
   /** Dispose subagent descendants below exact host-owned parents child-first. */
   drainDescendants(parents: readonly Agent[]): Promise<void>
   /** Join progressing work in the root's subagent tree without closing future admission. */
   waitForTreeWork(root: Agent): Promise<boolean>
+  /** Active local subagent counts for one caller Agent when exposed. */
+  capacityOf?(caller: Agent): { readonly running: number }
+}
+
+/** Background-job listing without depending on the jobs package. */
+interface JobsLookup {
+  /** List jobs visible to the calling session. */
+  list?(caller?: SessionId): readonly {
+    readonly owner?: SessionId
+    readonly attached?: true
+    readonly status: string
+  }[]
 }
 
 /** Inputs shared by fresh and resumed ACP session construction. */
@@ -49,13 +63,38 @@ interface AcpSessionBuildOptions {
   appendSystemPrompt?: string
   /** Send live assistant chunks instead of waiting for committed assistant messages. */
   streamAssistantChunks: boolean
+  /** Whether the client negotiated external mid-turn steer delivery for this activation. */
+  promptSteer: boolean
   signal: AbortSignal
   notify: (notification: SessionNotification) => Promise<void>
 }
 
 /** Prompt-section name carrying one session's appended deployment rules. */
 const APPEND_SYSTEM_PROMPT_SECTION = 'paseo:append-system-prompt'
+/** Prompt-section name clarifying the in-process boundary of `wait_agent`. */
+const WAIT_AGENT_BOUNDARY_SECTION = 'acp:wait-agent-boundary'
+const WAIT_AGENT_BOUNDARY_TEXT =
+  'In this ACP session, `wait_agent` only watches this DSH process\'s in-process next-step inbox '
+  + '(local DSH subagents, local background jobs, and host-injected mid-turn steer). '
+  + 'It does not observe external MCP or host-orchestrated subagents. '
+  + 'When waiting on external subagents or host events with no remaining local work, end the current turn so the host can deliver completion notifications.'
+const WAIT_NO_LOCAL_WAKE_SOURCE_REASON =
+  'wait_agent only monitors DSH in-process input (local subagents, local background jobs, or an active external steer channel). '
+  + 'None are active for this session right now, so waiting would block the turn with nothing able to wake it. '
+  + 'End the current turn instead so the host can deliver external subagent or user notifications.'
+const STEER_UNAVAILABLE_CODE = -32010
 const RESOLVED_VOID = Promise.resolve()
+
+/** Machine-readable reason why `_dsh/session/steer` cannot accept input right now. */
+export type SteerUnavailableReason = 'closing' | 'idle' | 'admitting' | 'cancelling' | 'ending'
+
+/** Fast-ack response returned by `_dsh/session/steer` once input is queued. */
+export interface SteerSessionResponse {
+  /** Confirms the message was accepted into the active turn's next-step inbox. */
+  accepted: true
+  /** Persisted id of the queued user message. */
+  messageId: string
+}
 
 /** Resolved preset composition plan for an ACP session. */
 export type AcpPresetPlan =
@@ -145,6 +184,64 @@ function internalError(detail: string): RequestError {
   return RequestError.internalError(undefined, detail)
 }
 
+/** Reject a valid steer request that cannot safely join an active turn. */
+function steerUnavailable(reason: SteerUnavailableReason, detail: string): RequestError {
+  return new RequestError(STEER_UNAVAILABLE_CODE, detail, {
+    code: 'STEER_UNAVAILABLE',
+    reason,
+  })
+}
+
+/**
+ * Prevent an ACP root Agent from deadlocking in `wait_agent` when no external
+ * steer channel or local DSH wake source is active.
+ * @param ctx - ACP plugin context carrying optional subagent and job services.
+ * @param agentCtx - unpublished root Agent scope.
+ * @param agent - exact root Agent owned by this ACP session.
+ */
+function installWaitAgentGuard(ctx: Context, agentCtx: Context, agent: Agent): void {
+  let reported: { readonly rootCallId: ToolCallId; readonly ids: ReadonlySet<MessageId> } | undefined
+  agentCtx.on('tools/pre-execute', async (exec, next): Promise<PreToolDecision> => {
+    if (exec.name !== 'wait_agent' || exec.agent !== agent) return next()
+    const seen = reported?.rootCallId === exec.rootCallId ? reported.ids : undefined
+    if (agent.inbox.nextStep.some(message => seen?.has(message.id) !== true)) return next()
+    const subagents = ctx.get('subagents') as SubagentLifecycle | undefined
+    if ((subagents?.capacityOf?.(agent).running ?? 0) > 0) return next()
+    const jobs = ctx.get('jobs') as JobsLookup | undefined
+    if (
+      jobs?.list?.(agent.id).some(
+        job => job.attached !== true
+          && job.owner === agent.id
+          && (job.status === 'running' || job.status === 'stopping'),
+      ) === true
+    ) {
+      return next()
+    }
+    return {
+      kind: 'deny',
+      reason: WAIT_NO_LOCAL_WAKE_SOURCE_REASON,
+      info: { name: 'AgentWaitError', code: 'WAIT_NO_LOCAL_WAKE_SOURCE' },
+    }
+  })
+  agentCtx.on('tools/post-execute', async (exec, result, next): Promise<PostToolDecision> => {
+    if (
+      exec.name === 'wait_agent'
+      && exec.agent === agent
+      && !result.isError
+      && typeof result.value === 'object'
+      && result.value !== null
+      && 'timedOut' in result.value
+      && result.value.timedOut === false
+    ) {
+      reported = {
+        rootCallId: exec.rootCallId,
+        ids: new Set(agent.inbox.nextStep.map(message => message.id)),
+      }
+    }
+    return next()
+  })
+}
+
 /** Read a structured string error code from an unknown rejection value. */
 function errorCodeOf(error: unknown): string | undefined {
   if (typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string') {
@@ -154,16 +251,19 @@ function errorCodeOf(error: unknown): string | undefined {
 }
 
 /**
- * Install switch notices, optionally mount an agent preset, and mount the
- * requested MCP clients in the unpublished Agent scope.
+ * Install switch notices, optionally mount an agent preset, register the
+ * `wait_agent` boundary prompt and guard, and mount the requested MCP clients
+ * in the unpublished Agent scope.
  * @param ctx - ACP plugin context carrying the optional preset registry.
  * @param agentCtx - unpublished Agent scope.
+ * @param agent - exact root Agent owned by this ACP session.
  * @param presetPlan - resolved preset composition plan for this session.
  * @param options - workspace and MCP servers requested for the session.
  */
 async function composeAgent(
   ctx: Context,
   agentCtx: Context,
+  agent: Agent,
   presetPlan: AcpPresetPlan,
   options: AcpSessionBuildOptions,
 ): Promise<void> {
@@ -182,6 +282,17 @@ async function composeAgent(
       }
       throw error
     }
+  }
+  agentCtx.systemPrompt.section({
+    name: WAIT_AGENT_BOUNDARY_SECTION,
+    order: agentCtx.systemPrompt.getSectionOrder('TOOL_SUBAGENT'),
+    interpolate: false,
+    text: context => agentCtx.tools.get('wait_agent', context.scope ?? agent) !== undefined
+      ? WAIT_AGENT_BOUNDARY_TEXT
+      : '',
+  })
+  if (!options.promptSteer) {
+    installWaitAgentGuard(ctx, agentCtx, agent)
   }
   if (options.appendSystemPrompt !== undefined) {
     // Same section name on every create, resume, and load: identical text is not
@@ -243,7 +354,7 @@ export class AcpSession {
         : { cwd },
       agentOptions: options.agentOptions,
       signal: options.signal,
-      setup: agentCtx => composeAgent(ctx, agentCtx, options.presetPlan, options),
+      setup: (agentCtx, agent) => composeAgent(ctx, agentCtx, agent, options.presetPlan, options),
     })
     return new AcpSession(ctx, handle, options.streamAssistantChunks, options.notify)
   }
@@ -263,7 +374,7 @@ export class AcpSession {
       signal: options.signal,
       setup: async (agentCtx, agent) => {
         const presetPlan = await options.resolvePresetPlan(agent.session)
-        await composeAgent(ctx, agentCtx, presetPlan, options)
+        await composeAgent(ctx, agentCtx, agent, presetPlan, options)
       },
     })
     return new AcpSession(ctx, handle, options.streamAssistantChunks, options.notify)
@@ -461,6 +572,100 @@ export class AcpSession {
       return await this.response(completion.promise)
     } finally {
       requestSignal?.removeEventListener('abort', onRequestAbort)
+    }
+  }
+
+  /**
+   * Inject mid-turn user input into the currently claimed turn's next-step inbox
+   * and return immediately once queued.
+   * @param prompt - validated ACP content blocks in wire order.
+   * @param imageEnabled - connection capability advertised at initialization.
+   * @param assertBridgeOpen - throws `-32603` when the ACP bridge has been disposed.
+   * @param requestSignal - JSON-RPC request cancellation signal.
+   * @returns fast-ack confirmation carrying the queued user message id.
+   */
+  async steer(
+    prompt: readonly AcpContentBlock[],
+    imageEnabled: boolean,
+    assertBridgeOpen: () => void,
+    requestSignal?: AbortSignal,
+  ): Promise<SteerSessionResponse> {
+    if (this.closing !== undefined) {
+      throw steerUnavailable('closing', `session is closing: ${this.agent.session.id}`)
+    }
+    const captured = this.inflight
+    if (captured === undefined) {
+      throw steerUnavailable('idle', `no prompt is in flight for session: ${this.agent.session.id}`)
+    }
+    this.assertSteerReady(captured, requestSignal)
+
+    const combinedSignal = requestSignal === undefined
+      ? captured.admissionController.signal
+      : AbortSignal.any([requestSignal, captured.admissionController.signal])
+    let content: ContentBlock[]
+    try {
+      content = await admitAcpPrompt(
+        this.ctx,
+        this.agent.model.current(),
+        prompt,
+        imageEnabled,
+        combinedSignal,
+      )
+    } catch (error: unknown) {
+      assertBridgeOpen()
+      this.assertSteerClosingOrCancelling(captured, requestSignal)
+      if (error instanceof AcpContentError) {
+        throw error.kind === 'invalid' ? invalidParams(error.message) : internalError(error.message)
+      }
+      throw internalError(`steer was not queued: ${errorChain(error)}`)
+    }
+
+    assertBridgeOpen()
+    this.assertSteerClosingOrCancelling(captured, requestSignal)
+    this.assertSteerReady(captured, requestSignal)
+    const message = createUserMessage({
+      content,
+      source: { kind: 'user' },
+    })
+    try {
+      this.agent.steer(message)
+    } catch (error: unknown) {
+      throw internalError(`steer was not queued: ${errorChain(error)}`)
+    }
+    return { accepted: true, messageId: message.id }
+  }
+
+  /** Throw `-32010` when the session is closing or the turn/steer request was cancelled. */
+  private assertSteerClosingOrCancelling(captured: InflightPrompt, requestSignal?: AbortSignal): void {
+    if (this.closing !== undefined) {
+      throw steerUnavailable('closing', `session is closing: ${this.agent.session.id}`)
+    }
+    if (captured.admissionController.signal.aborted || requestSignal?.aborted === true) {
+      throw steerUnavailable('cancelling', `prompt is being cancelled for session: ${this.agent.session.id}`)
+    }
+  }
+
+  /** Validate all atomic steer admission gates without yielding before `agent.steer()`. */
+  private assertSteerReady(captured: InflightPrompt, requestSignal?: AbortSignal): void {
+    if (this.closing !== undefined) {
+      throw steerUnavailable('closing', `session is closing: ${this.agent.session.id}`)
+    }
+    if (this.inflight !== captured) {
+      throw this.inflight === undefined
+        ? steerUnavailable('idle', `no prompt is in flight for session: ${this.agent.session.id}`)
+        : steerUnavailable('ending', `prompt turn has changed for session: ${this.agent.session.id}`)
+    }
+    if (!captured.messageQueued || captured.turn === undefined) {
+      throw steerUnavailable('admitting', `prompt is still being admitted for session: ${this.agent.session.id}`)
+    }
+    if (captured.admissionController.signal.aborted || requestSignal?.aborted === true) {
+      throw steerUnavailable('cancelling', `prompt is being cancelled for session: ${this.agent.session.id}`)
+    }
+    if (captured.endReason !== undefined || captured.agentError !== undefined || !this.agent.canSteer) {
+      throw steerUnavailable('ending', `prompt turn is ending for session: ${this.agent.session.id}`)
+    }
+    if (this.ctx.agents.get(this.agent.id) !== this.agent) {
+      throw internalError('steer was not queued: the agent was disposed outside the bridge')
     }
   }
 

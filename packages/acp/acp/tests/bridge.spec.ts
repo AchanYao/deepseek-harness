@@ -57,6 +57,14 @@ describe('automation-only ACP bridge', () => {
         mcpCapabilities: { http: true },
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
         sessionCapabilities: { close: {}, list: {}, resume: {} },
+        _meta: {
+          dsh: {
+            steer: {
+              version: 1,
+              method: '_dsh/session/steer',
+            },
+          },
+        },
       },
       authMethods: [],
     })

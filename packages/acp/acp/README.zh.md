@@ -61,7 +61,7 @@ kind: "package-reference"
 
 | 调用 | 你会得到什么 |
 |---|---|
-| `initialize` | 稳定 ACP v1，以及 `session/list`、`session/resume`、`session/close` 与 Streamable HTTP MCP 支持；图片提示词只在持久附件存储和配置的确切路由支持时公布。 |
+| `initialize` | 稳定 ACP v1，以及 `session/list`、`session/resume`、`session/close`、Streamable HTTP MCP 支持与 `agentCapabilities._meta.dsh.steer`（`{ version: 1, method: "_dsh/session/steer" }`）；图片提示词只在持久附件存储和配置的确切路由支持时公布。 |
 | `authenticate` | 立即成功；服务器不需要身份验证。 |
 | `session/new` | 全新持久 agent；其绝对工作区（以规范路径记录）与 stdio 或 HTTP MCP 服务器会在发布前通过校验，并返回完整配置选项状态。 |
 | `session/list` | 按确定的新到旧顺序分页返回已持久化、可恢复的根会话；可选绝对 `cwd` 筛选会尽可能使用物理目录标识。 |
@@ -71,6 +71,7 @@ kind: "package-reference"
 | `session/set_config_option` | 串行更新公布的 `model` 或 `reasoning_effort`，并返回完整结果状态。 |
 | `session/set_mode` | 切换到公布的 `full`、`write` 或 `ask` mode，记录为该会话持久的权限 preset，并以 `current_mode_update` 通知公布。 |
 | `session/prompt` | 有序文本、资源链接与受支持图片，每个会话一次一个提示词；根 Agent 与后代完成且有序更新交付后才结算。 |
+| `_dsh/session/steer` | 快速确认的轮次中注入（`{ accepted: true, messageId }`），在不打破 `session/prompt` 单飞语义的前提下写入活跃且已认领轮次的 `next-step` 收件箱；当前轮次不可安全接入时以 `-32010`（`data: { code: "STEER_UNAVAILABLE", reason }`）拒绝。 |
 | `session/cancel` / `$/cancel_request` | 提示词所拥有的取消路径；没有进行中的 ACP 提示词时取消自主工作，未知会话 id 则为空操作。 |
 | `session/update` | assistant 消息与 thought（默认仅发送已提交内容）、通用工具生命周期、配置变化与上下文用量，按会话串行交付。 |
 | `session/request_permission` | 带一次性允许／拒绝选项的权限提示；你的客户端可以自动回答。 |
@@ -80,6 +81,10 @@ kind: "package-reference"
 `session/new`、`session/load` 与 `session/resume` 接受 `_meta.appendSystemPrompt`。非空字符串会在基础 system prompt 之后、以固定 section 名 `paseo:append-system-prompt` 追加一条部署规则；它绝不替换 harness 身份或部署 persona。恢复时传入同一文本不会重复注入，变更文本则以普通 system prompt 增量到达。空白或缺失表示不追加，其他类型按无效参数拒绝。
 
 在 `session/new`、`session/load` 或 `session/resume` 设置 `_meta.streamAssistantChunks: true`，即可在同一 stdio 连接上接收模型实时生成的思考与回复。每次激活都要设置：`false`、`null` 或省略该字段均只交付已提交输出，其他值按无效参数拒绝。分片按内容块顺序交付，包括图片。写入跟不上时，同一消息中相邻且同类的文本分片可以合并。
+
+当客户端会通过 `_dsh/session/steer` 投递外部轮次中通知时，在 `session/new`、`session/load` 或 `session/resume` 设置 `_meta.promptSteer: true`。每次激活都要设置：`false`、`null` 或省略默认为 `false`，其他值按无效参数拒绝。`_dsh/session/steer` 本身接受 `{ sessionId, prompt, _meta? }` 且不要求先传 `_meta.promptSteer`，严格校验内容块（非法或不支持内容返回 `-32602`），入队 `next-step` 后立即返回 `{ accepted: true, messageId }`，运行中不发出实时 `user_message_chunk`（由 `session/load` 回放），也不在服务端截断待决 `session/request_permission`；需清理审批的客户端应在收到 `{ accepted: true }` 后自行处理。合法请求在会话处于 `closing`、`idle`、`admitting`（含当前提示词尚未认领轮次）、`cancelling` 或 `ending`（`turn/end` 后、`turn/end` 追加失败后或 agent 不可 steer）时以 `-32010`（`data: { code: "STEER_UNAVAILABLE", reason }`）拒绝；桥接关闭、外部释放 agent 或持久化写入失败返回 `-32603`。取消与关闭会清空未认领 steer 输入，不会启动孤儿轮次。
+
+当 ACP 根会话挂载了 `wait_agent` 时，桥接层会注入稳定的 `acp:wait-agent-boundary` section，说明 `wait_agent` 仅监听本 DSH 进程内的 `next-step` 收件箱，不观测外部 MCP 或宿主编排的子智能体；该文本不随 `_meta.promptSteer` 变化以保持重连时的前缀稳定。当 `_meta.promptSteer` 为 `false` 时，仅作用域为根会话的 `tools/pre-execute` 护栏会在无未报告 `next-step` 输入、无活跃本地 DSH 子智能体且无活跃后台任务（排除 `attached: true` 前台任务）时立即以 `WAIT_NO_LOCAL_WAKE_SOURCE` 拒绝 `wait_agent` 且不触发审批询问；委派的本地子智能体不受影响。
 
 实时输出是暂定内容。每次模型尝试（含重试）都使用新的不透明 UUID `messageId`；`session/load` 仅回放已提交消息，使用落盘 ID 而非实时 ID。已流出前缀出现不兼容修订，或者已提交消息保留的图片不可读取时，输出交付会失败。中断时丢弃的图片和未提交的尝试不会影响保留内容或成功重试的交付。协议无法撤回已经送达客户端的暂定内容。
 

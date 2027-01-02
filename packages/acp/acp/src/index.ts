@@ -16,6 +16,7 @@ import { realpath } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import Schema from '@deepseek-ai/schemastery'
+import { z } from 'zod'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { errorChain } from '@deepseek-ai/dsh-llm'
 import {
@@ -29,6 +30,7 @@ import {
   type CancelNotification,
   type CloseSessionRequest,
   type CloseSessionResponse,
+  type ContentBlock as AcpContentBlock,
   type InitializeRequest,
   type InitializeResponse,
   type ListSessionsRequest,
@@ -62,9 +64,99 @@ import { supportsAcpImagePrompts } from './content.ts'
 import { AcpMcpConfigError } from './mcp.ts'
 import { currentMode, installModeGate } from './modes.ts'
 import { AcpModelConfigError } from './model-control.ts'
-import { AcpSession, type AcpPresetPlan } from './session.ts'
+import { AcpSession, type AcpPresetPlan, type SteerSessionResponse } from './session.ts'
 
 const DEFAULT_SESSION_LIST_PAGE_SIZE = 100
+const DSH_STEER_METHOD = '_dsh/session/steer'
+const DSH_STEER_VERSION = 1
+
+const acpMetaSchema = z.record(z.string(), z.unknown()).nullable().optional()
+const acpAnnotationsSchema = z.object({
+  audience: z.array(z.enum(['assistant', 'user'])).nullable().optional(),
+  lastModified: z.string().nullable().optional(),
+  priority: z.number().nullable().optional(),
+}).nullable().optional()
+const acpContentBlockSchema = z.union([
+  z.object({
+    type: z.literal('text'),
+    text: z.string(),
+    annotations: acpAnnotationsSchema,
+    _meta: acpMetaSchema,
+  }),
+  z.object({
+    type: z.literal('image'),
+    data: z.string(),
+    mimeType: z.string(),
+    uri: z.string().nullable().optional(),
+    annotations: acpAnnotationsSchema,
+    _meta: acpMetaSchema,
+  }),
+  z.object({
+    type: z.literal('audio'),
+    data: z.string(),
+    mimeType: z.string(),
+    annotations: acpAnnotationsSchema,
+    _meta: acpMetaSchema,
+  }),
+  z.object({
+    type: z.literal('resource_link'),
+    name: z.string(),
+    uri: z.string(),
+    description: z.string().nullable().optional(),
+    mimeType: z.string().nullable().optional(),
+    size: z.number().nullable().optional(),
+    title: z.string().nullable().optional(),
+    annotations: acpAnnotationsSchema,
+    _meta: acpMetaSchema,
+  }),
+  z.object({
+    type: z.literal('resource'),
+    resource: z.union([
+      z.object({
+        uri: z.string(),
+        text: z.string(),
+        mimeType: z.string().nullable().optional(),
+        _meta: acpMetaSchema,
+      }),
+      z.object({
+        uri: z.string(),
+        blob: z.string(),
+        mimeType: z.string().nullable().optional(),
+        _meta: acpMetaSchema,
+      }),
+    ]),
+    annotations: acpAnnotationsSchema,
+    _meta: acpMetaSchema,
+  }),
+])
+const steerRequestSchema = z.object({
+  sessionId: z.string().min(1),
+  prompt: z.array(acpContentBlockSchema).min(1),
+  _meta: acpMetaSchema,
+})
+
+type ParsedSteerBlock = z.infer<typeof acpContentBlockSchema>
+
+/** Strip optional undefined keys so parsed blocks satisfy exactOptionalPropertyTypes. */
+function toAcpContentBlock(block: ParsedSteerBlock): AcpContentBlock {
+  switch (block.type) {
+    case 'text':
+      return { type: 'text', text: block.text }
+    case 'image':
+      return { type: 'image', data: block.data, mimeType: block.mimeType }
+    case 'audio':
+      return { type: 'audio', data: block.data, mimeType: block.mimeType }
+    case 'resource_link':
+      return { type: 'resource_link', name: block.name, uri: block.uri }
+    case 'resource':
+      return {
+        type: 'resource',
+        resource: 'text' in block.resource
+          ? { uri: block.resource.uri, text: block.resource.text }
+          : { uri: block.resource.uri, blob: block.resource.blob },
+      }
+  }
+}
 
 export const name = 'acp'
 /** Core services required by the standard automation controls; `tools` receives the session MCP clients' tools. */
@@ -319,6 +411,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
     validateWorkspaceParams(params)
     const appendSystemPrompt = appendSystemPromptOf(params._meta)
     const streamAssistantChunks = streamAssistantChunksOf(params._meta)
+    const promptSteer = promptSteerOf(params._meta)
     const sessionId = brandString<SessionId>(params.sessionId)
     if (sessions.has(sessionId) || activating.has(sessionId) || ctx.sessions.get(sessionId) !== undefined) {
       throw invalidParams(`session is already active: ${sessionId}`)
@@ -341,6 +434,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
           agentOptions: agentOptions(config),
           ...appendSystemPrompt === undefined ? {} : { appendSystemPrompt },
           streamAssistantChunks,
+          promptSteer,
           resolvePresetPlan: session => resolveResumedAcpPreset(ctx, session, persisted.agentPreset),
           signal,
           notify,
@@ -386,6 +480,14 @@ export function apply(ctx: Context, config: AcpConfig): void {
           mcpCapabilities: { http: true },
           promptCapabilities: { image: imagePromptEnabled, audio: false, embeddedContext: false },
           sessionCapabilities: { close: {}, list: {}, resume: {} },
+          _meta: {
+            dsh: {
+              steer: {
+                version: DSH_STEER_VERSION,
+                method: DSH_STEER_METHOD,
+              },
+            },
+          },
         },
         authMethods: [],
       }
@@ -400,6 +502,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
       validateWorkspaceParams(params)
       const appendSystemPrompt = appendSystemPromptOf(params._meta)
       const streamAssistantChunks = streamAssistantChunksOf(params._meta)
+      const promptSteer = promptSteerOf(params._meta)
       const sessionId = brandString<SessionId>(randomUUID())
       const presetPlan = await resolveNewAcpPreset(ctx, config.preset)
       let record: AcpSession
@@ -411,6 +514,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
           agentOptions: agentOptions(config),
           ...appendSystemPrompt === undefined ? {} : { appendSystemPrompt },
           streamAssistantChunks,
+          promptSteer,
           presetPlan,
           signal,
           notify,
@@ -543,6 +647,12 @@ export function apply(ctx: Context, config: AcpConfig): void {
       }
     },
 
+    steer(params: z.infer<typeof steerRequestSchema>, requestSignal: AbortSignal): Promise<SteerSessionResponse> {
+      assertOpen()
+      const record = requireSession(brandString<SessionId>(params.sessionId))
+      return record.steer(params.prompt.map(toAcpContentBlock), imagePromptEnabled, assertOpen, requestSignal)
+    },
+
     cancel(params: CancelNotification): Promise<void> {
       sessions.get(brandString<SessionId>(params.sessionId))?.cancel()
       return Promise.resolve()
@@ -569,6 +679,7 @@ export function apply(ctx: Context, config: AcpConfig): void {
     .onRequest(methods.agent.session.setConfigOption, ({ params, signal }) => implementation.setSessionConfigOption(params, signal))
     .onRequest(methods.agent.session.setMode, ({ params }) => implementation.setSessionMode(params))
     .onRequest(methods.agent.session.prompt, ({ params, signal }) => implementation.prompt(params, signal))
+    .onRequest(DSH_STEER_METHOD, steerRequestSchema, ({ params, signal }) => implementation.steer(params, signal))
     .onNotification(methods.agent.session.cancel, ({ params }) => implementation.cancel(params))
   const connection = app.connect(outbound.stream)
   connection.signal.addEventListener('abort', outbound.releaseAll, { once: true })
@@ -761,6 +872,14 @@ function streamAssistantChunksOf(meta: { [key: string]: unknown } | null | undef
   const value = meta?.streamAssistantChunks
   if (value === undefined || value === null) return false
   if (typeof value !== 'boolean') throw invalidParams('_meta.streamAssistantChunks must be a boolean')
+  return value
+}
+
+/** Read the session's external mid-turn steer opt-in. Missing and null values default to false. */
+function promptSteerOf(meta: { [key: string]: unknown } | null | undefined): boolean {
+  const value = meta?.promptSteer
+  if (value === undefined || value === null) return false
+  if (typeof value !== 'boolean') throw invalidParams('_meta.promptSteer must be a boolean')
   return value
 }
 
